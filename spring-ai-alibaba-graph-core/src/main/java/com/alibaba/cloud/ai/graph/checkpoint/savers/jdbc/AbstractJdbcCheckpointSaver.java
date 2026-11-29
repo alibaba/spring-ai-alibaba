@@ -73,6 +73,11 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 			throws SQLException {
 		String id = threadId(config);
 		var lease = new JdbcExecutionLease(this, id, now, expires);
+		invalidateLatestCheckpoint(id);
+		return lease;
+	}
+
+	protected final void invalidateLatestCheckpoint(String id) {
 		lock.lock();
 		try {
 			latestCheckpointCache.remove(id);
@@ -80,11 +85,17 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 		finally {
 			lock.unlock();
 		}
-		return lease;
 	}
 
 	protected Connection openLeaseConnection() throws SQLException {
 		throw new UnsupportedOperationException("This JDBC saver has no execution lease");
+	}
+
+	protected void lockExecutionThread(Connection connection, String threadId) throws SQLException {
+	}
+
+	protected final boolean hasBoundWriteLease() {
+		return writeLease.get() != null;
 	}
 
 	/** Begins the checkpoint mutation and verifies any execution lease in the same transaction. */
@@ -96,10 +107,23 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 		}
 	}
 
+	protected final boolean fenceExecutionLease(Connection connection, RunnableConfig config, String id)
+			throws SQLException {
+		var lease = executionLease(config, id);
+		if (lease.isEmpty()) {
+			return false;
+		}
+		lease.get().fence(connection);
+		return true;
+	}
+
 	private void bindWriteLease(RunnableConfig config, String id) {
-		config.metadata(JdbcExecutionLease.CONFIG_KEY).filter(JdbcExecutionLease.class::isInstance)
-				.map(JdbcExecutionLease.class::cast).filter(lease -> lease.belongsTo(this, id))
-				.ifPresent(writeLease::set);
+		executionLease(config, id).ifPresent(writeLease::set);
+	}
+
+	private Optional<JdbcExecutionLease> executionLease(RunnableConfig config, String id) {
+		return config.metadata(JdbcExecutionLease.CONFIG_KEY).filter(JdbcExecutionLease.class::isInstance)
+				.map(JdbcExecutionLease.class::cast).filter(lease -> lease.belongsTo(this, id));
 	}
 
 	/**
@@ -179,14 +203,40 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 	 */
 	@Override
 	public final RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
+		return putUsing(config, checkpoint, (threadId, checkpointId) -> {
+			if (checkpointId == null) {
+				insertCheckpoint(threadId, checkpoint);
+			}
+			else {
+				updateCheckpoint(threadId, checkpointId, checkpoint);
+			}
+		});
+	}
+
+	@FunctionalInterface
+	protected interface JdbcCheckpointMutation {
+
+		void write(String threadId, String checkpointId) throws Exception;
+
+	}
+
+	protected final RunnableConfig putUsing(RunnableConfig config, Checkpoint checkpoint, JdbcCheckpointMutation mutation)
+			throws Exception {
+		return putUsing(config, checkpoint, mutation, true);
+	}
+
+	protected final RunnableConfig putUsing(RunnableConfig config, Checkpoint checkpoint, JdbcCheckpointMutation mutation,
+			boolean pruneAfterMutation) throws Exception {
 		lock.lock();
 		try {
 			String threadId = threadId(config);
 			bindWriteLease(config, threadId);
 			if (config.checkPointId().isPresent()) {
 				String checkpointId = config.checkPointId().get();
-				updateCheckpoint(threadId, checkpointId, checkpoint);
-				deleteRetainedCheckpoints(threadId, config);
+				mutation.write(threadId, checkpointId);
+				if (pruneAfterMutation) {
+					deleteRetainedCheckpoints(threadId, config);
+				}
 				if (latestCheckpointCacheEnabled) {
 					latestCheckpointCache.get(threadId)
 							.filter(latest -> latest.getId().equals(checkpointId))
@@ -195,8 +245,10 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 				return config;
 			}
 
-			insertCheckpoint(threadId, checkpoint);
-			deleteRetainedCheckpoints(threadId, config);
+			mutation.write(threadId, null);
+			if (pruneAfterMutation) {
+				deleteRetainedCheckpoints(threadId, config);
+			}
 			if (latestCheckpointCacheEnabled) {
 				latestCheckpointCache.put(threadId, checkpoint);
 			}
@@ -224,8 +276,7 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 		try {
 			String threadId = threadId(config);
 			bindWriteLease(config, threadId);
-			LinkedList<Checkpoint> checkpoints = selectCheckpoints(threadId);
-			releaseThread(threadId);
+			LinkedList<Checkpoint> checkpoints = releaseAndReadCheckpoints(threadId);
 			latestCheckpointCache.remove(threadId);
 			return new Tag(threadId, checkpoints);
 		}
@@ -233,6 +284,12 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 			writeLease.remove();
 			lock.unlock();
 		}
+	}
+
+	protected LinkedList<Checkpoint> releaseAndReadCheckpoints(String threadId) throws Exception {
+		var checkpoints = selectCheckpoints(threadId);
+		releaseThread(threadId);
+		return checkpoints;
 	}
 
 	@Override
@@ -335,7 +392,7 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 	 * @param config runnable config supplied by graph execution
 	 * @return configured thread id or {@link BaseCheckpointSaver#THREAD_ID_DEFAULT}
 	 */
-	private String threadId(RunnableConfig config) {
+	protected final String threadId(RunnableConfig config) {
 		return config.threadId().orElse(THREAD_ID_DEFAULT);
 	}
 

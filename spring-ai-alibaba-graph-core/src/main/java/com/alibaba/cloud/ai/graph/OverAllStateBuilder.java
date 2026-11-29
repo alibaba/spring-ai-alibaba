@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.store.Store;
 import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
@@ -65,7 +67,7 @@ import java.util.Map;
  */
 public class OverAllStateBuilder {
 
-	private final Map<String, Object> data = new HashMap<>();
+	private Map<String, Object> data = new HashMap<>();
 
 	private final Map<String, KeyStrategy> keyStrategies = new HashMap<>();
 
@@ -106,13 +108,12 @@ public class OverAllStateBuilder {
 			return this;
 		}
 
-		if (CollectionUtils.isEmpty(dataMap)) {
+		if (CollectionUtils.isEmpty(dataMap) && !(dataMap instanceof CheckpointStateValues)) {
 			return this;
 		}
 
 		// deep copy to avoid side effects
-		Map<String, Object> deepCopiedData = SerializationUtils.deepCopyMap(dataMap);
-		data.putAll(deepCopiedData);
+		data = CheckpointStateValues.overlay(data, SerializationUtils.deepCopyMap(dataMap));
 		return this;
 	}
 
@@ -164,7 +165,7 @@ public class OverAllStateBuilder {
 	 * @return A new OverAllState instance with the configured settingsken
 	 */
 	public OverAllState build() {
-		OverAllState state = new OverAllState(new HashMap<>(data), new HashMap<>(keyStrategies), store);
+		OverAllState state = new OverAllState(data, new HashMap<>(keyStrategies), store);
 		// If no input key is registered, apply the default key and replace strategy
 		if (!state.containStrategy(OverAllState.DEFAULT_INPUT_KEY)) {
 			state.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());

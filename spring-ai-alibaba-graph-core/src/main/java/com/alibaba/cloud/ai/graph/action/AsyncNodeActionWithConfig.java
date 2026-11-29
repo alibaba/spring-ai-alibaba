@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.action;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.CompiledGraph.CheckpointFork;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import io.opentelemetry.context.Context;
 
@@ -63,6 +65,12 @@ public interface AsyncNodeActionWithConfig
 		@Override
 		public String getResumeSubGraphId() {
 			return resumable.getResumeSubGraphId();
+		}
+
+		@Override
+		public ChildCheckpoint forkCheckpoint(CheckpointFork fork, RunnableConfig source, RunnableConfig target,
+				ChildCheckpoint child, InterruptionMetadata pause) throws Exception {
+			return resumable.forkCheckpoint(fork, source, target, child, pause);
 		}
 
 	}

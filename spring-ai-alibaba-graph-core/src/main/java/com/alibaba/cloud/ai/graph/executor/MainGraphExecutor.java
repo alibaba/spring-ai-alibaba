@@ -71,7 +71,7 @@ public class MainGraphExecutor extends BaseGraphExecutor {
 				var interruption = returnFromEmbed.get().value(new TypeRef<InterruptionMetadata>() {
 				});
 				if (interruption.isPresent()) {
-					return Flux.just(GraphResponse.done(interruption.get()));
+					return Flux.just(context.pauseResponse(interruption.get()));
 				}
 				return Flux.just(GraphResponse.done(context.buildNodeOutputAndAddCheckpoint(Map.of())));
 			}
@@ -111,9 +111,8 @@ public class MainGraphExecutor extends BaseGraphExecutor {
 
 	private Flux<GraphResponse<NodeOutput>> executeNext(GraphRunnerContext context, AtomicReference<Object> resultValue) {
 		if (context.shouldInterrupt()) {
-			return Mono.fromCallable(() -> InterruptionMetadata
-					.builder(context.getCurrentNodeId(), context.cloneState(context.getCurrentStateData())).build())
-					.map(GraphResponse::<NodeOutput>done).flux()
+			return Mono.fromCallable(() -> context.pauseResponse(InterruptionMetadata
+					.builder(context.getCurrentNodeId(), context.cloneState(context.getCurrentStateData())).build())).flux()
 					.onErrorResume(error -> graphError(context, error));
 		}
 		return nodeExecutor.execute(context, resultValue);

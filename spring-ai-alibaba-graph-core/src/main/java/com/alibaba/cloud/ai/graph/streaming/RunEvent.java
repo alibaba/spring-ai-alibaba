@@ -15,6 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph.streaming;
 
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
+
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import org.springframework.ai.chat.messages.AssistantMessage;
 
@@ -88,7 +91,9 @@ public record RunEvent(int schemaVersion, String runId, long sequence, Type type
 	public record State(Map<String, Object> values) implements Data {
 
 		public State {
-			values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
+			values = values instanceof CheckpointStateValues
+					? CheckpointStateValues.readOnly(SerializationUtils.deepCopyMap(values))
+					: Collections.unmodifiableMap(new LinkedHashMap<>(values));
 		}
 	}
 

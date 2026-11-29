@@ -20,6 +20,8 @@ import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 
 import java.util.Map;
 
@@ -56,7 +58,7 @@ public final class StateSnapshot extends NodeOutput {
 			.nextNode(checkpoint.getNextNodeId())
 			.build();
 		return new StateSnapshot(checkpoint.getNodeId(),
-				factory.apply(checkpoint.getState()).registerKeyAndStrategy(keyStrategyMap), newConfig);
+					createState(factory, checkpoint).registerKeyAndStrategy(keyStrategyMap), newConfig);
 	}
 
 	public static StateSnapshot of(OverAllState overAllState, Checkpoint checkpoint, RunnableConfig config,
@@ -67,7 +69,12 @@ public final class StateSnapshot extends NodeOutput {
 			.nextNode(checkpoint.getNextNodeId())
 			.build();
 		return new StateSnapshot(checkpoint.getNodeId(),
-				factory.apply(checkpoint.getState()).registerKeyAndStrategy(overAllState.keyStrategies()), newConfig);
+					createState(factory, checkpoint).registerKeyAndStrategy(overAllState.keyStrategies()), newConfig);
+	}
+
+	private static OverAllState createState(AgentStateFactory<OverAllState> factory, Checkpoint checkpoint) {
+		var values = checkpoint.getState();
+		return factory.apply(values instanceof CheckpointStateValues ? SerializationUtils.deepCopyMap(values) : values);
 	}
 
 }
