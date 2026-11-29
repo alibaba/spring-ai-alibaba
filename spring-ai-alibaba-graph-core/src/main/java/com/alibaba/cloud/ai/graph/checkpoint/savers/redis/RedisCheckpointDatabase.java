@@ -15,11 +15,10 @@
  */
 package com.alibaba.cloud.ai.graph.checkpoint.savers.redis;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase;
+
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +27,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.redisson.api.RBucket;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
@@ -36,15 +34,15 @@ import org.redisson.client.codec.ByteArrayCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.bytes;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.text;
 
 /** Optimistic transactions for checkpoint keys on one Redis primary. */
-final class RedisCheckpointDatabase {
+final class RedisCheckpointDatabase implements CheckpointKeyValueDatabase {
 
-	static final String PREFIX = "graph:checkpoint:managed:";
 	private static final Logger logger = LoggerFactory.getLogger(RedisCheckpointDatabase.class);
 	private static final byte[] TOMBSTONE = new byte[0];
-	private static final ObjectMapper JSON = new ObjectMapper();
+
 	private static final int MAX_ATTEMPTS = 40;
 	// Each MSET entry uses two slots in Lua's unpack result.
 	private static final int MAX_WRITES = 3000;
@@ -113,13 +111,25 @@ final class RedisCheckpointDatabase {
 		}
 	}
 
-	boolean sharesTransactionWith(RedisCheckpointDatabase other) {
-		return client == other.client;
+	@Override
+	public String label() {
+		return "redis";
 	}
 
-	<T> T transaction(Function<Txn, T> action) {
+	@Override
+	public boolean sharesTransactionWith(CheckpointKeyValueDatabase other) {
+		return other instanceof RedisCheckpointDatabase redis && client == redis.client;
+	}
+
+	@Override
+	public Object transactionScope() {
+		return client;
+	}
+
+	@Override
+	public <T> T transaction(Function<Txn, T> action) {
 		for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-			var tx = new Txn();
+			var tx = new RedisTxn();
 			T result;
 			try {
 				result = action.apply(tx);
@@ -148,26 +158,32 @@ final class RedisCheckpointDatabase {
 		LockSupport.parkNanos(ThreadLocalRandom.current().nextLong(250_000, 3_000_001));
 	}
 
-	Iterable<String> scan(String prefix) {
+	@Override
+	public Iterable<String> scan(String prefix) {
 		return client.getKeys().getKeysByPattern(prefix + "*", 100);
 	}
 
-	long nowMillis() {
+	@Override
+	public long nowMillis() {
 		return script("""
 				local now = redis.call('TIME')
 				return now[1] * 1000 + math.floor(now[2] / 1000)
 				""", RScript.ReturnType.INTEGER, List.of(PREFIX));
 	}
 
-	boolean claimLease(String key, byte[] token, Duration ttl) {
+	@Override
+	public boolean claimLease(String key, byte[] token, Duration ttl) {
 		return bucket(key).setIfAbsent(token, ttl);
 	}
 
-	boolean renewLease(String key, byte[] token, Duration ttl) {
-		return this.<Long>script(EXTEND_LEASE, RScript.ReturnType.INTEGER, List.of(key), token, decimal(ttl.toMillis())) == 1L;
+	@Override
+	public boolean renewLease(String key, byte[] token, Duration ttl) {
+		return this.<Long>script(EXTEND_LEASE, RScript.ReturnType.INTEGER, List.of(key), token,
+				decimal(ttl.toMillis())) == 1L;
 	}
 
-	void releaseLease(String key, byte[] token) {
+	@Override
+	public void releaseLease(String key, byte[] token) {
 		script(RELEASE_LEASE, RScript.ReturnType.INTEGER, List.of(key), token);
 	}
 
@@ -179,47 +195,18 @@ final class RedisCheckpointDatabase {
 		return client.getBucket(key, ByteArrayCodec.INSTANCE);
 	}
 
-	static String component(String value) {
-		return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes(value));
-	}
-
-	static byte[] bytes(String value) {
-		return value.getBytes(UTF_8);
-	}
-
-	static String text(byte[] value) {
-		return new String(value, UTF_8);
-	}
-
 	private static byte[] decimal(long value) {
 		return bytes(Long.toString(value));
 	}
 
-	static byte[] json(Object value) {
-		try {
-			return JSON.writeValueAsBytes(value);
-		}
-		catch (IOException ex) {
-			throw new UncheckedIOException("Cannot encode Redis checkpoint metadata", ex);
-		}
-	}
-
-	static <T> T decode(byte[] value, Class<T> type) {
-		try {
-			return JSON.readValue(value, type);
-		}
-		catch (IOException ex) {
-			throw new UncheckedIOException("Cannot read Redis checkpoint metadata", ex);
-		}
-	}
-
-	final class Txn {
+	private final class RedisTxn implements CheckpointKeyValueDatabase.Txn {
 
 		private final Map<String, byte[]> values = new LinkedHashMap<>();
 		private final Map<String, Long> lengths = new LinkedHashMap<>();
 		private final Map<String, byte[]> writes = new LinkedHashMap<>();
 
-		byte[] get(String key) {
+		@Override
+		public byte[] get(String key) {
 			if (writes.containsKey(key)) {
 				return live(writes.get(key));
 			}
@@ -229,30 +216,24 @@ final class RedisCheckpointDatabase {
 			return live(values.get(key));
 		}
 
-		<T> T get(String key, Class<T> type) {
-			byte[] value = get(key);
-			return value == null ? null : decode(value, type);
-		}
-
-		long length(String key) {
+		@Override
+		public long length(String key) {
 			if (writes.containsKey(key)) {
 				return writes.get(key).length;
 			}
 			return lengths.computeIfAbsent(key, name -> bucket(name).size());
 		}
 
-		void put(String key, byte[] value) {
+		@Override
+		public void put(String key, byte[] value) {
 			if (value.length == 0) {
 				throw new IllegalArgumentException("Empty binary values are reserved for removed Redis checkpoint keys");
 			}
 			writes.put(key, value);
 		}
 
-		void put(String key, Object value) {
-			put(key, json(value));
-		}
-
-		void remove(String key) {
+		@Override
+		public void remove(String key) {
 			writes.put(key, TOMBSTONE);
 		}
 

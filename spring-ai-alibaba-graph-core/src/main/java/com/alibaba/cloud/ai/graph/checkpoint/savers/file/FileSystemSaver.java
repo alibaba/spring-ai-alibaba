@@ -17,8 +17,14 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.file;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
-import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.LocalCheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.LocalCheckpointSupport;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.FileCheckpointDatabase;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage.LegacyThread;
 import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
@@ -36,10 +42,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -51,6 +59,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.component;
 import static java.lang.String.format;
 
 /**
@@ -65,12 +76,14 @@ import static java.lang.String.format;
  * only a bounded latest-checkpoint cache.
  * </p>
  */
-public class FileSystemSaver implements BaseCheckpointSaver {
+public class FileSystemSaver implements ManagedCheckpointSaver {
 
 	public static final String EXTENSION = ".saver";
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileSystemSaver.class);
 	private static final Set<Path> EXECUTION_LOCK_PATHS = ConcurrentHashMap.newKeySet();
 	private final Path targetFolder;
+
+	private final LocalCheckpointSupport managed;
 
 	private final Serializer<Checkpoint> serializer;
 
@@ -79,8 +92,8 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	private final int maxCachedThreads;
 
 	/**
-	 * Protected constructor for FileSystemSaver.
-	 * Use {@link #builder()} to create instances.
+	 * Protected constructor for FileSystemSaver. Use {@link #builder()} to create
+	 * instances.
 	 * @param targetFolder the directory where checkpoint files are stored
 	 * @param stateSerializer the serializer used to persist checkpoint state
 	 */
@@ -92,13 +105,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 
 	@SuppressWarnings("unchecked")
 	protected FileSystemSaver(Builder builder) {
-		StateSerializer stateSerializer = builder.stateSerializer;
-		if (stateSerializer == null) {
-			this.serializer = new CheckPointSerializer(StateGraph.DEFAULT_JACKSON_SERIALIZER);
-		}
-		else {
-			this.serializer = new CheckPointSerializer(stateSerializer);
-		}
+		StateSerializer stateSerializer = builder.stateSerializer == null ? StateGraph.DEFAULT_JACKSON_SERIALIZER
+				: builder.stateSerializer;
+		this.serializer = new CheckPointSerializer(stateSerializer);
 		this.targetFolder = Objects.requireNonNull(builder.targetFolder, "targetFolder cannot be null");
 		this.maxCachedThreads = builder.maxCachedThreads;
 		this.latestCheckpointCache = createLatestCheckpointCache(builder.maxCachedThreads);
@@ -112,7 +121,8 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		catch (IOException ex) {
 			throw new IllegalArgumentException(format("targetFolder '%s' cannot be created", this.targetFolder), ex);
 		}
-
+		this.managed = builder.managedCheckpoints ? new LocalCheckpointSupport(this,
+				new FileCheckpointDatabase(this.targetFolder), stateSerializer, this::legacyThread) : null;
 	}
 
 	/**
@@ -124,12 +134,51 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	}
 
 	@Override
+	public boolean managedCheckpointsEnabled() {
+		return managed != null;
+	}
+
+	@Override
+	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+		return requireManaged().storage(blobStore);
+	}
+
+	/** Creates a body store that participates in this saver's transactions. */
+	public LocalCheckpointBlobStore checkpointBlobStore(String namespace) {
+		return requireManaged().blobStore(namespace);
+	}
+
+	/** Creates a body store with a custom registry and snapshot lease duration. */
+	public LocalCheckpointBlobStore checkpointBlobStore(String namespace, MeterRegistry registry,
+			Duration snapshotLifetime) {
+		return requireManaged().blobStore(namespace, registry, snapshotLifetime);
+	}
+
+	/**
+	 * Removes expired archives that are no longer reachable from retained parent
+	 * checkpoints.
+	 */
+	public int pruneArchivedThreads(Duration retention, int batchSize) {
+		return requireManaged().storage(null).pruneArchivedThreads(retention, batchSize);
+	}
+
+	private LocalCheckpointSupport requireManaged() {
+		if (managed == null) {
+			throw new IllegalStateException("Enable managed checkpoints on FileSystemSaver first");
+		}
+		return managed;
+	}
+
+	@Override
 	public Object executionScope() {
-		return targetFolder.toAbsolutePath().normalize();
+		return managed == null ? targetFolder.toAbsolutePath().normalize() : managed.executionScope();
 	}
 
 	@Override
 	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws IOException {
+		if (managed != null) {
+			return managed.acquireExecutionLease(config);
+		}
 		Path checkpointPath = getPath(config).toAbsolutePath();
 		Path lockPath = checkpointPath.getParent().toRealPath().resolve(checkpointPath.getFileName() + ".lock");
 		String threadId = getThreadId(config);
@@ -278,6 +327,21 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		}
 	}
 
+	private LegacyThread legacyThread(String thread) {
+		try {
+			var config = RunnableConfig.builder().threadId(thread).build();
+			var checkpoints = loadCheckpoints(config);
+			return checkpoints.isEmpty() ? null
+					: new LegacyThread("file-legacy-" + component(thread), false, List.copyOf(checkpoints));
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot read published file checkpoint history", ex);
+		}
+		catch (ClassNotFoundException ex) {
+			throw new IllegalStateException("Cannot read published file checkpoint history", ex);
+		}
+	}
+
 	private LinkedList<Checkpoint> loadCheckpoints(RunnableConfig config) throws IOException, ClassNotFoundException {
 		return deserialize(getFile(config));
 	}
@@ -306,6 +370,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Collection<Checkpoint> list(RunnableConfig config) {
+		if (managed != null) {
+			return managed.storage(null).readHistory(config);
+		}
 		lock.lock();
 		try {
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
@@ -327,6 +394,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Optional<Checkpoint> get(RunnableConfig config) {
+		if (managed != null) {
+			return managed.storage(null).readCheckpoint(config, null);
+		}
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -357,6 +427,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
+		if (managed != null) {
+			return managed.storage(null).commitDirect(config, checkpoint);
+		}
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -385,6 +458,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Tag release(RunnableConfig config) throws Exception {
+		if (managed != null) {
+			return managed.storage(null).release(config);
+		}
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -450,6 +526,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 * @return true if the file existed and was successfully deleted, false otherwise
 	 */
 	public boolean deleteFile(RunnableConfig config) {
+		if (managed != null) {
+			throw new UnsupportedOperationException("Use archive pruning and checkpoint blob GC in managed mode");
+		}
 		Path path = getPath(config);
 		try {
 			boolean deleted = Files.deleteIfExists(path);
@@ -503,6 +582,14 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		private Path targetFolder;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
+
+		private boolean managedCheckpoints;
+
+		/** Enables the transactional checkpoint protocol. Legacy mode is the default. */
+		public Builder managedCheckpoints(boolean enabled) {
+			this.managedCheckpoints = enabled;
+			return this;
+		}
 
 		public Builder targetFolder(Path targetFolder) {
 			this.targetFolder = targetFolder;

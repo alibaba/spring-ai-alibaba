@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.alibaba.cloud.ai.graph.checkpoint.savers.redis;
+package com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue;
 
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs.Reference;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -37,16 +38,33 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-import static com.alibaba.cloud.ai.graph.checkpoint.savers.redis.RedisCheckpointDatabase.PREFIX;
-import static com.alibaba.cloud.ai.graph.checkpoint.savers.redis.RedisCheckpointDatabase.component;
-import static com.alibaba.cloud.ai.graph.checkpoint.savers.redis.RedisSaver.threadName;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.PREFIX;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.component;
 
-record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database, RedisCheckpointBlobStore blobs)
-		implements CheckpointStorage {
+public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase database,
+		KeyValueCheckpointBlobStore blobs) implements CheckpointStorage {
+
+	/** Backend-specific execution fencing and access to previously published history. */
+	public interface Owner {
+
+		StateSerializer stateSerializer();
+
+		String threadName(RunnableConfig config);
+
+		Optional<Integer> checkpointsNumRetained(RunnableConfig config);
+
+		void fence(CheckpointKeyValueDatabase.Txn tx, RunnableConfig config);
+
+		LegacyThread legacyThread(String thread);
+
+	}
+
+	public record LegacyThread(String generation, boolean released, List<Checkpoint> checkpoints) {
+	}
 
 	private static final String ARCHIVES = PREFIX + "archive:";
 
-	static String checkpointKey(String id) {
+	public static String checkpointKey(String id) {
 		return PREFIX + "record:" + component(id);
 	}
 
@@ -73,13 +91,13 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 
 	@Override
 	public boolean sharesTransactionWith(CheckpointStorage other) {
-		return other instanceof RedisCheckpointStorage redis && database.sharesTransactionWith(redis.database);
+		return other instanceof KeyValueCheckpointStorage storage && database.sharesTransactionWith(storage.database);
 	}
 
 	@Override
 	public ReadLease openReadLease(boolean resume) {
 		if (blobs == null) {
-			throw new IllegalStateException("Redis checkpoint read leases require a blob store");
+			throw new IllegalStateException("checkpoint read leases require a blob store");
 		}
 		return blobs.openRunLease(resume);
 	}
@@ -89,20 +107,21 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		return blobs != null && blobs.ownsRunLease(lease);
 	}
 
-	private RedisCheckpointBlobStore.ReadLease runLease(ReadLease lease) {
+	private KeyValueCheckpointBlobStore.ReadLease runLease(ReadLease lease) {
 		if (lease == null) {
 			return null;
 		}
 		if (!ownsReadLease(lease)) {
-			throw new IllegalArgumentException("Redis checkpoint requires an open read lease from the same blob store");
+			throw new IllegalArgumentException("checkpoint requires an open read lease from the same blob store");
 		}
-		return (RedisCheckpointBlobStore.ReadLease) lease;
+		return (KeyValueCheckpointBlobStore.ReadLease) lease;
 	}
 
 	@Override
 	public Optional<Checkpoint> readCheckpoint(RunnableConfig config, ReadLease lease) {
-		return read(config, config.checkPointId().orElse(null), false, null, 1, false, runLease(lease))
-			.checkpoints().stream().findFirst();
+		return read(config, config.checkPointId().orElse(null), false, null, 1, false, runLease(lease)).checkpoints()
+			.stream()
+			.findFirst();
 	}
 
 	@Override
@@ -112,8 +131,8 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 
 	@Override
 	public Optional<Checkpoint> readForkSource(RunnableConfig config) {
-		return config.checkPointId().flatMap(id ->
-			read(config, id, true, null, 1, false, null).checkpoints().stream().findFirst());
+		return config.checkPointId()
+			.flatMap(id -> read(config, id, true, null, 1, false, null).checkpoints().stream().findFirst());
 	}
 
 	@Override
@@ -124,19 +143,20 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 	@Override
 	public HistoryPage readHistoryPage(RunnableConfig config, Long beforeSequence, int pageSize) {
 		if (pageSize <= 0 || pageSize == Integer.MAX_VALUE) {
-			throw new IllegalArgumentException("Checkpoint history page size must be positive and below Integer.MAX_VALUE");
+			throw new IllegalArgumentException(
+					"Checkpoint history page size must be positive and below Integer.MAX_VALUE");
 		}
 		return read(config, null, false, beforeSequence, pageSize, true, null);
 	}
 
-	private HistoryPage read(RunnableConfig config, String id, boolean includeArchived, Long beforeSequence,
-			int limit, boolean paged, RedisCheckpointBlobStore.ReadLease runLease) {
+	private HistoryPage read(RunnableConfig config, String id, boolean includeArchived, Long beforeSequence, int limit,
+			boolean paged, KeyValueCheckpointBlobStore.ReadLease runLease) {
 		long started = System.nanoTime();
 		boolean success = false;
 		var lease = availableLease(runLease);
 		try {
 			var response = database.transaction(tx -> {
-				var rows = find(tx, threadName(config), id, includeArchived, beforeSequence, limit, paged);
+				var rows = find(tx, saver.threadName(config), id, includeArchived, beforeSequence, limit, paged);
 				var checkpoints = new ArrayList<Checkpoint>();
 				var refs = new LinkedHashSet<Reference>();
 				Long cursor = null;
@@ -169,7 +189,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 	private record Selected(Checkpoint checkpoint, long sequence) {
 	}
 
-	private List<Selected> find(RedisCheckpointDatabase.Txn tx, String thread, String id, boolean includeArchived,
+	private List<Selected> find(CheckpointKeyValueDatabase.Txn tx, String thread, String id, boolean includeArchived,
 			Long beforeSequence, int limit, boolean paged) {
 		var head = tx.get(threadKey(thread), ThreadHead.class);
 		if (head == null) {
@@ -212,7 +232,8 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		var rows = new ArrayList<Selected>();
 		long sequence = legacy.checkpoints().size();
 		for (var checkpoint : legacy.checkpoints()) {
-			if ((id == null || id.equals(checkpoint.getId())) && (beforeSequence == null || sequence < beforeSequence)) {
+			if ((id == null || id.equals(checkpoint.getId()))
+					&& (beforeSequence == null || sequence < beforeSequence)) {
 				rows.add(new Selected(checkpoint.withStorageMetadata(0, null), sequence));
 				if (id != null || limit > 0 && rows.size() >= limit + (paged ? 1 : 0)) {
 					break;
@@ -223,41 +244,47 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		return rows;
 	}
 
-	private Checkpoint decode(RedisCheckpointDatabase.Txn tx, String id, Metadata metadata) {
+	private Checkpoint decode(CheckpointKeyValueDatabase.Txn tx, String id, Metadata metadata) {
 		var state = tx.get(stateKey(id));
 		if (state == null) {
-			throw new IllegalStateException("Missing Redis checkpoint state: " + id);
+			throw new IllegalStateException("Missing checkpoint state: " + id);
 		}
 		try {
-			return Checkpoint.builder().id(id).nodeId(metadata.node()).nextNodeId(metadata.nextNode())
-				.stateFromBytes(saver.stateSerializer(), state).build().withStorageMetadata(metadata.revision(), null);
+			return Checkpoint.builder()
+				.id(id)
+				.nodeId(metadata.node())
+				.nextNodeId(metadata.nextNode())
+				.stateFromBytes(saver.stateSerializer(), state)
+				.build()
+				.withStorageMetadata(metadata.revision(), null);
 		}
 		catch (IOException ex) {
-			throw new UncheckedIOException("Cannot read managed Redis checkpoint", ex);
+			throw new UncheckedIOException("Cannot read managed checkpoint", ex);
 		}
 		catch (ClassNotFoundException ex) {
-			throw new IllegalStateException("Cannot read managed Redis checkpoint", ex);
+			throw new IllegalStateException("Cannot read managed checkpoint", ex);
 		}
 	}
 
-	private static History history(RedisCheckpointDatabase.Txn tx, String generation) {
+	private static History history(CheckpointKeyValueDatabase.Txn tx, String generation) {
 		var history = tx.get(historyKey(generation), History.class);
 		return history == null ? new History(List.of()) : history;
 	}
 
-	private static Metadata requireMetadata(RedisCheckpointDatabase.Txn tx, String id) {
+	private static Metadata requireMetadata(CheckpointKeyValueDatabase.Txn tx, String id) {
 		var metadata = tx.get(checkpointKey(id), Metadata.class);
 		if (metadata == null) {
-			throw new IllegalStateException("Missing managed Redis checkpoint: " + id);
+			throw new IllegalStateException("Missing managed checkpoint: " + id);
 		}
 		return metadata;
 	}
 
-	private RedisCheckpointBlobStore.ReadLease availableLease(RedisCheckpointBlobStore.ReadLease lease) {
+	private KeyValueCheckpointBlobStore.ReadLease availableLease(KeyValueCheckpointBlobStore.ReadLease lease) {
 		return lease == null && blobs != null ? blobs.viewLease() : lease;
 	}
 
-	private static void pin(RedisCheckpointDatabase.Txn tx, Set<Reference> refs, RedisCheckpointBlobStore.ReadLease lease) {
+	private static void pin(CheckpointKeyValueDatabase.Txn tx, Set<Reference> refs,
+			KeyValueCheckpointBlobStore.ReadLease lease) {
 		if (!refs.isEmpty()) {
 			lease.pin(tx, refs);
 		}
@@ -268,11 +295,11 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		return commit(write, runLease(lease), true);
 	}
 
-	RunnableConfig commitDirect(RunnableConfig config, Checkpoint checkpoint) {
+	public RunnableConfig commitDirect(RunnableConfig config, Checkpoint checkpoint) {
 		return commit(new Write(config, checkpoint, Map.of(), 0), null, false);
 	}
 
-	private RunnableConfig commit(Write write, RedisCheckpointBlobStore.ReadLease runLease, boolean strict) {
+	private RunnableConfig commit(Write write, KeyValueCheckpointBlobStore.ReadLease runLease, boolean strict) {
 		var prepared = prepare(write);
 		var lease = availableLease(runLease);
 		long started = System.nanoTime();
@@ -281,7 +308,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 			committed = database.transaction(tx -> {
 				var config = write.config();
 				saver.fence(tx, config);
-				String thread = threadName(config);
+				String thread = saver.threadName(config);
 				var head = importThread(tx, thread);
 				var result = publish(tx, prepared, head, config.checkPointId().orElse(null), strict);
 				pin(tx, prepared.refs(), lease);
@@ -304,7 +331,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 			return checkpoint.stateBytesForStorage(saver.stateSerializer());
 		}
 		catch (IOException ex) {
-			throw new UncheckedIOException("Cannot encode Redis checkpoint", ex);
+			throw new UncheckedIOException("Cannot encode checkpoint", ex);
 		}
 	}
 
@@ -312,9 +339,10 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		var checkpoint = write.checkpoint();
 		var refs = CheckpointBlobs.references(checkpoint);
 		if (blobs == null && (!refs.isEmpty() || !write.bodies().isEmpty())) {
-			throw new IllegalArgumentException("External Redis checkpoint values require the configured blob store");
+			throw new IllegalArgumentException("External checkpoint values require the configured blob store");
 		}
-		return new Prepared(write, encode(checkpoint), refs, GraphRunnerContext.retainedChildCheckpoints(checkpoint.runtimeData()));
+		return new Prepared(write, encode(checkpoint), refs,
+				GraphRunnerContext.retainedChildCheckpoints(checkpoint.runtimeData()));
 	}
 
 	private record Prepared(Write write, byte[] state, Set<Reference> refs, Set<String> children) {
@@ -332,8 +360,8 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 	private record History(List<Entry> entries) {
 	}
 
-	private record Metadata(String thread, String generation, long sequence, long revision, String node, String nextNode,
-			Set<Reference> references, Set<String> children, long parents) {
+	private record Metadata(String thread, String generation, long sequence, long revision, String node,
+			String nextNode, Set<Reference> references, Set<String> children, long parents) {
 
 		Metadata withParents(long parents) {
 			return new Metadata(thread, generation, sequence, revision, node, nextNode, references, children, parents);
@@ -341,15 +369,15 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 
 	}
 
-	private record Registered(String generation, long revision, RedisCheckpointBlobStore.WriteStats stats) {
+	private record Registered(String generation, long revision, KeyValueCheckpointBlobStore.WriteStats stats) {
 	}
 
-	private Registered publish(RedisCheckpointDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
+	private Registered publish(CheckpointKeyValueDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
 			boolean strict) {
 		var write = prepared.write();
 		var checkpoint = write.checkpoint();
 		String id = checkpoint.getId();
-		String thread = threadName(write.config());
+		String thread = saver.threadName(write.config());
 		Metadata previous = null;
 		long sequence;
 		long revision;
@@ -362,39 +390,43 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		}
 		else {
 			previous = tx.get(checkpointKey(replacing), Metadata.class);
-			if (head == null || head.released() || previous == null || !head.generation().equals(previous.generation())) {
-				throw new NoSuchElementException("No active Redis checkpoint with ID " + replacing + " for thread " + thread);
+			if (head == null || head.released() || previous == null
+					|| !head.generation().equals(previous.generation())) {
+				throw new NoSuchElementException("No active checkpoint with ID " + replacing + " for thread " + thread);
 			}
 			long expected = checkpoint.storageRevision();
 			if ((strict || expected >= 0) && expected != previous.revision()) {
-				throw new IllegalStateException("Redis checkpoint was changed concurrently or has no revision: " + replacing);
+				throw new IllegalStateException("checkpoint was changed concurrently or has no revision: " + replacing);
 			}
 			if (blobs == null && !previous.references().isEmpty()) {
-				throw new IllegalStateException("Replacing an external Redis checkpoint requires its blob store");
+				throw new IllegalStateException("Replacing an external checkpoint requires its blob store");
 			}
 			if (!id.equals(replacing) && previous.parents() > 0) {
-				throw new IllegalStateException("Cannot change the ID of a Redis checkpoint retained by its parent");
+				throw new IllegalStateException("Cannot change the ID of a checkpoint retained by its parent");
 			}
 			sequence = previous.sequence();
 			revision = previous.revision() + 1;
 		}
 		if ((previous == null || !id.equals(replacing)) && tx.get(checkpointKey(id)) != null) {
-			throw new IllegalStateException("Redis checkpoint ID already exists: " + id);
+			throw new IllegalStateException("checkpoint ID already exists: " + id);
 		}
 
 		String generation = head.generation();
 		var stats = blobs == null ? null : blobs.ensureVersions(tx, prepared.refs(), write.bodies());
-		RedisCheckpointBlobStore.adjustReferences(tx, previous == null ? Set.of() : previous.references(), prepared.refs());
+		KeyValueCheckpointBlobStore.adjustReferences(tx, previous == null ? Set.of() : previous.references(),
+				prepared.refs());
 		adjustChildren(tx, previous == null ? Set.of() : previous.children(), prepared.children());
-		var metadata = new Metadata(thread, generation, sequence, revision, checkpoint.getNodeId(), checkpoint.getNextNodeId(),
-				prepared.refs(), prepared.children(), previous == null ? 0 : previous.parents());
+		var metadata = new Metadata(thread, generation, sequence, revision, checkpoint.getNodeId(),
+				checkpoint.getNextNodeId(), prepared.refs(), prepared.children(),
+				previous == null ? 0 : previous.parents());
 		tx.put(checkpointKey(id), metadata);
 		tx.put(stateKey(id), prepared.state());
 		updateHistory(tx, generation, new Entry(id, sequence), replacing);
 		return new Registered(generation, revision, stats);
 	}
 
-	private static void updateHistory(RedisCheckpointDatabase.Txn tx, String generation, Entry published, String replacing) {
+	private static void updateHistory(CheckpointKeyValueDatabase.Txn tx, String generation, Entry published,
+			String replacing) {
 		var entries = new ArrayList<>(history(tx, generation).entries());
 		if (replacing == null) {
 			entries.add(0, published);
@@ -402,7 +434,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		else if (!published.id().equals(replacing)) {
 			int position = entries.indexOf(new Entry(replacing, published.sequence()));
 			if (position < 0) {
-				throw new IllegalStateException("Missing Redis checkpoint in thread history: " + replacing);
+				throw new IllegalStateException("Missing checkpoint in thread history: " + replacing);
 			}
 			entries.set(position, published);
 			tx.remove(checkpointKey(replacing));
@@ -414,7 +446,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		tx.put(historyKey(generation), new History(entries));
 	}
 
-	private ThreadHead importThread(RedisCheckpointDatabase.Txn tx, String thread) {
+	private ThreadHead importThread(CheckpointKeyValueDatabase.Txn tx, String thread) {
 		var head = tx.get(threadKey(thread), ThreadHead.class);
 		if (head != null) {
 			return head;
@@ -429,11 +461,11 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 			var refs = CheckpointBlobs.references(checkpoint);
 			var children = GraphRunnerContext.retainedChildCheckpoints(checkpoint.runtimeData());
 			if (!refs.isEmpty() || !children.isEmpty()) {
-				throw new IllegalStateException("Legacy Redis history contains references that require a separate migration");
+				throw new IllegalStateException("Legacy history contains references that require a separate migration");
 			}
 			String id = checkpoint.getId();
 			if (tx.get(checkpointKey(id)) != null) {
-				throw new IllegalStateException("Redis checkpoint ID already exists: " + id);
+				throw new IllegalStateException("checkpoint ID already exists: " + id);
 			}
 			tx.put(checkpointKey(id), new Metadata(thread, legacy.generation(), sequence, 0, checkpoint.getNodeId(),
 					checkpoint.getNextNodeId(), Set.of(), Set.of(), 0));
@@ -449,7 +481,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		return head;
 	}
 
-	private static void adjustChildren(RedisCheckpointDatabase.Txn tx, Set<String> previous, Set<String> updated) {
+	private static void adjustChildren(CheckpointKeyValueDatabase.Txn tx, Set<String> previous, Set<String> updated) {
 		for (String id : previous) {
 			if (!updated.contains(id)) {
 				adjustChild(tx, id, -1);
@@ -462,15 +494,15 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		}
 	}
 
-	private static void adjustChild(RedisCheckpointDatabase.Txn tx, String id, int delta) {
+	private static void adjustChild(CheckpointKeyValueDatabase.Txn tx, String id, int delta) {
 		var child = requireMetadata(tx, id);
 		if (child.parents() + delta < 0) {
-			throw new IllegalStateException("Invalid Redis child checkpoint retention counter: " + id);
+			throw new IllegalStateException("Invalid child checkpoint retention counter: " + id);
 		}
 		tx.put(checkpointKey(id), child.withParents(child.parents() + delta));
 	}
 
-	private static void pruneHistory(RedisCheckpointDatabase.Txn tx, String generation, int retained) {
+	private static void pruneHistory(CheckpointKeyValueDatabase.Txn tx, String generation, int retained) {
 		var history = history(tx, generation);
 		if (history.entries().size() <= retained) {
 			return;
@@ -487,9 +519,9 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		tx.put(historyKey(generation), new History(kept));
 	}
 
-	private static void removeCheckpoint(RedisCheckpointDatabase.Txn tx, String id) {
+	private static void removeCheckpoint(CheckpointKeyValueDatabase.Txn tx, String id) {
 		var metadata = requireMetadata(tx, id);
-		RedisCheckpointBlobStore.adjustReferences(tx, metadata.references(), Set.of());
+		KeyValueCheckpointBlobStore.adjustReferences(tx, metadata.references(), Set.of());
 		adjustChildren(tx, metadata.children(), Set.of());
 		tx.remove(checkpointKey(id));
 		tx.remove(stateKey(id));
@@ -501,12 +533,12 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		var targets = new LinkedHashSet<String>();
 		for (var entry : writes) {
 			if (!sharesTransactionWith(entry.storage())) {
-				throw new IllegalArgumentException("Redis checkpoint forks require the same RedissonClient for every saver");
+				throw new IllegalArgumentException("checkpoint forks require a shared transaction scope");
 			}
-			if (!targets.add(threadName(entry.write().config()))) {
-				throw new IllegalArgumentException("Redis checkpoint forks require distinct destination threads");
+			var storage = (KeyValueCheckpointStorage) entry.storage();
+			if (!targets.add(storage.saver.threadName(entry.write().config()))) {
+				throw new IllegalArgumentException("checkpoint forks require distinct destination threads");
 			}
-			var storage = (RedisCheckpointStorage) entry.storage();
 			inputs.add(new ForkInput(storage, storage.prepare(entry.write()), entry.isolatedChild()));
 		}
 
@@ -521,10 +553,10 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 				for (var entry : inputs) {
 					var target = entry.storage;
 					var config = entry.prepared.write().config();
-					String thread = threadName(config);
+					String thread = target.saver.threadName(config);
 					var head = target.importThread(tx, thread);
 					if (entry.isolatedChild && head != null && !head.released()) {
-						throw new IllegalStateException("Redis checkpoint fork child thread already exists: " + thread);
+						throw new IllegalStateException("checkpoint fork child thread already exists: " + thread);
 					}
 					var result = target.publish(tx, entry.prepared, head, null, true);
 					if (!entry.isolatedChild) {
@@ -547,19 +579,21 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		}
 	}
 
-	private record ForkInput(RedisCheckpointStorage storage, Prepared prepared, boolean isolatedChild) {
+	private record ForkInput(KeyValueCheckpointStorage storage, Prepared prepared, boolean isolatedChild) {
 	}
 
-	Tag release(RunnableConfig config) {
-		String thread = threadName(config);
+	public Tag release(RunnableConfig config) {
+		String thread = saver.threadName(config);
 		return database.transaction(tx -> {
 			saver.fence(tx, config);
 			var head = importThread(tx, thread);
 			if (head == null || head.released()) {
-				throw new IllegalStateException("No active Redis checkpoint thread: " + thread);
+				throw new IllegalStateException("No active checkpoint thread: " + thread);
 			}
-			var rows = history(tx, head.generation()).entries().stream()
-				.map(entry -> decode(tx, entry.id(), requireMetadata(tx, entry.id()))).toList();
+			var rows = history(tx, head.generation()).entries()
+				.stream()
+				.map(entry -> decode(tx, entry.id(), requireMetadata(tx, entry.id())))
+				.toList();
 			tx.put(threadKey(thread), new ThreadHead(head.generation(), head.sequence(), true));
 			tx.put(archiveKey(head.generation()), new Archive(head.generation(), database.nowMillis()));
 			return new Tag(thread, rows);
@@ -592,7 +626,7 @@ record RedisCheckpointStorage(RedisSaver saver, RedisCheckpointDatabase database
 		return removed;
 	}
 
-	private static boolean pruneArchive(RedisCheckpointDatabase.Txn tx, String generation, long cutoff) {
+	private static boolean pruneArchive(CheckpointKeyValueDatabase.Txn tx, String generation, long cutoff) {
 		var archive = tx.get(archiveKey(generation), Archive.class);
 		if (archive == null || archive.archivedAt() == null || archive.archivedAt() > cutoff) {
 			return false;
