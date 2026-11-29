@@ -1,5 +1,7 @@
 # PostgreSQL checkpoint operations
 
+Spring AI Alibaba `2.1.0.1` introduces the checkpoint bridge and key-level storage options. See the [upgrade guide by saver](https://java2ai.com/docs/frameworks/graph-core/core/checkpoint-rolling-upgrade) for rollout, cutover, and rollback.
+
 Configure a `PostgresSaver` and a `PostgresCheckpointBlobStore` with the same
 `DataSource`. Keep the namespace stable across restarts and use
 `CompileConfig.Builder.externalizeCheckpointKeys(...)` to select top-level
@@ -17,9 +19,9 @@ any retained checkpoint references its bodies.
    upgrade as a role with DDL privileges and use `CREATE_NONE` for application
    instances after provisioning. The upgrade assigns sequences in the published
    `saved_at` order while holding a checkpoint table lock.
-2. Call `saver.prepareLegacyCheckpointWrites()` on the schema before it has
-   any versioned checkpoints. Upgraded instances now write the published bare
-   state format. Defer offloading and runtime metadata features such as task
+2. An initialized schema from the released `2.1.0.0` stays in compatibility
+   mode. Upgraded instances write the published bare-state format during the
+   rollout. Defer offloading and runtime metadata features such as task
    checkpoints until cutover, since checkpoints that require these fields fail
    in legacy mode. Ordinary compiled subgraphs can run in this phase. Their
    checkpoint payloads stay in the published bare-state format.
