@@ -228,8 +228,8 @@ class ParallelTaskResumeTest {
 
 	@Test
 	void fileSaverRefreshesCachedStateAtTheNextExecutionLease() throws Exception {
-		var first = FileSystemSaver.builder().targetFolder(directory).build();
-		var second = FileSystemSaver.builder().targetFolder(directory).build();
+		var first = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();
+		var second = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();
 		var run = RunnableConfig.builder().threadId("file-lease").build();
 		var initial = Checkpoint.builder().nodeId(START).nextNodeId(END).state(Map.of("revision", "first")).build();
 		var updated = Checkpoint.builder().nodeId(START).nextNodeId(END).state(Map.of("revision", "second")).build();

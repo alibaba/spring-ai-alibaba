@@ -26,16 +26,16 @@ import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.redis.RedisSaver;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
-import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -111,7 +111,7 @@ class RedisSaverTest {
 		config.useSingleServer()
 				.setAddress("redis://" + redisContainer.getHost() + ":" + redisContainer.getMappedPort(6379));
 		redisson = Redisson.create(config);
-		redisSaver = RedisSaver.builder()
+		redisSaver = RedisSaver.builder().managedCheckpoints(false)
 				.redisson(redisson)
 				.stateSerializer(serializer)
 				.build();
@@ -128,7 +128,7 @@ class RedisSaverTest {
 	void durableExecutionsUseAThreadLeaseAcrossRedisClients() throws Exception {
 		var otherClient = Redisson.create(new Config(redisson.getConfig()));
 		try {
-			var otherSaver = RedisSaver.builder().redisson(otherClient).stateSerializer(serializer).build();
+			var otherSaver = RedisSaver.builder().managedCheckpoints(false).redisson(otherClient).stateSerializer(serializer).build();
 			var held = new CompletableFuture<Map<String, Object>>();
 			var definition = new StateGraph()
 					.addNode("work", (state, run) -> state.value("hold").isPresent()
@@ -165,9 +165,9 @@ class RedisSaverTest {
 	void anExpiredRedisLeaseCannotCommitOrReleaseItsSuccessor() throws Exception {
 		var otherClient = Redisson.create(new Config(redisson.getConfig()));
 		try {
-			var firstSaver = RedisSaver.builder().redisson(redisson).stateSerializer(serializer)
+			var firstSaver = RedisSaver.builder().managedCheckpoints(false).redisson(redisson).stateSerializer(serializer)
 					.ttl(10, TimeUnit.SECONDS).build();
-			var secondSaver = RedisSaver.builder().redisson(otherClient).stateSerializer(serializer)
+			var secondSaver = RedisSaver.builder().managedCheckpoints(false).redisson(otherClient).stateSerializer(serializer)
 					.ttl(10, TimeUnit.SECONDS).build();
 			String thread = "expired-lease-" + UUID.randomUUID();
 			var run = RunnableConfig.builder().threadId(thread).build();
@@ -555,7 +555,7 @@ class RedisSaverTest {
 		ObjectMapper objectMapper = jacksonSerializer.objectMapper();
 		
 		// Create RedisSaver with the ObjectMapper from StateGraph's serializer
-		RedisSaver saverWithSerializer = RedisSaver.builder()
+		RedisSaver saverWithSerializer = RedisSaver.builder().managedCheckpoints(false)
 				.redisson(redisson)
 				.stateSerializer(graphSerializer)
 				.build();
@@ -604,7 +604,7 @@ class RedisSaverTest {
 		ObjectMapper objectMapper = jacksonSerializer.objectMapper();
 		
 		// Create RedisSaver using the same ObjectMapper
-		RedisSaver saver = RedisSaver.builder()
+		RedisSaver saver = RedisSaver.builder().managedCheckpoints(false)
 				.redisson(redisson)
 				.stateSerializer(graphSerializer)
 				.build();
@@ -650,7 +650,7 @@ class RedisSaverTest {
 		ObjectMapper objectMapper = jacksonSerializer.objectMapper();
 		
 		// Create RedisSaver with the ObjectMapper
-		RedisSaver saver = RedisSaver.builder()
+		RedisSaver saver = RedisSaver.builder().managedCheckpoints(false)
 				.redisson(redisson)
 				.stateSerializer(graphSerializer)
 				.build();
@@ -705,7 +705,7 @@ class RedisSaverTest {
 		ObjectMapper graphObjectMapper = jacksonSerializer.objectMapper();
 		
 		// Create RedisSaver with the same ObjectMapper
-		RedisSaver saver = RedisSaver.builder()
+		RedisSaver saver = RedisSaver.builder().managedCheckpoints(false)
 				.redisson(redisson)
 				.stateSerializer(graphSerializer)
 				.build();
@@ -959,7 +959,7 @@ class RedisSaverTest {
 	}
 
 	@Test
-	void testReadsAndMigratesLegacyBase64Payload() throws Exception {
+	void testPreservesLegacyBase64PayloadDuringBridgeWrites() throws Exception {
 		String threadName = "test-legacy-migration-" + UUID.randomUUID();
 		String storedThreadId = UUID.randomUUID().toString();
 		RunnableConfig config = RunnableConfig.builder().threadId(threadName).build();
@@ -989,14 +989,12 @@ class RedisSaverTest {
 				.build();
 		redisSaver.put(config, currentCheckpoint);
 
-		byte[] migratedPayload = redisson.<byte[]>getBucket(contentKey, ByteArrayCodec.INSTANCE).get();
-		assertNotNull(migratedPayload);
-		assertEquals('S', migratedPayload[0]);
-		assertEquals('A', migratedPayload[1]);
-		assertEquals('A', migratedPayload[2]);
-		assertEquals('C', migratedPayload[3]);
-		assertEquals(1, migratedPayload[4]);
-		assertTrue(migratedPayload.length < legacyPayload.getBytes(StandardCharsets.UTF_8).length);
+		String compatiblePayload = redisson.<String>getBucket(contentKey).get();
+		try (var stream = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(compatiblePayload)))) {
+			assertEquals(2, stream.readInt());
+			assertEquals("current", stream.readUTF());
+			assertEquals(1, stream.readUnsignedByte());
+		}
 
 		List<Checkpoint> migratedResult = (List<Checkpoint>) redisSaver.list(config);
 		assertEquals(2, migratedResult.size());
@@ -1005,12 +1003,12 @@ class RedisSaverTest {
 	}
 
 	private static String serializeLegacyCheckpoints(List<Checkpoint> checkpoints) throws Exception {
-		Serializer<Checkpoint> checkpointSerializer = new CheckPointSerializer(serializer);
+		var checkpointSerializer = new CheckPointSerializer(serializer);
 		try (ByteArrayOutputStream output = new ByteArrayOutputStream();
 			 ObjectOutputStream objectOutput = new ObjectOutputStream(output)) {
 			objectOutput.writeInt(checkpoints.size());
 			for (Checkpoint checkpoint : checkpoints) {
-				checkpointSerializer.write(checkpoint, objectOutput);
+				checkpointSerializer.writeBare(checkpoint, objectOutput);
 			}
 			objectOutput.flush();
 			return Base64.getEncoder().encodeToString(output.toByteArray());

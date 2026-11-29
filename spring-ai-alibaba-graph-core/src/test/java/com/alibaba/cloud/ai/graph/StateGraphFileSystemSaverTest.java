@@ -21,13 +21,14 @@ import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
 
-import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -52,7 +53,8 @@ public class StateGraphFileSystemSaverTest {
 
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StateGraphFileSystemSaverTest.class);
 
-	final String rootPath = Paths.get("target", "checkpoint").toString();
+	@TempDir
+	Path rootPath;
 
 	@Test
 	public void testCheckpointSaverResubmit() throws Exception {
@@ -75,8 +77,8 @@ public class StateGraphFileSystemSaverTest {
 				return "next";
 			}), Map.of("next", "agent_1", "exit", END));
 
-		var saver = FileSystemSaver.builder()
-				.targetFolder(Paths.get(rootPath, "testCheckpointSaverResubmit"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+				.targetFolder(rootPath.resolve("testCheckpointSaverResubmit"))
 				.stateSerializer(workflow.getStateSerializer())
 				.build();
 
@@ -173,8 +175,8 @@ public class StateGraphFileSystemSaverTest {
 				return "next";
 			}), Map.of("next", "agent_1", "exit", END));
 
-		var saver = FileSystemSaver.builder()
-				.targetFolder(Paths.get(rootPath, "testCheckpointSaverWithManualRelease"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+				.targetFolder(rootPath.resolve("testCheckpointSaverWithManualRelease"))
 				.stateSerializer(workflow.getStateSerializer())
 				.build();
 
@@ -272,8 +274,8 @@ public class StateGraphFileSystemSaverTest {
 				return "next";
 			}), Map.of("next", "agent_1", "exit", END));
 
-		var saver = FileSystemSaver.builder()
-				.targetFolder(Paths.get(rootPath, "testCheckpointSaverWithAutoRelease"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+				.targetFolder(rootPath.resolve("testCheckpointSaverWithAutoRelease"))
 				.stateSerializer(workflow.getStateSerializer())
 				.build();
 
@@ -391,8 +393,8 @@ public class StateGraphFileSystemSaverTest {
 				);
 			}))
 			.addEdge("node1", END);
-		var saver = FileSystemSaver.builder()
-			.targetFolder(Paths.get(rootPath, "bug3895-test"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+			.targetFolder(rootPath.resolve("bug3895-test"))
 			.stateSerializer(workflow.getStateSerializer())
 			.build();
 
@@ -484,8 +486,8 @@ public class StateGraphFileSystemSaverTest {
 			}))
 			.addEdge("node1", END);
 
-		var saver = FileSystemSaver.builder()
-			.targetFolder(Paths.get(rootPath, "bug3895-nested-test"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+			.targetFolder(rootPath.resolve("bug3895-nested-test"))
 			.stateSerializer(workflow.getStateSerializer())
 			.build();
 
@@ -574,8 +576,8 @@ public class StateGraphFileSystemSaverTest {
 				);
 			}))
 			.addEdge("processNode", END);
-		var saver = FileSystemSaver.builder()
-			.targetFolder(Paths.get(rootPath, "bug3895-user-scenario"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+			.targetFolder(rootPath.resolve("bug3895-user-scenario"))
 			.stateSerializer(workflow.getStateSerializer())
 			.build();
 
@@ -671,8 +673,8 @@ public class StateGraphFileSystemSaverTest {
 			}))
 			.addEdge("node1", END);
 
-		var saver = FileSystemSaver.builder()
-			.targetFolder(Paths.get(rootPath, "same-threadid-test"))
+		var saver = FileSystemSaver.builder().managedCheckpoints(false)
+			.targetFolder(rootPath.resolve("same-threadid-test"))
 			.stateSerializer(workflow.getStateSerializer())
 			.build();
 

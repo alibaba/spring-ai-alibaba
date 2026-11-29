@@ -243,6 +243,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 	// Configuration
 	private final CreateOption createOption;
 	private final StateSerializer stateSerializer;
+	private final Boolean requestedCheckpointMode;
 
 	/**
 	 * Private constructor used by the builder to create a new instance of
@@ -251,9 +252,10 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 	 * @param builder the builder
 	 */
 	private MysqlSaver(Builder builder) {
-		super(builder.dataSource, builder.maxCachedThreads, builder.managedCheckpoints, JdbcCheckpointDialect.MYSQL);
+		super(builder.dataSource, builder.maxCachedThreads, Boolean.TRUE.equals(builder.managedCheckpoints), JdbcCheckpointDialect.MYSQL);
 		this.createOption = builder.createOption;
 		this.stateSerializer = builder.stateSerializer;
+		this.requestedCheckpointMode = builder.managedCheckpoints;
 		initTables();
 	}
 
@@ -314,7 +316,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 	}
 
 	private String encodeState(Checkpoint checkpoint) throws IOException {
-		var base64Data = Base64.getEncoder().encodeToString(checkpoint.stateBytesForStorage(stateSerializer));
+		var base64Data = Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(checkpoint.bareStateForStorage()));
 		return format("{\"binaryPayload\": \"%s\"}", base64Data);
 	}
 
@@ -335,13 +337,16 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 	 */
 	protected void initTables() {
 		try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-			boolean lockSchema = managedCheckpointsEnabled() && createOption != CreateOption.CREATE_NONE
-					|| createOption == CreateOption.CREATE_OR_REPLACE;
+			boolean lockSchema = createOption != CreateOption.CREATE_NONE;
 			if (lockSchema) {
 				MysqlCheckpointSchema.lockInstallation(statement);
 			}
 			try {
-				initializeTables(connection, statement);
+				boolean fresh = createOption == CreateOption.CREATE_OR_REPLACE
+						|| createOption == CreateOption.CREATE_IF_NOT_EXISTS
+						&& !checkpointTableExists(connection, "GRAPH_CHECKPOINT");
+				initializeTables(connection, statement, fresh);
+				initializeCheckpointMode(connection, fresh, requestedCheckpointMode);
 			}
 			finally {
 				if (lockSchema) {
@@ -354,7 +359,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 		}
 	}
 
-	private void initializeTables(Connection connection, Statement statement) throws SQLException {
+	private void initializeTables(Connection connection, Statement statement, boolean fresh) throws SQLException {
 		if (createOption == CreateOption.CREATE_OR_REPLACE) {
 			MysqlCheckpointSchema.drop(statement);
 			// Indexes are automatically dropped with tables in MySQL.
@@ -372,7 +377,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 			ensureCheckpointSequenceColumn(connection);
 			replaceThreadIndex(statement);
 			createIndexIfAbsent(statement, INDEX_CHECKPOINT_THREAD_SEQUENCE);
-			if (managedCheckpointsEnabled()) {
+			if (Boolean.TRUE.equals(requestedCheckpointMode) || fresh && requestedCheckpointMode == null) {
 				MysqlCheckpointSchema.install(connection, statement);
 			}
 		}
@@ -580,6 +585,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 				PreparedStatement preparedStatement = connection.prepareStatement(
 						DELETE_CHECKPOINTS.formatted(String.join(", ", Collections.nCopies(checkpointIds.size(), "?"))))) {
 			beginCheckpointWrite(connection);
+			requireCompatibilityWrite(connection);
 			preparedStatement.setString(1, threadName);
 			int index = 2;
 			for (String checkpointId : checkpointIds) {
@@ -604,6 +610,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 		Connection conn = null;
 		try (Connection ignored = conn = dataSource.getConnection()) {
 			beginCheckpointWrite(conn);
+			requireCompatibilityWrite(conn);
 
 			try (PreparedStatement preparedStatement = conn.prepareStatement(RELEASE_THREAD)) {
 				preparedStatement.setString(1, threadName);
@@ -638,7 +645,7 @@ public class MysqlSaver extends JdbcManagedCheckpointSaver {
 		private CreateOption createOption = CreateOption.CREATE_IF_NOT_EXISTS;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
-		private boolean managedCheckpoints;
+		private Boolean managedCheckpoints;
 
 		/**
 		 * Sets the maximum number of latest checkpoints retained in memory.

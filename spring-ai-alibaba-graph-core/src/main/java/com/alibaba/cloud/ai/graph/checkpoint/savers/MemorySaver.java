@@ -59,7 +59,7 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 	private MemorySaver(Builder builder) {
 		this.managed = builder.managedCheckpoints ? new LocalCheckpointSupport(this, new MemoryCheckpointDatabase(),
-				builder.stateSerializer(), thread -> null) : null;
+				builder.stateSerializer(), (tx, thread) -> null) : null;
 	}
 
 	/**
@@ -107,9 +107,18 @@ public class MemorySaver implements ManagedCheckpointSaver {
 	}
 
 	@Override
+	public boolean requiresExecutionLease(RunnableConfig config) {
+		// Anonymous in-process calls, including nested graphs, share the default
+		// memory thread. Keep their historical execution behavior.
+		return config.threadId().isPresent();
+	}
+
+	@Override
 	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws Exception {
-		return managed == null ? () -> {
-		} : managed.acquireExecutionLease(config);
+		if (managed == null || !requiresExecutionLease(config)) {
+			return () -> { };
+		}
+		return managed.acquireExecutionLease(config);
 	}
 
 	protected LinkedList<Checkpoint> loadedCheckpoints(RunnableConfig config, LinkedList<Checkpoint> checkpoints)
@@ -235,7 +244,7 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 		private StateSerializer stateSerializer;
 
-		private boolean managedCheckpoints;
+		private boolean managedCheckpoints = true;
 
 		/** Enables the transactional checkpoint protocol. Legacy mode is the default. */
 		public Builder managedCheckpoints(boolean enabled) {

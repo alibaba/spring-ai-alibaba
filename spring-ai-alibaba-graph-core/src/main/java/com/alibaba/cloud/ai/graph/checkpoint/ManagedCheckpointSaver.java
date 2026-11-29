@@ -28,6 +28,11 @@ public interface ManagedCheckpointSaver extends BaseCheckpointSaver {
 		return true;
 	}
 
+	/** Whether this execution needs a saver-managed lease. */
+	default boolean requiresExecutionLease(RunnableConfig config) {
+		return true;
+	}
+
 	@Override
 	ExecutionLease acquireExecutionLease(RunnableConfig config) throws Exception;
 

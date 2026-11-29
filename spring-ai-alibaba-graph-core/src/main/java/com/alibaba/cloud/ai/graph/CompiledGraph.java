@@ -426,7 +426,7 @@ public class CompiledGraph {
 			boolean fork) throws Exception {
 		BaseCheckpointSaver saver = compileConfig.checkpointSaver()
 				.orElseThrow(() -> new IllegalStateException("Missing CheckpointSaver!"));
-		try (var claim = requiresCheckpointExecutionLease() ? GraphRunner.claim(saver, config) : null;
+		try (var claim = requiresCheckpointExecutionLease(config) ? GraphRunner.claim(saver, config) : null;
 				var forkPlan = fork ? new CheckpointFork() : null) {
 			var run = claim == null ? config : claim.lease().configure(config);
 			var source = loadCheckpoint(saver, run).map(this::restoreCheckpoint)
@@ -524,7 +524,7 @@ public class CompiledGraph {
 		if (from.threadId().equals(to.threadId())) {
 			throw new IllegalStateException("Checkpoint fork requires an isolated child thread");
 		}
-		if (requiresCheckpointExecutionLease()) {
+		if (requiresCheckpointExecutionLease(from)) {
 			fork.claimSource(saver, from);
 		}
 		if (reference == null) {
@@ -668,8 +668,10 @@ public class CompiledGraph {
 		return checkpointStorage;
 	}
 
-	boolean requiresCheckpointExecutionLease() {
-		return compileConfig.taskCheckpoints() || checkpointStorage != null;
+	boolean requiresCheckpointExecutionLease(RunnableConfig config) {
+		return compileConfig.taskCheckpoints() || checkpointStorage != null
+				&& compileConfig.checkpointSaver().orElseThrow() instanceof ManagedCheckpointSaver managed
+				&& managed.requiresExecutionLease(config);
 	}
 
 	Map<String, Object> liveCheckpointValues(Map<String, Object> values) {

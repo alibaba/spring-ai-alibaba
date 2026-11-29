@@ -40,7 +40,7 @@ public abstract class JdbcManagedCheckpointSaver extends AbstractJdbcCheckpointS
 	protected final DataSource dataSource;
 
 	private final JdbcCheckpointDialect dialect;
-	private final boolean managedCheckpoints;
+	private boolean managedCheckpoints;
 
 	protected JdbcManagedCheckpointSaver(DataSource dataSource, int maxCachedThreads, boolean managedCheckpoints,
 			JdbcCheckpointDialect dialect) {
@@ -53,6 +53,38 @@ public abstract class JdbcManagedCheckpointSaver extends AbstractJdbcCheckpointS
 	@Override
 	public final boolean managedCheckpointsEnabled() {
 		return managedCheckpoints;
+	}
+
+	/** Resolves the mode for this saver after its schema has been prepared. */
+	protected final void initializeCheckpointMode(Connection connection, boolean fresh, Boolean requested)
+			throws SQLException {
+		boolean activated = false;
+		if (checkpointTableExists(connection, "GRAPH_CHECKPOINT_GUARD")) {
+			try (var statement = connection.createStatement();
+					var rows = statement.executeQuery("SELECT managed_only FROM GRAPH_CHECKPOINT_GUARD WHERE singleton = 1")) {
+				if (!rows.next()) {
+					throw new SQLException("Managed JDBC checkpoint marker was not initialized");
+				}
+				activated = rows.getBoolean(1);
+			}
+		}
+		if (!activated && fresh && !Boolean.FALSE.equals(requested)) {
+			activateManagedCheckpointWrites(connection);
+			activated = true;
+		}
+		managedCheckpoints = activated;
+	}
+
+	protected final boolean checkpointTableExists(Connection connection, String table) throws SQLException {
+		String query = dialect == JdbcCheckpointDialect.MYSQL
+				? "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND UPPER(table_name) = ?"
+				: "SELECT 1 FROM user_tables WHERE table_name = ?";
+		try (var statement = connection.prepareStatement(query)) {
+			statement.setString(1, table);
+			try (var rows = statement.executeQuery()) {
+				return rows.next();
+			}
+		}
 	}
 
 	@Override
@@ -70,12 +102,21 @@ public abstract class JdbcManagedCheckpointSaver extends AbstractJdbcCheckpointS
 
 	/** Completes the one-way cutover after earlier executions and archivers drain. */
 	public final void activateManagedCheckpointWrites() throws SQLException {
-		requireManagedCheckpoints();
-		try (var connection = openLeaseConnection(); var statement = connection.createStatement()) {
+		try (var connection = openLeaseConnection()) {
+			activateManagedCheckpointWrites(connection);
+		}
+	}
+
+	private void activateManagedCheckpointWrites(Connection connection) throws SQLException {
+		try (var statement = connection.createStatement()) {
 			JdbcCheckpointDialect.begin(connection);
 			dialect.lockGuard(connection, true);
 			statement.executeUpdate("UPDATE GRAPH_CHECKPOINT_GUARD SET managed_only = TRUE WHERE singleton = 1");
 			connection.commit();
+		}
+		catch (SQLException ex) {
+			JdbcCheckpointDialect.rollback(connection, ex);
+			throw ex;
 		}
 	}
 
@@ -91,7 +132,7 @@ public abstract class JdbcManagedCheckpointSaver extends AbstractJdbcCheckpointS
 
 	private void requireManagedCheckpoints() {
 		if (!managedCheckpoints) {
-			throw new IllegalStateException("Enable managed checkpoints on the saver before binding storage");
+			throw new IllegalStateException("Activate managed checkpoints in storage, then recreate the saver");
 		}
 	}
 
@@ -167,6 +208,13 @@ public abstract class JdbcManagedCheckpointSaver extends AbstractJdbcCheckpointS
 	@Override
 	protected final Connection openLeaseConnection() throws SQLException {
 		return dataSource.getConnection();
+	}
+
+	/** Holds the shared cutover guard until the compatibility mutation commits. */
+	protected final void requireCompatibilityWrite(Connection connection) throws SQLException {
+		if (checkpointTableExists(connection, "GRAPH_CHECKPOINT_GUARD") && dialect.lockGuard(connection, false)) {
+			throw new IllegalStateException("Checkpoint storage is now managed. Recreate the saver after cutover.");
+		}
 	}
 
 	protected int bindManagedCheckpointState(PreparedStatement statement, String json) throws SQLException {

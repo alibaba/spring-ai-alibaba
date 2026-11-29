@@ -43,6 +43,15 @@ public class CheckPointSerializer implements NullableObjectSerializer<Checkpoint
 		stateSerializer.writeData(object.stateForStorage(), out);
 	}
 
+	/** Uses the exact checkpoint record layout read by the published saver. */
+	public void writeBare(Checkpoint checkpoint, ObjectOutput out) throws IOException {
+		var state = checkpoint.bareStateForStorage();
+		out.writeUTF(checkpoint.getId());
+		writeNullableUTF(checkpoint.getNodeId(), out);
+		writeNullableUTF(checkpoint.getNextNodeId(), out);
+		stateSerializer.writeData(state, out);
+	}
+
 	@Override
 	public Checkpoint read(ObjectInput in) throws IOException, ClassNotFoundException {
 		var id = in.readUTF();

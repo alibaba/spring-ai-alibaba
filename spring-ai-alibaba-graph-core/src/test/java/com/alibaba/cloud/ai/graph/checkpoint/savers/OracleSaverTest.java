@@ -527,7 +527,7 @@ public class OracleSaverTest {
             if (sql.contains("AND c.checkpoint_id = ?")) {
                 checkpointByIdSelects.incrementAndGet();
             }
-            if (sql.contains("DELETE FROM GRAPH_CHECKPOINT")) {
+            if (sql.contains("DELETE FROM GRAPH_CHECKPOINT ")) {
                 deleteCheckpointStatements.incrementAndGet();
             }
         }
