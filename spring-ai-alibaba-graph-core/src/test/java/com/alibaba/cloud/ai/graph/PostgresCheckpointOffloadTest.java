@@ -19,10 +19,15 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.MultiCommand;
 import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.action.Send;
+import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDeltaReducer;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresCheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresSaver;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
@@ -49,9 +54,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -140,12 +147,12 @@ class PostgresCheckpointOffloadTest {
 			.addEdge(START, "work").addEdge("work", END);
 		var writerSaver = newSaver();
 		var otherSaver = newSaver();
-		var delta = definition.compile(CompileConfig.builder(config(writerSaver, new CountingBlobStore()))
+		var delta = definition.compile(CompileConfig.builder(config(new DelegatingSaver(writerSaver), new CountingBlobStore()))
 			.checkpointDeltaKeys(LARGE).build());
 		var plain = definition.compile(CompileConfig.builder(config(otherSaver, new CountingBlobStore()))
 			.taskCheckpoints(false).build());
 		var noBlobStore = new StateGraph().addEdge(START, END).compile(CompileConfig.builder()
-			.saverConfig(SaverConfig.builder().register(otherSaver).build()).build());
+			.saverConfig(SaverConfig.builder().register(new DelegatingSaver(otherSaver)).build()).build());
 		var thread = thread();
 		delta.invoke(Map.of(LARGE, List.of("base")), thread);
 		var pool = Executors.newSingleThreadExecutor();
@@ -168,6 +175,14 @@ class PostgresCheckpointOffloadTest {
 			gate.complete(Map.of());
 			pool.shutdownNow();
 		}
+	}
+
+	@Test
+	void transactionalBlobStoreRequiresACompatibleSaver() throws Exception {
+		newSaver();
+		var config = config(MemorySaver.builder().build(), new CountingBlobStore());
+		var definition = graph(false);
+		assertThrows(IllegalArgumentException.class, () -> definition.compile(config));
 	}
 
 	@Test
@@ -314,7 +329,7 @@ class PostgresCheckpointOffloadTest {
 		try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
 			statement.executeUpdate("UPDATE GraphThread SET archived_at = clock_timestamp() - interval '2 days' WHERE is_released");
 		}
-		assertEquals(0, saver.pruneArchivedThreads(Duration.ofDays(1), 10));
+		assertEquals(0, saver.checkpointStorage(blobs).pruneArchivedThreads(Duration.ofDays(1), 10));
 		assertTrue(countRows(scoped, "SELECT count(*) FROM graph_checkpoint_child_ref") > 0);
 		var fork = parent.forkState(early, Map.of(), null);
 		assertEquals("first", parent.stream(Map.of(), fork.withResume()).blockLast(TIMEOUT)
@@ -327,7 +342,7 @@ class PostgresCheckpointOffloadTest {
 		var scoped = scopedDataSource("atomic_fork_failure");
 		var saver = PostgresSaver.builder().datasource(scoped).build();
 		var blobs = new PostgresCheckpointBlobStore(scoped, namespace);
-		var config = CompileConfig.builder().saverConfig(SaverConfig.builder().register(saver).build())
+		var config = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new DelegatingSaver(saver)).build())
 			.checkpointBlobStore(blobs).externalizeCheckpointKeys(LARGE).taskCheckpoints(true).build();
 		var graph = interruptedPath(new AtomicInteger(), new AtomicInteger()).compile(config);
 		var thread = RunnableConfig.builder().threadId("root-fork-failure").build();
@@ -585,7 +600,7 @@ class PostgresCheckpointOffloadTest {
 		assertFalse(saved.getState().containsKey(LARGE));
 
 		var cold = new CountingBlobStore();
-		var restarted = definition.compile(config(newSaver(), cold, "finish"));
+		var restarted = definition.compile(config(new DelegatingSaver(newSaver()), cold, "finish"));
 		var result = restarted.stream(Map.of(), thread.withResume()).blockLast(TIMEOUT).state();
 		assertEquals(true, result.value("done").orElseThrow());
 		assertTrue(result.data().keySet().contains(LARGE));
@@ -600,6 +615,7 @@ class PostgresCheckpointOffloadTest {
 		var resumeReads = cold.meters.summary("spring.ai.alibaba.checkpoint.resume.blob.reads");
 		assertEquals(2, resumeReads.count());
 		assertEquals(0, resumeReads.totalAmount());
+		assertEquals(0, cold.meters.summary("spring.ai.alibaba.checkpoint.resume.blob.bytes").totalAmount());
 		assertArrayEquals(payload, restarted.getState(thread).state().value(LARGE, byte[].class).orElseThrow());
 		assertEquals(1, cold.reads());
 		assertEquals(1, objectCount());
@@ -1341,15 +1357,16 @@ class PostgresCheckpointOffloadTest {
 
 	@Test
 	void collectionIsObserveOnlyUntilEnabledAndSkipsLockedBlobRows() throws Exception {
-		newSaver();
+		var saver = new DelegatingSaver(newSaver());
 		var blobs = new CountingBlobStore();
+		var collector = saver.checkpointStorage(blobs.store).garbageCollector().orElseThrow();
 		blobs.store.putIfAbsent("orphan", new byte[] { 7, 8 });
-		var report = blobs.store.collectGarbage(Duration.ZERO, 10);
+		var report = collector.collectGarbage(Duration.ZERO, 10);
 		assertFalse(report.deletionEnabled());
 		assertEquals(1, report.candidates());
 		assertEquals(2, report.candidateBytes());
-		assertEquals(0, blobs.store.collectGarbage(Duration.ZERO, 10).deleted());
-		blobs.store.setDeletionEnabled(true);
+		assertEquals(0, collector.collectGarbage(Duration.ZERO, 10).deleted());
+		collector.setDeletionEnabled(true);
 		assertThrows(SQLException.class, () -> insertBareState(thread()));
 		try (var connection = dataSource.getConnection();
 				var lock = connection.prepareStatement(
@@ -1359,10 +1376,10 @@ class PostgresCheckpointOffloadTest {
 			try (var rows = lock.executeQuery()) {
 				assertTrue(rows.next());
 			}
-			assertEquals(0, blobs.store.collectGarbage(Duration.ZERO, 10).deleted());
+			assertEquals(0, collector.collectGarbage(Duration.ZERO, 10).deleted());
 			connection.commit();
 		}
-		assertEquals(1, blobs.store.collectGarbage(Duration.ZERO, 10).deleted());
+		assertEquals(1, collector.collectGarbage(Duration.ZERO, 10).deleted());
 		assertEquals(2, blobs.meters.counter("spring.ai.alibaba.checkpoint.blob.gc.deleted.bytes").count());
 		assertEquals(0, objectCount());
 	}
@@ -1469,10 +1486,50 @@ class PostgresCheckpointOffloadTest {
 			.addEdge(START, "prepare").addEdge("prepare", "finish") : graph.addEdge(START, "finish");
 	}
 
-	private CompileConfig config(PostgresSaver saver, CountingBlobStore blobs, String... interruptsBefore) {
+	private CompileConfig config(BaseCheckpointSaver saver, CountingBlobStore blobs, String... interruptsBefore) {
 		return CompileConfig.builder().saverConfig(SaverConfig.builder().register(saver).build())
 			.taskCheckpoints(true).checkpointBlobStore(blobs.store).externalizeCheckpointKeys(LARGE)
 			.interruptBefore(interruptsBefore).build();
+	}
+
+	/** Exercises the saver capability without exposing the concrete saver type to the graph. */
+	private record DelegatingSaver(ManagedCheckpointSaver delegate) implements ManagedCheckpointSaver {
+
+		@Override
+		public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+			return delegate.checkpointStorage(blobStore);
+		}
+
+		@Override
+		public Object executionScope() {
+			return delegate.executionScope();
+		}
+
+		@Override
+		public ExecutionLease acquireExecutionLease(RunnableConfig config) throws Exception {
+			return delegate.acquireExecutionLease(config);
+		}
+
+		@Override
+		public Collection<Checkpoint> list(RunnableConfig config) {
+			return delegate.list(config);
+		}
+
+		@Override
+		public Optional<Checkpoint> get(RunnableConfig config) {
+			return delegate.get(config);
+		}
+
+		@Override
+		public RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
+			return delegate.put(config, checkpoint);
+		}
+
+		@Override
+		public Tag release(RunnableConfig config) throws Exception {
+			return delegate.release(config);
+		}
+
 	}
 
 	private PostgresSaver newSaver() throws Exception {

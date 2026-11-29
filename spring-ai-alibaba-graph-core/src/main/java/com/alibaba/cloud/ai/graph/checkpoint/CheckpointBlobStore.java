@@ -23,6 +23,11 @@ public interface CheckpointBlobStore {
 
 	String namespace();
 
+	/** Whether the store requires a compatible transactional saver. */
+	default boolean requiresManagedSaver() {
+		return false;
+	}
+
 	/** Persists the body before returning. Repeating a write must be safe. */
 	void putIfAbsent(String version, byte[] body);
 

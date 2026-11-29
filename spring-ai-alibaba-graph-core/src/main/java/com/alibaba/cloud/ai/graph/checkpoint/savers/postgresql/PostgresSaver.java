@@ -19,8 +19,11 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs.Reference;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresCheckpointBlobStore.ReadLease;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.AbstractJdbcCheckpointSaver;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
@@ -114,7 +117,7 @@ import static java.util.Objects.requireNonNull;
  * </pre>
  * </p>
  */
-public class PostgresSaver extends AbstractJdbcCheckpointSaver {
+public class PostgresSaver extends AbstractJdbcCheckpointSaver implements ManagedCheckpointSaver {
 
 	private static final Logger log = LoggerFactory.getLogger(PostgresSaver.class);
 
@@ -526,6 +529,18 @@ public class PostgresSaver extends AbstractJdbcCheckpointSaver {
 
 	public void validateBlobStore(PostgresCheckpointBlobStore blobs) {
 		blobs.requireDataSource(datasource);
+	}
+
+	@Override
+	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+		if (blobStore == null) {
+			return new PostgresCheckpointStorage(this, null);
+		}
+		if (!(blobStore instanceof PostgresCheckpointBlobStore postgresBlobs)) {
+			throw new IllegalArgumentException("PostgreSQL checkpoint offloading requires a paired PostgreSQL saver and blob store");
+		}
+		validateBlobStore(postgresBlobs);
+		return new PostgresCheckpointStorage(this, postgresBlobs);
 	}
 
 	public boolean sharesDataSource(PostgresSaver other) {

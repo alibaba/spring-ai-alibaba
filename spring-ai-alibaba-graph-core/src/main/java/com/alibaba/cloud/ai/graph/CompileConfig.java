@@ -267,7 +267,7 @@ public class CompileConfig {
 		}
 
 		/**
-		 * Opts external PostgreSQL keys with AppendStrategy into bounded append deltas
+		 * Opts transactionally managed external keys with AppendStrategy into bounded append deltas
 		 * for string lists. Other value shapes continue to use single-body snapshots.
 		 */
 		public Builder checkpointAppendDeltaKeys(String... keys) {
@@ -276,7 +276,7 @@ public class CompileConfig {
 		}
 
 		/**
-		 * Enables replayable updates for the selected external PostgreSQL keys. Each
+		 * Enables replayable updates for the selected transactionally managed external keys. Each
 		 * key must use AppendStrategy, MessageIdStrategy or a CheckpointDeltaReducer.
 		 */
 		public Builder checkpointDeltaKeys(String... keys) {
