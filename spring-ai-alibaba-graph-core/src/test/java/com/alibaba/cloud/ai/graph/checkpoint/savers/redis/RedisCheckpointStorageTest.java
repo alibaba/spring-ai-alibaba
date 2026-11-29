@@ -71,7 +71,10 @@ import org.testcontainers.utility.DockerImageName;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
-import static com.alibaba.cloud.ai.graph.checkpoint.savers.redis.RedisCheckpointDatabase.PREFIX;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueExecutionLease;
+
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.PREFIX;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage.checkpointKey;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -281,7 +284,7 @@ class RedisCheckpointStorageTest {
 			assertEquals(initial, writer.get(run).orElseThrow().externalValues().get(LARGE));
 
 			try (var old = writer.acquireExecutionLease(run)) {
-				other.getBucket(RedisManagedExecutionLease.key("concurrent"), ByteArrayCodec.INSTANCE).delete();
+				other.getBucket(KeyValueExecutionLease.key("concurrent"), ByteArrayCodec.INSTANCE).delete();
 				try (var current = successor.acquireExecutionLease(run)) {
 					successor.put(current.configure(run), checkpoint("new owner"));
 					assertThrows(IllegalStateException.class, () -> writer.put(old.configure(run), checkpoint("stale")));
@@ -390,7 +393,7 @@ class RedisCheckpointStorageTest {
 		var realSender = newClient();
 		try {
 			var checkpoint = externalCheckpoint("race");
-			var sender = blockCommit(realSender, RedisCheckpointStorage.checkpointKey(checkpoint.getId()), ready, proceed);
+			var sender = blockCommit(realSender, checkpointKey(checkpoint.getId()), ready, proceed);
 			var storage = saver(sender).checkpointStorage(store(sender));
 			var write = new CheckpointStorage.Write(thread("race"), checkpoint, Map.of("race", body), body.length);
 			var publisher = CompletableFuture.runAsync(() -> {

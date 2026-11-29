@@ -20,6 +20,10 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueExecutionLease;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage.LegacyThread;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
@@ -32,7 +36,6 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedList;
@@ -65,14 +68,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 
 /**
- * The type Redis saver.
- * A durable execution keeps the Redis thread mapping alive for its lease. The
- * configured retention still applies to checkpoint content.
+ * The type Redis saver. A durable execution keeps the Redis thread mapping alive for its
+ * lease. The configured retention still applies to checkpoint content.
  *
  * @author disaster
  * @since 1.0.0-M2
  */
-public class RedisSaver implements ManagedCheckpointSaver {
+public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointStorage.Owner {
 
 	private static final Logger log = LoggerFactory.getLogger(RedisSaver.class);
 
@@ -120,12 +122,11 @@ public class RedisSaver implements ManagedCheckpointSaver {
 	private final TimeUnit ttlUnit;
 	private final StateSerializer stateSerializer;
 	private final RedisCheckpointDatabase managedDatabase;
-	private final RedisCheckpointStorage managedStorage;
+
+	private final KeyValueCheckpointStorage managedStorage;
 
 	/**
-	 * Protected constructor for RedisSaver.
-	 * Use {@link #builder()} to create instances.
-	 *
+	 * Protected constructor for RedisSaver. Use {@link #builder()} to create instances.
 	 * @param redisson the redisson
 	 * @param stateSerializer the state serializer
 	 * @param ttl the time-to-live value for Redis keys, -1 means no expiration
@@ -150,7 +151,7 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		if (managed) {
 			this.managedDatabase.validatePrimary();
 		}
-		this.managedStorage = managed ? new RedisCheckpointStorage(this, managedDatabase, null) : null;
+		this.managedStorage = managed ? new KeyValueCheckpointStorage(this, managedDatabase, null) : null;
 	}
 
 	/**
@@ -164,7 +165,7 @@ public class RedisSaver implements ManagedCheckpointSaver {
 	@Override
 	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws InterruptedException {
 		if (managedStorage != null) {
-			return new RedisManagedExecutionLease(this, managedDatabase, threadName(config));
+			return new KeyValueExecutionLease(this, managedDatabase, threadName(config));
 		}
 		String threadName = config.threadId().orElse(THREAD_ID_DEFAULT);
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
@@ -409,10 +410,9 @@ public class RedisSaver implements ManagedCheckpointSaver {
 	}
 
 	/**
-	 * Gets or creates a thread_id for the given thread_name.
-	 * If an active thread exists, returns its thread_id.
-	 * If no active thread exists or the thread is released, creates a new thread_id.
-	 *
+	 * Gets or creates a thread_id for the given thread_name. If an active thread exists,
+	 * returns its thread_id. If no active thread exists or the thread is released,
+	 * creates a new thread_id.
 	 * @param threadName the thread name
 	 * @return the thread_id (UUID string)
 	 */
@@ -449,9 +449,8 @@ public class RedisSaver implements ManagedCheckpointSaver {
 	}
 
 	/**
-	 * Gets the active thread_id for the given thread_name.
-	 * Returns null if no active thread exists.
-	 *
+	 * Gets the active thread_id for the given thread_name. Returns null if no active
+	 * thread exists.
 	 * @param threadName the thread name
 	 * @return the active thread_id, or null if not found
 	 */
@@ -577,7 +576,8 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
 		boolean tryLock = false;
 		try {
-			// 3 seconds timeout for write operations (put) - longer timeout for concurrent scenarios
+			// 3 seconds timeout for write operations (put) - longer timeout for
+			// concurrent scenarios
 			tryLock = lock.tryLock(3, TimeUnit.SECONDS);
 			if (!tryLock) {
 				throw new RuntimeException("Failed to acquire lock for thread: " + threadName);
@@ -649,7 +649,8 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
 		boolean tryLock = false;
 		try {
-			// 3 seconds timeout for write operations (release) - longer timeout for concurrent scenarios
+			// 3 seconds timeout for write operations (release) - longer timeout for
+			// concurrent scenarios
 			tryLock = lock.tryLock(3, TimeUnit.SECONDS);
 			if (!tryLock) {
 				throw new RuntimeException("Failed to acquire lock for thread: " + threadName);
@@ -713,10 +714,10 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		if (blobStore == null) {
 			return managedStorage;
 		}
-		if (!(blobStore instanceof RedisCheckpointBlobStore redis) || !managedDatabase.sharesTransactionWith(redis.database())) {
+		if (!(blobStore instanceof RedisCheckpointBlobStore redis) || !redis.sharesTransactionWith(managedDatabase)) {
 			throw new IllegalArgumentException("Redis checkpoint bodies require the same RedissonClient as the saver");
 		}
-		return new RedisCheckpointStorage(this, managedDatabase, redis);
+		return new KeyValueCheckpointStorage(this, managedDatabase, redis);
 	}
 
 	/** Removes expired archives with no retained parent references. */
@@ -727,34 +728,29 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		return managedStorage.pruneArchivedThreads(retention, batchSize);
 	}
 
-	StateSerializer stateSerializer() {
+	@Override
+	public StateSerializer stateSerializer() {
 		return stateSerializer;
 	}
 
-	static String threadName(RunnableConfig config) {
-		return config.threadId().orElseThrow(() -> new IllegalArgumentException("Redis checkpoint requires a threadId"));
+	@Override
+	public String threadName(RunnableConfig config) {
+		return config.threadId()
+			.orElseThrow(() -> new IllegalArgumentException("Redis checkpoint requires a threadId"));
 	}
 
-	void fence(RedisCheckpointDatabase.Txn tx, RunnableConfig config) {
-		String thread = threadName(config);
-		var actual = tx.get(RedisManagedExecutionLease.key(thread));
-		var lease = config.metadata(RedisManagedExecutionLease.CONFIG_KEY)
-			.filter(RedisManagedExecutionLease.class::isInstance).map(RedisManagedExecutionLease.class::cast)
-			.filter(candidate -> candidate.belongsTo(this, thread)).orElse(null);
-		if (lease == null) {
-			if (actual != null) {
-				throw new IllegalStateException("A durable graph execution is already active for thread '" + thread + "'");
-			}
-		}
-		else if (!Arrays.equals(actual, lease.token())) {
-			throw new IllegalStateException("The graph execution lease for thread '" + thread + "' has expired or been replaced");
-		}
+	@Override
+	public Optional<Integer> checkpointsNumRetained(RunnableConfig config) {
+		return ManagedCheckpointSaver.super.checkpointsNumRetained(config);
 	}
 
-	record LegacyThread(String generation, boolean released, List<Checkpoint> checkpoints) {
+	@Override
+	public void fence(CheckpointKeyValueDatabase.Txn tx, RunnableConfig config) {
+		KeyValueExecutionLease.fence(this, tx, config, threadName(config));
 	}
 
-	LegacyThread legacyThread(String thread) {
+	@Override
+	public LegacyThread legacyThread(String thread) {
 		var meta = redisson.<String, String>getMap(THREAD_META_PREFIX + thread)
 			.getAll(Set.of(FIELD_THREAD_ID, FIELD_IS_RELEASED));
 		String generation = meta.get(FIELD_THREAD_ID);
@@ -785,7 +781,6 @@ public class RedisSaver implements ManagedCheckpointSaver {
 
 		/**
 		 * Sets the Redisson client.
-		 *
 		 * @param redisson the Redisson client
 		 * @return this builder
 		 */
@@ -796,7 +791,6 @@ public class RedisSaver implements ManagedCheckpointSaver {
 
 		/**
 		 * Sets the state serializer.
-		 *
 		 * @param stateSerializer the state serializer
 		 * @return this builder
 		 */
@@ -806,12 +800,11 @@ public class RedisSaver implements ManagedCheckpointSaver {
 		}
 
 		/**
-		 * Sets the time-to-live (TTL) for all Redis keys managed by RedisSaver.
-		 * When set, checkpoint data, thread metadata, and reverse mappings will
-		 * automatically expire after the specified duration.
+		 * Sets the time-to-live (TTL) for all Redis keys managed by RedisSaver. When set,
+		 * checkpoint data, thread metadata, and reverse mappings will automatically
+		 * expire after the specified duration.
 		 * <p>
 		 * Default is -1 (no expiration), which preserves backward compatibility.
-		 *
 		 * @param ttl the time-to-live value, must be positive; -1 means no expiration
 		 * @param ttlUnit the time unit for ttl, must not be null
 		 * @return this builder
