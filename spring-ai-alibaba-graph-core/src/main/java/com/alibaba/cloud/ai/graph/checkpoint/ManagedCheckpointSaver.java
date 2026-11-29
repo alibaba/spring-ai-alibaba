@@ -23,6 +23,11 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
  */
 public interface ManagedCheckpointSaver extends BaseCheckpointSaver {
 
+	/** Whether this saver instance has been configured for managed checkpoints. */
+	default boolean managedCheckpointsEnabled() {
+		return true;
+	}
+
 	@Override
 	ExecutionLease acquireExecutionLease(RunnableConfig config) throws Exception;
 

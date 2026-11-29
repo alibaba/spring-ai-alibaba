@@ -137,7 +137,7 @@ public class CompiledGraph {
 		this.stateGraph = stateGraph;
 		this.blobStore = compileConfig.checkpointBlobStore().orElse(null);
 		var saver = compileConfig.checkpointSaver().orElse(null);
-		this.checkpointStorage = saver instanceof ManagedCheckpointSaver managed
+		this.checkpointStorage = saver instanceof ManagedCheckpointSaver managed && managed.managedCheckpointsEnabled()
 				? Objects.requireNonNull(managed.checkpointStorage(blobStore), "Managed saver must provide checkpoint storage")
 				: null;
 		if (blobStore != null && (checkpointStorage == null ? blobStore.requiresManagedSaver()
