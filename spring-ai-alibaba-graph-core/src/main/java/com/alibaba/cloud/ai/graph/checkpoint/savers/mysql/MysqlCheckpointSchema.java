@@ -185,33 +185,4 @@ final class MysqlCheckpointSchema {
 		statement.execute("DROP TABLE IF EXISTS GRAPH_CHECKPOINT_GUARD");
 	}
 
-	/**
-	 * Pins/commits take the shared side. GC and the writer cutover use the exclusive
-	 * side and see a fresh READ COMMITTED view after all in-flight publishers drain.
-	 */
-	static boolean lockGuard(Connection connection, boolean exclusive) throws SQLException {
-		try (var statement = connection.createStatement(); var rows = statement.executeQuery(
-				"SELECT managed_only FROM GRAPH_CHECKPOINT_GUARD WHERE singleton = 1 "
-						+ (exclusive ? "FOR UPDATE" : "FOR SHARE"))) {
-			if (!rows.next()) {
-				throw new SQLException("Managed MySQL checkpoint schema has not been initialized");
-			}
-			return rows.getBoolean(1);
-		}
-	}
-
-	static void begin(Connection connection) throws SQLException {
-		connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-		connection.setAutoCommit(false);
-	}
-
-	static void rollback(Connection connection, Exception failure) {
-		try {
-			connection.rollback();
-		}
-		catch (SQLException rollbackFailure) {
-			failure.addSuppressed(rollbackFailure);
-		}
-	}
-
 }

@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.alibaba.cloud.ai.graph.checkpoint.savers.mysql;
+package com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc;
 
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -38,18 +38,22 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) implements CheckpointStorage {
-
-	private static final String CHECKPOINTS = """
-			SELECT c.checkpoint_id, c.node_id, c.next_node_id,
-			    JSON_UNQUOTE(JSON_EXTRACT(c.state_data, '$.binaryPayload')),
-			    c.checkpoint_revision, c.checkpoint_seq
-			FROM GRAPH_CHECKPOINT c JOIN GRAPH_THREAD t ON t.thread_id = c.thread_id
-			""";
-
-	private static final String ACTIVE = " WHERE t.active_thread_name = ?";
+record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlobStore blobs) implements CheckpointStorage {
 
 	private static final String NEWEST_FIRST = " ORDER BY c.checkpoint_seq DESC";
+
+	private JdbcCheckpointDialect dialect() {
+		return saver.dialect();
+	}
+
+	private String checkpoints() {
+		return dialect().checkpointProjection()
+				+ " FROM GRAPH_CHECKPOINT c JOIN GRAPH_THREAD t ON t.thread_id = c.thread_id";
+	}
+
+	private String active() {
+		return " WHERE " + dialect().activeThread("t.");
+	}
 
 	private static final String NOT_RETAINED_BY_PARENT = """
 			AND NOT EXISTS (SELECT 1 FROM GRAPH_CHECKPOINT_CHILD_REF link WHERE link.child_seq = c.checkpoint_seq)
@@ -62,13 +66,13 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 
 	@Override
 	public boolean sharesTransactionWith(CheckpointStorage other) {
-		return other instanceof MysqlCheckpointStorage mysql && saver.sharesDataSource(mysql.saver);
+		return other instanceof JdbcCheckpointStorage jdbc && saver.sharesDataSource(jdbc.saver);
 	}
 
 	@Override
 	public ReadLease openReadLease(boolean resume) {
 		if (blobs == null) {
-			throw new IllegalStateException("MySQL checkpoint read leases require a blob store");
+			throw new IllegalStateException("JDBC checkpoint read leases require a blob store");
 		}
 		return blobs.openRunLease(resume);
 	}
@@ -78,38 +82,38 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		return blobs != null && blobs.ownsRunLease(lease);
 	}
 
-	private MysqlCheckpointBlobStore.ReadLease runLease(ReadLease lease) {
+	private JdbcCheckpointBlobStore.ReadLease runLease(ReadLease lease) {
 		if (lease == null) {
 			return null;
 		}
 		if (!ownsReadLease(lease)) {
-			throw new IllegalArgumentException("MySQL checkpoint requires an open read lease from the same blob store");
+			throw new IllegalArgumentException("JDBC checkpoint requires an open read lease from the same blob store");
 		}
-		return (MysqlCheckpointBlobStore.ReadLease) lease;
+		return (JdbcCheckpointBlobStore.ReadLease) lease;
 	}
 
 	@Override
 	public Optional<Checkpoint> readCheckpoint(RunnableConfig config, ReadLease lease) {
 		String id = config.checkPointId().orElse(null);
-		String sql = CHECKPOINTS + ACTIVE + (id == null ? NEWEST_FIRST + " LIMIT 1" : " AND c.checkpoint_id = ?");
+		String sql = checkpoints() + active() + (id == null ? NEWEST_FIRST + dialect().rows("1") : " AND c.checkpoint_id = ?");
 		return read(sql, saver.checkpointThread(config), id, null, 0, runLease(lease)).checkpoints().stream().findFirst();
 	}
 
 	@Override
 	public Optional<Checkpoint> readLatest(RunnableConfig config) {
-		return read(CHECKPOINTS + ACTIVE + NEWEST_FIRST + " LIMIT 1", saver.checkpointThread(config), null, null, 0, null)
+		return read(checkpoints() + active() + NEWEST_FIRST + dialect().rows("1"), saver.checkpointThread(config), null, null, 0, null)
 				.checkpoints().stream().findFirst();
 	}
 
 	@Override
 	public Optional<Checkpoint> readForkSource(RunnableConfig config) {
-		return config.checkPointId().map(id -> read(CHECKPOINTS + " WHERE t.thread_name = ? AND c.checkpoint_id = ?",
+		return config.checkPointId().map(id -> read(checkpoints() + " WHERE t.thread_name = ? AND c.checkpoint_id = ?",
 				saver.checkpointThread(config), id, null, 0, null).checkpoints()).flatMap(rows -> rows.stream().findFirst());
 	}
 
 	@Override
 	public Collection<Checkpoint> readHistory(RunnableConfig config) {
-		return read(CHECKPOINTS + ACTIVE + NEWEST_FIRST, saver.checkpointThread(config), null, null, 0, null).checkpoints();
+		return read(checkpoints() + active() + NEWEST_FIRST, saver.checkpointThread(config), null, null, 0, null).checkpoints();
 	}
 
 	@Override
@@ -117,20 +121,20 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		if (pageSize <= 0 || pageSize == Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("Checkpoint history page size must be positive and below Integer.MAX_VALUE");
 		}
-		String sql = CHECKPOINTS + ACTIVE + (beforeSequence == null ? "" : " AND c.checkpoint_seq < ?")
-				+ NEWEST_FIRST + " LIMIT ?";
+		String sql = checkpoints() + active() + (beforeSequence == null ? "" : " AND c.checkpoint_seq < ?")
+				+ NEWEST_FIRST + dialect().rows("?");
 		return read(sql, saver.checkpointThread(config), null, beforeSequence, pageSize, null);
 	}
 
 	private HistoryPage read(String sql, String thread, String id, Long beforeSequence, int pageSize,
-			MysqlCheckpointBlobStore.ReadLease runLease) {
+			JdbcCheckpointBlobStore.ReadLease runLease) {
 		long started = System.nanoTime();
 		boolean success = false;
 		try (var connection = saver.openLeaseConnection(); var statement = connection.prepareStatement(sql)) {
-			MysqlCheckpointSchema.begin(connection);
+			JdbcCheckpointDialect.begin(connection);
 			// Keep body deletion out until the references selected below have received
 			// durable pins. The query only returns checkpoint metadata and inline state.
-			MysqlCheckpointSchema.lockGuard(connection, false);
+			dialect().lockGuard(connection, false);
 			statement.setString(1, thread);
 			int index = 2;
 			if (id != null) {
@@ -152,10 +156,10 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 						cursor = lastSequence;
 						break;
 					}
-					var checkpoint = saver.readCheckpoint(rows).withStorageMetadata(rows.getLong(5), null);
+					var checkpoint = saver.readManagedCheckpoint(rows).withStorageMetadata(rows.getLong("checkpoint_revision"), null);
 					checkpoints.add(checkpoint);
 					refs.addAll(CheckpointBlobs.references(checkpoint));
-					lastSequence = rows.getLong(6);
+					lastSequence = rows.getLong("checkpoint_seq");
 				}
 			}
 			var lease = pin(connection, refs, runLease);
@@ -165,7 +169,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 			return new HistoryPage(List.copyOf(checkpoints), cursor);
 		}
 		catch (Exception ex) {
-			throw new IllegalStateException("Cannot read and pin MySQL checkpoint", ex);
+			throw new IllegalStateException("Cannot read and pin JDBC checkpoint", ex);
 		}
 		finally {
 			if (blobs != null) {
@@ -174,8 +178,8 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		}
 	}
 
-	private MysqlCheckpointBlobStore.ReadLease pin(Connection connection, Set<Reference> refs,
-			MysqlCheckpointBlobStore.ReadLease lease) throws SQLException {
+	private JdbcCheckpointBlobStore.ReadLease pin(Connection connection, Set<Reference> refs,
+			JdbcCheckpointBlobStore.ReadLease lease) throws SQLException {
 		if (refs.isEmpty()) {
 			return lease;
 		}
@@ -187,15 +191,8 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 
 	private void requireBlobStore(Set<Reference> refs) {
 		if (blobs == null && !refs.isEmpty()) {
-			throw new IllegalStateException("External MySQL checkpoint values require the configured blob store");
+			throw new IllegalStateException("External JDBC checkpoint values require the configured blob store");
 		}
-	}
-
-	@FunctionalInterface
-	interface BoundWrite {
-
-		void write(String thread, String checkpointId) throws Exception;
-
 	}
 
 	@Override
@@ -205,7 +202,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 			var retained = saver.checkpointsNumRetained(write.config());
 			long started = System.nanoTime();
 			int checkpointBytes = 0;
-			MysqlCheckpointBlobStore.WriteStats committed = null;
+			JdbcCheckpointBlobStore.WriteStats committed = null;
 			try (var connection = saver.openLeaseConnection()) {
 				saver.beginBoundWrite(connection, thread);
 				try {
@@ -220,7 +217,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 					write.checkpoint().withStorageMetadata(result.revision(), reader);
 				}
 				catch (Exception ex) {
-					MysqlCheckpointSchema.rollback(connection, ex);
+					JdbcCheckpointDialect.rollback(connection, ex);
 					throw ex;
 				}
 			}
@@ -241,13 +238,13 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 				checkpoint.withStorageMetadata(result.revision(), null);
 			}
 			catch (Exception ex) {
-				MysqlCheckpointSchema.rollback(connection, ex);
+				JdbcCheckpointDialect.rollback(connection, ex);
 				throw ex;
 			}
 		}
 	}
 
-	private record Registered(long revision, Set<Reference> refs, int checkpointBytes, MysqlCheckpointBlobStore.WriteStats stats) {
+	private record Registered(long revision, Set<Reference> refs, int checkpointBytes, JdbcCheckpointBlobStore.WriteStats stats) {
 	}
 
 	private Registered write(Connection connection, String thread, String id, Checkpoint checkpoint,
@@ -255,7 +252,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		var refs = CheckpointBlobs.references(checkpoint);
 		requireBlobStore(refs);
 		var stats = blobs == null ? null : blobs.ensureVersions(connection, refs, bodies);
-		var state = saver.encodeState(checkpoint, true);
+		var state = saver.encodeManagedCheckpoint(checkpoint);
 		long revision = id == null ? insert(connection, thread, checkpoint, state.json())
 				: update(connection, thread, id, checkpoint, state.json(), requireRevision);
 		long sequence = checkpointSequence(connection, checkpoint.getId());
@@ -265,21 +262,16 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 	}
 
 	private long insert(Connection connection, String thread, Checkpoint checkpoint, String state) throws SQLException {
-		try (var upsert = connection.prepareStatement("""
-				INSERT INTO GRAPH_THREAD(thread_id, thread_name, is_released) VALUES (?, ?, FALSE)
-				ON DUPLICATE KEY UPDATE thread_id = thread_id
-				""")) {
+		try (var upsert = connection.prepareStatement(dialect().upsertThread())) {
 			upsert.setString(1, UUID.randomUUID().toString());
 			upsert.setString(2, thread);
 			upsert.executeUpdate();
 		}
-		try (var statement = connection.prepareStatement("""
-				INSERT INTO GRAPH_CHECKPOINT(checkpoint_id, node_id, next_node_id, state_data, thread_id)
-				SELECT ?, ?, ?, ?, thread_id FROM GRAPH_THREAD WHERE active_thread_name = ?
-				""")) {
-			bindCheckpoint(statement, thread, checkpoint, state);
+		try (var statement = connection.prepareStatement(dialect().insertCheckpoint())) {
+			int next = bindCheckpoint(statement, checkpoint, state);
+			statement.setString(next, thread);
 			if (statement.executeUpdate() != 1) {
-				throw new IllegalStateException("No active MySQL checkpoint thread: " + thread);
+				throw new IllegalStateException("No active JDBC checkpoint thread: " + thread);
 			}
 		}
 		return 0;
@@ -289,22 +281,19 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 			boolean requireRevision) throws SQLException {
 		long expected = checkpoint.storageRevision();
 		boolean revisionCheck = requireRevision || expected >= 0;
-		var sql = """
-				UPDATE GRAPH_CHECKPOINT c JOIN GRAPH_THREAD t ON t.thread_id = c.thread_id
-				SET c.checkpoint_id = ?, c.node_id = ?, c.next_node_id = ?, c.state_data = ?
-				WHERE t.active_thread_name = ? AND c.checkpoint_id = ?
-				""" + (revisionCheck ? "AND c.checkpoint_revision = ?" : "");
+		String sql = dialect().updateCheckpoint() + (revisionCheck ? " AND c.checkpoint_revision = ?" : "");
 		try (var statement = connection.prepareStatement(sql)) {
-			bindCheckpoint(statement, thread, checkpoint, state);
-			statement.setString(6, id);
+			int next = bindCheckpoint(statement, checkpoint, state);
+			statement.setString(next++, thread);
+			statement.setString(next++, id);
 			if (revisionCheck) {
-				statement.setLong(7, expected);
+				statement.setLong(next, expected);
 			}
 			if (statement.executeUpdate() != 1) {
 				if (revisionCheck) {
-					throw new IllegalStateException("MySQL checkpoint was changed concurrently or has no revision: " + id);
+					throw new IllegalStateException("JDBC checkpoint was changed concurrently or has no revision: " + id);
 				}
-				throw new NoSuchElementException("MySQL checkpoint not found: " + id);
+				throw new NoSuchElementException("JDBC checkpoint not found: " + id);
 			}
 		}
 		if (revisionCheck) {
@@ -320,22 +309,20 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		}
 	}
 
-	private static void bindCheckpoint(PreparedStatement statement, String thread, Checkpoint checkpoint, String state)
-			throws SQLException {
+	private int bindCheckpoint(PreparedStatement statement, Checkpoint checkpoint, String state) throws SQLException {
 		statement.setString(1, checkpoint.getId());
 		statement.setString(2, checkpoint.getNodeId());
 		statement.setString(3, checkpoint.getNextNodeId());
-		statement.setString(4, state);
-		statement.setString(5, thread);
+		return saver.bindManagedCheckpointState(statement, state);
 	}
 
-	private static long checkpointSequence(Connection connection, String id) throws SQLException {
+	private long checkpointSequence(Connection connection, String id) throws SQLException {
 		try (var statement = connection.prepareStatement(
-				"SELECT checkpoint_seq FROM GRAPH_CHECKPOINT WHERE checkpoint_id = ? FOR SHARE")) {
+				"SELECT checkpoint_seq FROM GRAPH_CHECKPOINT WHERE checkpoint_id = ?" + dialect().lockReference())) {
 			statement.setString(1, id);
 			try (var rows = statement.executeQuery()) {
 				if (!rows.next()) {
-					throw new IllegalStateException("MySQL checkpoint is missing: " + id);
+					throw new IllegalStateException("JDBC checkpoint is missing: " + id);
 				}
 				return rows.getLong(1);
 			}
@@ -359,7 +346,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		}
 	}
 
-	private static void registerChildren(Connection connection, long sequence, Set<String> children) throws SQLException {
+	private void registerChildren(Connection connection, long sequence, Set<String> children) throws SQLException {
 		try (var remove = connection.prepareStatement("DELETE FROM GRAPH_CHECKPOINT_CHILD_REF WHERE parent_seq = ?");
 				var insert = connection.prepareStatement("""
 						INSERT INTO GRAPH_CHECKPOINT_CHILD_REF(parent_seq, child_seq) VALUES (?, ?)
@@ -380,31 +367,31 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		var targets = new LinkedHashSet<String>();
 		for (var entry : writes) {
 			if (!sharesTransactionWith(entry.storage())) {
-				throw new IllegalArgumentException("MySQL checkpoint forks require the same DataSource for every saver");
+				throw new IllegalArgumentException("JDBC checkpoint forks require the same DataSource for every saver");
 			}
 			if (!targets.add(saver.checkpointThread(entry.write().config()))) {
-				throw new IllegalArgumentException("MySQL checkpoint forks require distinct destination threads");
+				throw new IllegalArgumentException("JDBC checkpoint forks require distinct destination threads");
 			}
 		}
 		var observations = new ArrayList<ForkObservation>();
 		boolean success = false;
 		try (var connection = saver.openLeaseConnection()) {
-			MysqlCheckpointSchema.begin(connection);
-			MysqlCheckpointSchema.lockGuard(connection, false);
+			JdbcCheckpointDialect.begin(connection);
+			dialect().lockGuard(connection, false);
 			try {
 				for (var entry : writes.stream().sorted(Comparator.comparing(e -> saver.checkpointThread(e.write().config())))
 					.toList()) {
-					var target = (MysqlCheckpointStorage) entry.storage();
+					var target = (JdbcCheckpointStorage) entry.storage();
 					var config = entry.write().config();
 					String thread = saver.checkpointThread(config);
 					target.saver.fenceFork(connection, config, thread);
 					if (entry.isolatedChild() && activeThread(connection, thread).isPresent()) {
-						throw new IllegalStateException("MySQL checkpoint fork child thread already exists: " + thread);
+						throw new IllegalStateException("JDBC checkpoint fork child thread already exists: " + thread);
 					}
 				}
 				for (var entry : writes) {
 					var write = entry.write();
-					var target = (MysqlCheckpointStorage) entry.storage();
+					var target = (JdbcCheckpointStorage) entry.storage();
 					String thread = saver.checkpointThread(write.config());
 					long started = System.nanoTime();
 					var result = target.write(connection, thread, null, write.checkpoint(), write.bodies(), true);
@@ -422,7 +409,7 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 				success = true;
 			}
 			catch (Exception ex) {
-				MysqlCheckpointSchema.rollback(connection, ex);
+				JdbcCheckpointDialect.rollback(connection, ex);
 				throw ex;
 			}
 		}
@@ -432,16 +419,16 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 						success ? observation.stats() : null);
 			}
 		}
-		writes.forEach(entry -> ((MysqlCheckpointStorage) entry.storage()).saver
+		writes.forEach(entry -> ((JdbcCheckpointStorage) entry.storage()).saver
 			.invalidateManagedCache(saver.checkpointThread(entry.write().config())));
 	}
 
-	private record ForkObservation(MysqlCheckpointBlobStore blobs, long started, int checkpointBytes, long encodedBytes,
-			MysqlCheckpointBlobStore.WriteStats stats) {
+	private record ForkObservation(JdbcCheckpointBlobStore blobs, long started, int checkpointBytes, long encodedBytes,
+			JdbcCheckpointBlobStore.WriteStats stats) {
 	}
 
-	private static Optional<String> activeThread(Connection connection, String thread) throws SQLException {
-		try (var statement = connection.prepareStatement("SELECT thread_id FROM GRAPH_THREAD WHERE active_thread_name = ?")) {
+	private Optional<String> activeThread(Connection connection, String thread) throws SQLException {
+		try (var statement = connection.prepareStatement("SELECT thread_id FROM GRAPH_THREAD WHERE " + dialect().activeThread(""))) {
 			statement.setString(1, thread);
 			try (var rows = statement.executeQuery()) {
 				return rows.next() ? Optional.of(rows.getString(1)) : Optional.empty();
@@ -449,12 +436,12 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		}
 	}
 
-	private static void pruneHistory(Connection connection, String thread, int retained) throws SQLException {
+	private void pruneHistory(Connection connection, String thread, int retained) throws SQLException {
 		var stale = new ArrayList<String>();
 		try (var statement = connection.prepareStatement("""
 				SELECT c.checkpoint_id FROM GRAPH_CHECKPOINT c JOIN GRAPH_THREAD t ON t.thread_id = c.thread_id
-				WHERE t.active_thread_name = ? ORDER BY c.checkpoint_seq DESC LIMIT 18446744073709551615 OFFSET ?
-				""")) {
+				WHERE
+				""" + dialect().activeThread("t.") + NEWEST_FIRST + dialect().skipRows())) {
 			statement.setString(1, thread);
 			statement.setInt(2, retained);
 			try (var rows = statement.executeQuery()) {
@@ -474,14 +461,11 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		}
 	}
 
-	private static void deleteRetained(Connection connection, String thread, Collection<String> ids) throws SQLException {
+	private void deleteRetained(Connection connection, String thread, Collection<String> ids) throws SQLException {
 		if (ids.isEmpty()) {
 			return;
 		}
-		try (var statement = connection.prepareStatement("""
-				DELETE c FROM GRAPH_CHECKPOINT c JOIN GRAPH_THREAD t ON t.thread_id = c.thread_id
-				WHERE t.active_thread_name = ? AND c.checkpoint_id = ?
-				""" + NOT_RETAINED_BY_PARENT)) {
+		try (var statement = connection.prepareStatement(dialect().deleteCheckpoint() + NOT_RETAINED_BY_PARENT)) {
 			for (String id : ids) {
 				statement.setString(1, thread);
 				statement.setString(2, id);
@@ -495,19 +479,18 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 		try (var connection = saver.openLeaseConnection()) {
 			saver.beginBoundWrite(connection, thread);
 			String id = activeThread(connection, thread)
-				.orElseThrow(() -> new IllegalStateException("No active MySQL checkpoint thread: " + thread));
-			try (var archive = connection.prepareStatement("""
-					UPDATE GRAPH_THREAD SET is_released = TRUE, archived_at = UTC_TIMESTAMP(6) WHERE thread_id = ?
-					""")) {
+				.orElseThrow(() -> new IllegalStateException("No active JDBC checkpoint thread: " + thread));
+			try (var archive = connection.prepareStatement("UPDATE GRAPH_THREAD SET is_released = TRUE, archived_at = "
+					+ dialect().clock() + " WHERE thread_id = ?")) {
 				archive.setString(1, id);
 				archive.executeUpdate();
 			}
 			var checkpoints = new LinkedList<Checkpoint>();
-			try (var statement = connection.prepareStatement(CHECKPOINTS + " WHERE t.thread_id = ?" + NEWEST_FIRST)) {
+			try (var statement = connection.prepareStatement(checkpoints() + " WHERE t.thread_id = ?" + NEWEST_FIRST)) {
 				statement.setString(1, id);
 				try (var rows = statement.executeQuery()) {
 					while (rows.next()) {
-						checkpoints.add(saver.readCheckpoint(rows).withStorageMetadata(rows.getLong(5), null));
+						checkpoints.add(saver.readManagedCheckpoint(rows).withStorageMetadata(rows.getLong("checkpoint_revision"), null));
 					}
 				}
 			}
@@ -522,19 +505,19 @@ record MysqlCheckpointStorage(MysqlSaver saver, MysqlCheckpointBlobStore blobs) 
 			throw new IllegalArgumentException("Archive retention and batch size must be positive");
 		}
 		try (var connection = saver.openLeaseConnection()) {
-			MysqlCheckpointSchema.begin(connection);
-			if (!MysqlCheckpointSchema.lockGuard(connection, true)) {
-				throw new IllegalStateException("Activate managed MySQL checkpoint writes before pruning archives");
+			JdbcCheckpointDialect.begin(connection);
+			if (!dialect().lockGuard(connection, true)) {
+				throw new IllegalStateException("Activate managed JDBC checkpoint writes before pruning archives");
 			}
 			var ids = new ArrayList<String>();
 			try (var statement = connection.prepareStatement("""
 					SELECT t.thread_id FROM GRAPH_THREAD t
-					WHERE t.is_released AND t.archived_at <= TIMESTAMPADD(MICROSECOND, -? * 1000, UTC_TIMESTAMP(6))
+					WHERE t.is_released = TRUE AND t.archived_at <= %s
 					  AND NOT EXISTS (SELECT 1 FROM GRAPH_CHECKPOINT child
 					      JOIN GRAPH_CHECKPOINT_CHILD_REF link ON link.child_seq = child.checkpoint_seq
 					      WHERE child.thread_id = t.thread_id)
-					ORDER BY t.archived_at, t.thread_id LIMIT ?
-					""")) {
+					ORDER BY t.archived_at, t.thread_id
+					""".formatted(dialect().timeWithMillis(false)) + dialect().rows("?"))) {
 				statement.setLong(1, retention.toMillis());
 				statement.setInt(2, batchSize);
 				try (var rows = statement.executeQuery()) {
