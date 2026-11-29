@@ -17,7 +17,9 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.mongo;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
-import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
@@ -28,7 +30,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
@@ -54,20 +58,21 @@ import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Updates;
+import com.mongodb.client.model.UpdateOptions;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static java.lang.String.format;
 
-public class MongoSaver implements BaseCheckpointSaver {
+public class MongoSaver implements ManagedCheckpointSaver {
 
 	private static final Logger logger = LoggerFactory.getLogger(MongoSaver.class);
 
 	private static final MongoDriverInformation DRIVER_INFO = MongoDriverInformation.builder()
 			.driverName("spring-ai-alibaba")
 			.build();
-	private static final String DB_NAME = "check_point_db";
+	static final String DB_NAME = "check_point_db";
 	private static final String THREAD_META_COLLECTION = "thread_meta";
 	private static final String CHECKPOINT_COLLECTION = "checkpoint_collection";
 	private static final String EXECUTION_LEASE_COLLECTION = "execution_lease";
@@ -79,9 +84,12 @@ public class MongoSaver implements BaseCheckpointSaver {
 	private static final String FIELD_IS_RELEASED = "is_released";
 	private static final String FIELD_THREAD_NAME = "thread_name";
 	private final Serializer<Checkpoint> checkpointSerializer;
-	private MongoClient client;
-	private MongoDatabase database;
-	private TransactionOptions txnOptions;
+	private final MongoClient client;
+	private final MongoDatabase database;
+	private final TransactionOptions txnOptions;
+	private final StateSerializer stateSerializer;
+	private final MongoCheckpointDatabase managedDatabase;
+	private final MongoCheckpointStorage managedStorage;
 
 	/**
 	 * Protected constructor for MongoSaver.
@@ -91,6 +99,10 @@ public class MongoSaver implements BaseCheckpointSaver {
 	 * @param stateSerializer the state serializer
 	 */
 	protected MongoSaver(MongoClient client, StateSerializer stateSerializer) {
+		this(client, stateSerializer, DB_NAME, false);
+	}
+
+	private MongoSaver(MongoClient client, StateSerializer stateSerializer, String databaseName, boolean managed) {
 		Objects.requireNonNull(client, "client cannot be null");
 		Objects.requireNonNull(stateSerializer, "stateSerializer cannot be null");
 		this.client = client;
@@ -101,9 +113,15 @@ public class MongoSaver implements BaseCheckpointSaver {
 		catch (Exception ignored) {
 			// appendMetadata not available in this driver version — skip silently
 		}
-		this.database = client.getDatabase(DB_NAME);
+		this.database = client.getDatabase(databaseName);
 		this.txnOptions = TransactionOptions.builder().writeConcern(WriteConcern.MAJORITY).build();
 		this.checkpointSerializer = new CheckPointSerializer(stateSerializer);
+		this.stateSerializer = stateSerializer;
+		this.managedDatabase = managed ? new MongoCheckpointDatabase(client, databaseName) : null;
+		if (managed) {
+			this.managedDatabase.initialize();
+		}
+		this.managedStorage = managed ? new MongoCheckpointStorage(this, managedDatabase, null) : null;
 		Runtime.getRuntime().addShutdownHook(new Thread(client::close));
 	}
 
@@ -300,6 +318,9 @@ public class MongoSaver implements BaseCheckpointSaver {
 
 	@Override
 	public Collection<Checkpoint> list(RunnableConfig config) {
+		if (managedStorage != null) {
+			return managedStorage.readHistory(config);
+		}
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allowed to be null");
@@ -342,6 +363,9 @@ public class MongoSaver implements BaseCheckpointSaver {
 
 	@Override
 	public Optional<Checkpoint> get(RunnableConfig config) {
+		if (managedStorage != null) {
+			return managedStorage.readCheckpoint(config, null);
+		}
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allow null");
@@ -393,6 +417,9 @@ public class MongoSaver implements BaseCheckpointSaver {
 
 	@Override
 	public RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
+		if (managedStorage != null) {
+			return managedStorage.commitDirect(config, checkpoint);
+		}
 		var lease = lease(config);
 		if (lease == null) {
 			return putCheckpoint(config, checkpoint, null);
@@ -477,6 +504,9 @@ public class MongoSaver implements BaseCheckpointSaver {
 
 	@Override
 	public Tag release(RunnableConfig config) throws Exception {
+		if (managedStorage != null) {
+			return managedStorage.release(config);
+		}
 		var lease = lease(config);
 		if (lease == null) {
 			return releaseThread(config, null);
@@ -560,12 +590,91 @@ public class MongoSaver implements BaseCheckpointSaver {
 		}
 	}
 
+	@Override
+	public boolean managedCheckpointsEnabled() {
+		return managedStorage != null;
+	}
+
+	@Override
+	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+		if (managedStorage == null) {
+			throw new IllegalStateException("Enable managed checkpoints on MongoSaver before binding storage");
+		}
+		if (blobStore == null) {
+			return managedStorage;
+		}
+		if (!(blobStore instanceof MongoCheckpointBlobStore mongo) || !managedDatabase.sharesTransactionWith(mongo.database())) {
+			throw new IllegalArgumentException("MongoDB checkpoint bodies require the same MongoClient and database as the saver");
+		}
+		return new MongoCheckpointStorage(this, managedDatabase, mongo);
+	}
+
+	public int pruneArchivedThreads(Duration retention, int batchSize) {
+		if (managedStorage == null) {
+			throw new IllegalStateException("Archive pruning requires managed MongoDB checkpoints");
+		}
+		return managedStorage.pruneArchivedThreads(retention, batchSize);
+	}
+
+	StateSerializer stateSerializer() {
+		return stateSerializer;
+	}
+
+	static String threadName(RunnableConfig config) {
+		return config.threadId().orElseThrow(() -> new IllegalArgumentException("MongoDB checkpoint requires a threadId"));
+	}
+
+	void fence(ClientSession session, RunnableConfig config) {
+		var runLease = lease(config);
+		if (runLease != null) {
+			runLease.fence(session);
+			return;
+		}
+		// Create or touch the same document that execution claims update. This
+		// prevents a concurrent claim from slipping between the check and commit.
+		var collection = database.getCollection(EXECUTION_LEASE_COLLECTION);
+		var id = Filters.eq("_id", threadName(config));
+		MongoCheckpointDatabase.retryMetadataInsert(() ->
+			collection.updateOne(session, id, Updates.inc("writes", 1L), new UpdateOptions().upsert(true)));
+		if (collection.find(session, Filters.and(id, MongoCheckpointDatabase.unexpired("expiresAt")))
+				.projection(new Document("_id", 1)).first() != null) {
+			throw new IllegalStateException("A durable graph execution is already active for thread '" + threadName(config) + "'");
+		}
+	}
+
+	record LegacyThread(String generation, boolean released, List<Checkpoint> checkpoints) {
+	}
+
+	LegacyThread legacyThread(ClientSession session, String thread) {
+		var meta = database.getCollection(THREAD_META_COLLECTION)
+			.find(session, Filters.eq("_id", THREAD_META_PREFIX + thread)).first();
+		if (meta == null || meta.getString(FIELD_THREAD_ID) == null) {
+			return null;
+		}
+		String generation = meta.getString(FIELD_THREAD_ID);
+		var checkpoint = database.getCollection(CHECKPOINT_COLLECTION)
+			.find(session, Filters.eq("_id", CHECKPOINT_PREFIX + generation)).first();
+		try {
+			var history = checkpoint == null ? List.<Checkpoint>of()
+					: deserializeCheckpoints(checkpoint.getString(DOCUMENT_CONTENT_KEY));
+			return new LegacyThread(generation, meta.getBoolean(FIELD_IS_RELEASED, false), history);
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot read published MongoDB checkpoint history", ex);
+		}
+		catch (ClassNotFoundException ex) {
+			throw new IllegalStateException("Cannot read published MongoDB checkpoint history", ex);
+		}
+	}
+
 	/**
 	 * Builder class for MongoSaver.
 	 */
 	public static class Builder {
 		private MongoClient client;
 		private StateSerializer stateSerializer;
+		private String databaseName = DB_NAME;
+		private boolean managedCheckpoints;
 
 		public Builder client(MongoClient client) {
 			this.client = client;
@@ -574,6 +683,18 @@ public class MongoSaver implements BaseCheckpointSaver {
 
 		public Builder stateSerializer(StateSerializer stateSerializer) {
 			this.stateSerializer = stateSerializer;
+			return this;
+		}
+
+		/** Selects the checkpoint database. Defaults to the published MongoSaver database. */
+		public Builder databaseName(String databaseName) {
+			this.databaseName = Objects.requireNonNull(databaseName, "databaseName");
+			return this;
+		}
+
+		/** Enables transactional records, external references and forks on a replica set. */
+		public Builder managedCheckpoints(boolean enabled) {
+			this.managedCheckpoints = enabled;
 			return this;
 		}
 
@@ -589,7 +710,7 @@ public class MongoSaver implements BaseCheckpointSaver {
 			if (stateSerializer == null) {
 				this.stateSerializer = StateGraph.DEFAULT_JACKSON_SERIALIZER;
 			}
-			return new MongoSaver(client, stateSerializer);
+			return new MongoSaver(client, stateSerializer, databaseName, managedCheckpoints);
 		}
 	}
 
