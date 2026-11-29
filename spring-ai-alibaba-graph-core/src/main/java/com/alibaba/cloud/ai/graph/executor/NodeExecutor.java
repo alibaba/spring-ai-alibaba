@@ -29,6 +29,8 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
@@ -42,7 +44,6 @@ import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
 import com.alibaba.cloud.ai.graph.utils.LifeListenerUtil;
-import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,7 +77,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static com.alibaba.cloud.ai.graph.GraphRunnerContext.INTERRUPT_AFTER;
 import static com.alibaba.cloud.ai.graph.RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY;
@@ -148,7 +148,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 						context.checkpointPendingInterruption(interruption);
 					}
 					resultValue.set(interruption);
-					return Flux.just(GraphResponse.done(interruption));
+					return Flux.just(context.pauseResponse(interruption));
 				}
 			}
 
@@ -161,9 +161,13 @@ public class NodeExecutor extends BaseGraphExecutor {
 			if (action instanceof ResumableSubGraphAction subgraph
 					&& config.metadata(subgraph.getResumeSubGraphId()).isPresent()) {
 				context.setConfig(RunnableConfig.builder(context.getConfig())
-					.removeMetadata(subgraph.getResumeSubGraphId()).build());
+					.removeMetadata(subgraph.getResumeSubGraphId()).removeMetadata(ChildCheckpoint.KEY).build());
 			}
-			String taskId = context.branchTaskId(0, currentNodeId);
+			var childTask = action instanceof ResumableSubGraphAction ? context.subgraphTaskId() : Optional.<String>empty();
+			String taskId = childTask.orElseGet(() -> context.branchTaskId(0, currentNodeId));
+			if (childTask.isPresent()) {
+				config = RunnableConfig.builder(config).addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, taskId).build();
+			}
 			var nodeEvents = nodeEvents(context, config, currentNodeId, taskId);
 			var actionConfig = scopedConfig(config, nodeEvents);
 			var execution = NodeExecution.run(context, currentNodeId, taskId, action,
@@ -263,7 +267,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 				context.doListeners(NODE_AFTER, null);
 				resultValue.set(pause.interruption());
-				return Flux.just(GraphResponse.done(pause.interruption()));
+				return Flux.just(context.pauseResponse(pause.interruption()));
 			}
 			if (updateState.get(ParallelNode.EXECUTION_KEY) instanceof ParallelNode.Execution execution) {
 				return executeParallel(context, execution, resultValue, events);
@@ -293,7 +297,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 					.flatMapMany(output -> {
 						if (interruption.isPresent()) {
 							resultValue.set(interruption.get());
-							return Flux.just(GraphResponse.done(interruption.get()));
+							try {
+								return Flux.just(context.pauseResponse(interruption.get()));
+							}
+							catch (Exception error) {
+								return Flux.error(error);
+							}
 						}
 						return Flux.just(GraphResponse.of(output),
 								GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)));
@@ -371,7 +380,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 					var result = new AtomicReference<BranchResult>();
 					var candidateEvents = events == null ? null : events.child(RunEvent.ScopeKind.BRANCH, branch.nodeId()).candidate();
 					var branchStream = executeBranch(context, branchInput, branch, index, previousPause, branchFeedback,
-							feedbackStateUpdate, journal.restorePausedWrites(taskId), result::set, candidateEvents)
+							feedbackStateUpdate, journal.restorePausedWrites(taskId),
+							journal.restoreChildCheckpoint(taskId), result::set, candidateEvents)
 							.subscribeOn(scheduler);
 					if (candidateEvents != null) {
 						branchStream = branchStream.doFirst(() -> candidateEvents.candidateStatus(Phase.STARTED))
@@ -386,13 +396,14 @@ public class NodeExecutor extends BaseGraphExecutor {
 								if (candidateEvents != null) {
 									candidateEvents.candidateStatus(Phase.PAUSED);
 								}
-								journal.saveInterruption(execution, taskId, candidate.result().interruption(), candidate.result().updates());
+								journal.saveInterruption(execution, taskId, candidate.result().interruption(),
+										candidate.result().updates(), candidate.result().child());
 								interruptions.put(index, candidate);
 								return Mono.empty();
 							}
 							return Mono.just(candidate);
 						})
-						.onErrorResume(error -> {
+						.onErrorResume(error -> !(error instanceof ParallelStepJournal.UntrackedSendInputException), error -> {
 							failures.add(error);
 							return Mono.empty();
 						});
@@ -436,12 +447,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				var branchFeedback = taskId.equals(selectedTask) ? feedback : null;
 				return executeBranch(context, branchInput, branch, index, interruptionsByTask.get(taskId),
 						branchFeedback, feedbackStateUpdate,
-						journal.restorePausedWrites(taskId), result -> {
+						journal.restorePausedWrites(taskId), journal.restoreChildCheckpoint(taskId), result -> {
 					if (result.interruption() == null) {
 						journal.saveWrites(taskId, result.updates());
 					}
 					else {
-						journal.saveInterruption(execution, taskId, result.interruption(), result.updates());
+						journal.saveInterruption(execution, taskId, result.interruption(), result.updates(), result.child());
 					}
 					results[index] = result;
 				}, events == null ? null : events.child(RunEvent.ScopeKind.BRANCH, branch.nodeId())).subscribeOn(scheduler);
@@ -472,24 +483,20 @@ public class NodeExecutor extends BaseGraphExecutor {
 			throw new IllegalArgumentException("Feedback for a parallel step with multiple pauses requires an interruption ID");
 		}
 		String id = feedback.interruptionId().orElseThrow();
-		return paused.entrySet().stream().filter(entry -> hasInterruptionId(entry.getValue(), id))
+		return paused.entrySet().stream().filter(entry -> GraphRunnerContext.matchesInterruption(entry.getValue(), id))
 				.map(Map.Entry::getKey).findFirst()
 				.orElseThrow(() -> new IllegalArgumentException("No pending interruption with ID '" + id + "'"));
-	}
-
-	private static boolean hasInterruptionId(InterruptionMetadata interruption, String id) {
-		return interruption.interruptionId().filter(id::equals).isPresent()
-				|| interruption.pendingInterruptions().stream().anyMatch(child -> hasInterruptionId(child, id));
 	}
 
 	private Flux<GraphResponse<NodeOutput>> executeBranch(GraphRunnerContext context, OverAllState input,
 			ParallelNode.Branch branch, int index, InterruptionMetadata pending, InterruptionMetadata feedback,
 			Optional<Object> feedbackStateUpdate,
-			List<Map<String, Object>> priorWrites, Consumer<BranchResult> completed, RunEventContext branchEvents) {
+			List<Map<String, Object>> priorWrites, Optional<ChildCheckpoint> childCheckpoint,
+			Consumer<BranchResult> completed, RunEventContext branchEvents) {
 		return Flux.defer(() -> {
 			var state = input.snapShot().orElseThrow();
 			if (!branch.input().isEmpty()) {
-				state.updateStateWithKeyStrategies(SerializationUtils.deepCopyMap(branch.input()), Map.of());
+				state.updateStateWithKeyStrategies(context.copyRuntimeValues(branch.input()), Map.of());
 			}
 			priorWrites.forEach(state::updateState);
 			String taskId = context.branchTaskId(index, branch.nodeId());
@@ -505,6 +512,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				feedbackStateUpdate.ifPresent(update -> builder.addMetadata(RunnableConfig.STATE_UPDATE_METADATA_KEY, update));
 				if (branch.action() instanceof ResumableSubGraphAction action) {
 					builder.addMetadata(action.getResumeSubGraphId(), true);
+					childCheckpoint.ifPresent(child -> builder.addMetadata(ChildCheckpoint.KEY, child));
 				}
 			}
 			var scoped = builder.build();
@@ -520,7 +528,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				branchPause.set(pause);
 				var writes = new ArrayList<>(priorWrites);
 				writes.addAll(result.updates());
-				completed.accept(new BranchResult(writes, pause, result.streamed()));
+				completed.accept(new BranchResult(writes, pause, result.streamed(), result.child()));
 			};
 			if (branch.action() instanceof InterruptableAction action) {
 				var pause = action.interrupt(branch.nodeId(), state.snapShot().orElseThrow(), config, Optional.ofNullable(pending));
@@ -579,6 +587,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		List<Map<String, Object>> updates = new ArrayList<>();
 		updates.add(stateUpdate);
 		var interruption = new AtomicReference<InterruptionMetadata>();
+		var childCheckpoint = new AtomicReference<ChildCheckpoint>();
 		return Flux.fromIterable(streams)
 			.concatMap(stream -> {
 				var last = new AtomicReference<Object>();
@@ -593,6 +602,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 						if (last.get() instanceof GraphResponse<?> response
 								&& response.resultValue().orElse(null) instanceof InterruptionMetadata paused) {
 							interruption.compareAndSet(null, paused);
+							context.childCheckpoint(response).ifPresent(childCheckpoint::set);
 						}
 						else if (last.get() instanceof GraphResponse<?> response && response.isDone()
 								&& response.hasMetadata(GraphRunnerContext.BRANCH_WRITES)) {
@@ -605,28 +615,30 @@ public class NodeExecutor extends BaseGraphExecutor {
 			})
 			.doOnComplete(() -> {
 				var paused = interruption.get();
-				completed.accept(new BranchResult(paused == null ? updates : List.of(), paused, !streams.isEmpty()));
+				completed.accept(new BranchResult(paused == null ? updates : List.of(), paused, !streams.isEmpty(),
+						childCheckpoint.get()));
 			});
 	}
 
 	private Flux<GraphResponse<NodeOutput>> finishParallel(GraphRunnerContext context, Map<String, Object> routingUpdate,
 			List<BranchResult> results, AtomicReference<Object> resultValue) {
-		var interruptions = results.stream().map(BranchResult::interruption).filter(Objects::nonNull)
-				.flatMap(pause -> pause.pendingInterruptions().isEmpty()
-						? Stream.of(pause) : pause.pendingInterruptions().stream())
-				.toList();
-		if (!interruptions.isEmpty()) {
-			var first = interruptions.get(0);
-			var pause = interruptions.size() == 1 ? first : InterruptionMetadata.builder(first)
-					.toolFeedbacks(first.toolFeedbacks()).pendingInterruptions(interruptions).build();
+		var interruption = ParallelStepJournal.combineInterruptions(
+				results.stream().map(BranchResult::interruption).filter(Objects::nonNull).toList());
+		if (interruption.isPresent()) {
+			var pause = interruption.get();
 			resultValue.set(pause);
-			return Flux.just(GraphResponse.done(pause));
+			try {
+				return Flux.just(context.pauseResponse(pause));
+			}
+			catch (Exception error) {
+				return Flux.error(error);
+			}
 		}
 
 		var previousState = context.getOverallState();
 		String previousNextNode = context.getNextNodeId();
 		try {
-			var outputUpdate = new LinkedHashMap<>(routingUpdate);
+			var outputUpdate = CheckpointStateValues.copy(routingUpdate);
 			var writes = new ArrayList<Map<String, Object>>();
 			writes.add(routingUpdate);
 			context.setOverallState(previousState.snapShot().orElseThrow());
@@ -634,7 +646,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			for (BranchResult result : results) {
 				for (Map<String, Object> update : result.updates()) {
 					context.mergeIntoCurrentState(update);
-					outputUpdate.putAll(update);
+						outputUpdate = CheckpointStateValues.overlay(outputUpdate, update);
 					writes.add(update);
 				}
 			}
@@ -657,7 +669,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 		}
 	}
 
-	private record BranchResult(List<Map<String, Object>> updates, InterruptionMetadata interruption, boolean streamed) {
+	private record BranchResult(List<Map<String, Object>> updates, InterruptionMetadata interruption, boolean streamed,
+			ChildCheckpoint child) {
+
+		private BranchResult(List<Map<String, Object>> updates, InterruptionMetadata interruption, boolean streamed) {
+			this(updates, interruption, streamed, null);
+		}
 	}
 
 	private record BranchCandidate(BranchResult result, List<GraphResponse<NodeOutput>> events, RunEventContext scope) {
@@ -855,7 +872,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 			if (nodeResultValue.orElse(null) instanceof InterruptionMetadata interruption) {
 				return Mono.fromCallable(() -> {
-					context.checkpointPausedSubgraph();
+					context.checkpointPausedSubgraph(context.childCheckpoint(data).orElse(null));
 					context.setReturnFromEmbedWithValue(interruption);
 					return null;
 				});
@@ -887,7 +904,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 					? CheckpointWrite.decodeAll(data.getMetadata(GraphRunnerContext.BRANCH_WRITES))
 					: List.of(updateState);
 			Map<String, Object> combinedUpdateState = new HashMap<>(partialStateWithoutFlux);
-			writes.forEach(combinedUpdateState::putAll);
+			for (var write : writes) {
+				combinedUpdateState = CheckpointStateValues.overlay(combinedUpdateState, write);
+			}
 			Optional<InterruptionMetadata> interruptAfterMetadata = interruptAfter(context, combinedUpdateState);
 
 			context.mergeIntoCurrentState(partialStateWithoutFlux);

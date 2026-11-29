@@ -28,27 +28,35 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Checkpoint representation of an ordered reducer input, including key deletions. */
 public final class CheckpointWrite {
 
 	private static final String OPERATIONS = "operations";
 
+	static final List<String> VALUE_FIELDS = List.of("updates", OPERATIONS);
+
 	private CheckpointWrite() {
 	}
 
 	public static Map<String, Object> encode(Map<String, Object> values) {
-		Map<String, Object> updates = new HashMap<>();
-		Map<String, Object> operations = new HashMap<>();
+		Map<String, Object> updates = CheckpointStateValues.emptyLike(values, true);
+		Map<String, Object> operations = CheckpointStateValues.emptyLike(values, false);
 		List<String> removed = new ArrayList<>();
-		values.forEach((key, value) -> {
+		CheckpointStateValues.raw(values).forEach((key, rawValue) -> {
+			if (rawValue instanceof CheckpointStateValues.Deferred deferred && deferred.reusableReference() != null) {
+				CheckpointStateValues.putWithoutReading(updates, key, deferred);
+				return;
+			}
+			Object value = rawValue instanceof CheckpointStateValues.Deferred deferred ? deferred.get() : rawValue;
 			if (value == OverAllState.MARK_FOR_REMOVAL) {
 				removed.add(key);
 			}
 			else {
 				var operation = encodeOperation(value);
 				if (operation == null) {
-					updates.put(key, value);
+					CheckpointStateValues.putWithoutReading(updates, key, value);
 				}
 				else {
 					operations.put(key, operation);
@@ -62,6 +70,23 @@ public final class CheckpointWrite {
 			data.put(OPERATIONS, SerializationUtils.deepCopyMap(operations));
 		}
 		return Map.copyOf(data);
+	}
+
+	/** Filters encoded values, operations and references in a stored task write. */
+	@SuppressWarnings("unchecked")
+	public static Map<String, Object> omitKeys(Map<String, Object> write, Set<String> keys) {
+		var result = new HashMap<>(write);
+		for (String field : VALUE_FIELDS) {
+			result.computeIfPresent(field, (name, value) ->
+					CheckpointStateValues.omitKeys((Map<String, Object>) value, keys));
+			result.computeIfPresent(field + "Refs", (name, value) -> {
+				var retained = CheckpointStateValues.omitKeys((Map<String, Object>) value, keys);
+				return retained.isEmpty() ? null : retained;
+			});
+		}
+		result.computeIfPresent("removed", (name, value) ->
+				((List<String>) value).stream().filter(key -> !keys.contains(key)).toList());
+		return result;
 	}
 
 	@SuppressWarnings("unchecked")

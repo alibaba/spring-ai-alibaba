@@ -31,7 +31,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
-import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
@@ -315,17 +314,12 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		}
 	}
 
-	private String encodeState(Map<String, Object> data) throws IOException {
-		var binaryData = stateSerializer.dataToBytes(data);
+	private String encodeState(Checkpoint checkpoint) throws IOException {
+		var binaryData = checkpoint.stateBytesForStorage(stateSerializer);
 		var base64Data = Base64.getEncoder().encodeToString(binaryData);
 		return format("""
 				{"binaryPayload": "%s"}
 				""", base64Data);
-	}
-
-	private Map<String, Object> decodeState(byte[] binaryPayload) throws IOException, ClassNotFoundException {
-		byte[] bytes = Base64.getDecoder().decode(binaryPayload);
-		return stateSerializer.dataFromBytes(bytes);
 	}
 
 	/**
@@ -414,7 +408,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				.id(resultSet.getString(1))
 				.nodeId(resultSet.getString(2))
 				.nextNodeId(resultSet.getString(3))
-				.stateFromStorage(decodeState(resultSet.getBytes(4)))
+				.stateFromBytes(stateSerializer, Base64.getDecoder().decode(resultSet.getBytes(4)))
 				.build();
 	}
 
@@ -493,7 +487,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				insertCheckpointStatement.setString(1, checkpoint.getId());
 				insertCheckpointStatement.setString(2, checkpoint.getNodeId());
 				insertCheckpointStatement.setString(3, checkpoint.getNextNodeId());
-			insertCheckpointStatement.setString(4, encodeState(checkpoint.stateForStorage()));
+			insertCheckpointStatement.setString(4, encodeState(checkpoint));
 				insertCheckpointStatement.setString(5, threadName);
 				insertCheckpointStatement.execute();
 			}
@@ -518,7 +512,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				preparedStatement.setString(1, checkpoint.getId());
 				preparedStatement.setString(2, checkpoint.getNodeId());
 				preparedStatement.setString(3, checkpoint.getNextNodeId());
-				preparedStatement.setString(4, encodeState(checkpoint.stateForStorage()));
+				preparedStatement.setString(4, encodeState(checkpoint));
 				preparedStatement.setString(5, threadName);
 				preparedStatement.setString(6, checkpointId);
 				int rowsAffected = preparedStatement.executeUpdate();

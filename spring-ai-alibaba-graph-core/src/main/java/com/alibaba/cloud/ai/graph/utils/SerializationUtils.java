@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.utils;
 
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
@@ -57,6 +59,9 @@ public class SerializationUtils {
 	public static Map<String, Object> deepCopyMap(Map<String, Object> original) {
 		if (original == null) {
 			return null;
+		}
+		if (original instanceof CheckpointStateValues) {
+			return CheckpointStateValues.copy(original, SerializationUtils::deepCopyValue);
 		}
 
 		// Preserve the original Map type if it's not a standard Map implementation
@@ -147,6 +152,10 @@ public class SerializationUtils {
         if (value.getClass().isArray()) {
             int length = java.lang.reflect.Array.getLength(value);
             Object copyArray = java.lang.reflect.Array.newInstance(value.getClass().getComponentType(), length);
+            if (value.getClass().getComponentType().isPrimitive()) {
+                System.arraycopy(value, 0, copyArray, 0, length);
+                return copyArray;
+            }
             for (int i = 0; i < length; i++) {
                 java.lang.reflect.Array.set(copyArray, i, deepCopyValue(java.lang.reflect.Array.get(value, i)));
             }

@@ -19,10 +19,13 @@ import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 
 import reactor.core.publisher.Flux;
 
 import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -60,9 +63,9 @@ public abstract class BaseGraphExecutor {
 						.getCompiledGraph().compileConfig.checkpointSaver()
 						.get()
 						.release(context.getConfig());
-					resultValue.set(context.isEmbeddedRun() ? new HashMap<>(context.getOverallState().data()) : tag);
+					resultValue.set(context.isEmbeddedRun() ? completionState(context) : tag);
 				} else {
-					resultValue.set(new HashMap<>(context.getOverallState().data()));
+					resultValue.set(completionState(context));
 				}
 				return Flux.just(GraphResponse.done(resultValue.get(), branchMetadata));
 			}
@@ -70,6 +73,11 @@ public abstract class BaseGraphExecutor {
 				return Flux.just(GraphResponse.error(e));
 			}
 		});
+	}
+
+	private Map<String, Object> completionState(GraphRunnerContext context) {
+		var data = context.getOverallState().data();
+		return data instanceof CheckpointStateValues ? SerializationUtils.deepCopyMap(data) : new HashMap<>(data);
 	}
 
 }

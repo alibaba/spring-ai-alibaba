@@ -24,6 +24,7 @@ import org.springframework.ai.chat.messages.AssistantMessage.ToolCall;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import static com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite.decode;
 import static com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite.encode;
@@ -34,14 +35,47 @@ public final class InterruptionCheckpointCodec {
 	private InterruptionCheckpointCodec() {
 	}
 
+	/** Converts the state snapshots in a persisted interruption tree. */
+	public static Map<String, Object> mapStateWrites(Map<String, Object> request,
+			UnaryOperator<Map<String, Object>> transform) {
+		return mapStateWrites(request, transform, false);
+	}
+
+	@SuppressWarnings("unchecked")
+	public static Map<String, Object> mapStateWrites(Map<String, Object> request,
+			UnaryOperator<Map<String, Object>> transform, boolean includeMetadata) {
+		var result = new HashMap<>(request);
+		if (result.get("state") instanceof Map<?, ?> state) {
+			result.put("state", transform.apply((Map<String, Object>) state));
+		}
+		if (includeMetadata && result.get("metadata") instanceof Map<?, ?> metadata) {
+			result.put("metadata", transform.apply((Map<String, Object>) metadata));
+		}
+		if (result.get("children") instanceof List<?> children) {
+			result.put("children", children.stream()
+				.map(child -> mapStateWrites((Map<String, Object>) child, transform, includeMetadata)).toList());
+		}
+		return result;
+	}
+
 	public static Map<String, Object> encodePause(InterruptionMetadata interruption) {
-		var data = new HashMap<>(encodeRequest(interruption));
-		data.put("state", encode(interruption.state().data()));
+		return encodePause(interruption, UnaryOperator.identity());
+	}
+
+	public static Map<String, Object> encodePause(InterruptionMetadata interruption,
+			UnaryOperator<Map<String, Object>> project) {
+		var data = new HashMap<>(encodeRequest(interruption, project));
+		data.put("state", encode(project.apply(interruption.state().data())));
 		return data;
 	}
 
 	/** Encodes a request whose state is already stored in its containing checkpoint. */
 	public static Map<String, Object> encodeRequest(InterruptionMetadata interruption) {
+		return encodeRequest(interruption, UnaryOperator.identity());
+	}
+
+	public static Map<String, Object> encodeRequest(InterruptionMetadata interruption,
+			UnaryOperator<Map<String, Object>> project) {
 		var decisions = interruption.toolFeedbacks().stream().map(feedback -> {
 			Map<String, Object> decision = new HashMap<>();
 			decision.put("id", feedback.getId());
@@ -62,9 +96,9 @@ public final class InterruptionCheckpointCodec {
 			return tool;
 		}).toList();
 		return Map.of("node", interruption.node(),
-				"metadata", encode(interruption.metadata().orElseGet(Map::of)), "decisions", decisions, "approved",
+				"metadata", encode(project.apply(interruption.metadata().orElseGet(Map::of))), "decisions", decisions, "approved",
 				approved, "children",
-				interruption.pendingInterruptions().stream().map(InterruptionCheckpointCodec::encodePause).toList());
+				interruption.pendingInterruptions().stream().map(child -> encodePause(child, project)).toList());
 	}
 
 	@SuppressWarnings("unchecked")

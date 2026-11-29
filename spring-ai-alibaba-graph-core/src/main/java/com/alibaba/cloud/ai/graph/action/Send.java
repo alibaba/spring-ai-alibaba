@@ -15,8 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.action;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import java.util.Map;
 import java.util.Objects;
 
@@ -30,7 +29,7 @@ public record Send(String node, Map<String, Object> input) {
 
 	public Send {
 		Objects.requireNonNull(node, "node cannot be null");
-		input = Collections.unmodifiableMap(new LinkedHashMap<>(input));
+		input = CheckpointStateValues.readOnly(CheckpointStateValues.copy(input));
 	}
 
 	public Send(String node) {

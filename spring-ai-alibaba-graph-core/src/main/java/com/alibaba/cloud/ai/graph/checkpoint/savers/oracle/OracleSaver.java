@@ -311,12 +311,12 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 	/**
 	 * Encodes state data to JSON string format for storage.
 	 *
-	 * @param data the state data to encode
+	 * @param checkpoint the checkpoint to encode
 	 * @return JSON string containing Base64-encoded binary payload
 	 * @throws IOException if serialization fails
 	 */
-	private String encodeState(Map<String, Object> data) throws IOException {
-		var binaryData = stateSerializer.dataToBytes(data);
+	private String encodeState(Checkpoint checkpoint) throws IOException {
+		var binaryData = checkpoint.stateBytesForStorage(stateSerializer);
 		var base64Data = Base64.getEncoder().encodeToString(binaryData);
 		return format("""
 				{"binaryPayload": "%s"}
@@ -329,11 +329,8 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 	 * @param binaryPayload the Base64-encoded binary payload
 	 * @param contentType   the content type of the stored state
 	 * @return the decoded state data
-	 * @throws IOException            if deserialization fails
-	 * @throws ClassNotFoundException if class not found during deserialization
 	 */
-	private Map<String, Object> decodeState(byte[] binaryPayload, String contentType)
-			throws IOException, ClassNotFoundException {
+	private byte[] decodeState(byte[] binaryPayload, String contentType) {
 		if (!Objects.equals(contentType, stateSerializer.contentType())) {
 			throw new IllegalStateException(
 					format("Content Type used for store state '%s' is different from one '%s' used for deserialize it",
@@ -341,8 +338,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 							stateSerializer.contentType()));
 		}
 
-		byte[] bytes = Base64.getDecoder().decode(binaryPayload);
-		return stateSerializer.dataFromBytes(bytes);
+		return Base64.getDecoder().decode(binaryPayload);
 	}
 
 	private ObjectMapper osonObjectMapper() {
@@ -372,7 +368,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 				.id(resultSet.getString(1))
 				.nodeId(resultSet.getString(2))
 				.nextNodeId(resultSet.getString(3))
-				.stateFromStorage(decodeState(binaryPayload, resultSet.getString(5)))
+				.stateFromBytes(stateSerializer, decodeState(binaryPayload, resultSet.getString(5)))
 				.build();
 	}
 
@@ -455,7 +451,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 				upsertStatement.setString(2, threadName);
 				upsertStatement.execute();
 
-				String encodedState = encodeState(checkpoint.stateForStorage());
+				String encodedState = encodeState(checkpoint);
 				insertCheckpointStatement.setString(1, checkpoint.getId());
 				insertCheckpointStatement.setString(2, checkpoint.getNodeId());
 				insertCheckpointStatement.setString(3, checkpoint.getNextNodeId());
@@ -484,7 +480,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 			beginCheckpointWrite(conn);
 
 			try (PreparedStatement preparedStatement = conn.prepareStatement(UPDATE_CHECKPOINT)) {
-				String encodedState = encodeState(checkpoint.stateForStorage());
+				String encodedState = encodeState(checkpoint);
 				preparedStatement.setString(1, checkpoint.getId());
 				preparedStatement.setString(2, checkpoint.getNodeId());
 				preparedStatement.setString(3, checkpoint.getNextNodeId());
