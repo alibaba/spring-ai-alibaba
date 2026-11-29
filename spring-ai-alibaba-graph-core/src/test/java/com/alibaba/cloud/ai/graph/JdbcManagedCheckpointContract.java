@@ -20,6 +20,7 @@ import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcCheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcManagedCheckpointSaver;
@@ -75,7 +76,7 @@ abstract class JdbcManagedCheckpointContract {
 
 	protected abstract DataSource source();
 
-	protected abstract JdbcManagedCheckpointSaver saver(DataSource source, boolean managed, Schema schema);
+	protected abstract JdbcManagedCheckpointSaver saver(DataSource source, Boolean managed, Schema schema);
 
 	protected abstract JdbcCheckpointBlobStore store(DataSource source, SimpleMeterRegistry meters);
 
@@ -91,7 +92,51 @@ abstract class JdbcManagedCheckpointContract {
 
 	@BeforeEach
 	void resetSchema() {
-		saver(source(), true, Schema.REPLACE);
+		saver(source(), false, Schema.REPLACE);
+		saver(source(), true, Schema.INITIALIZE);
+	}
+
+	@Test
+	void newTablesDefaultToManagedAndReopenedSaversUseTheSameMarker() {
+		var fresh = saver(source(), null, Schema.REPLACE);
+		assertTrue(fresh.managedCheckpointsEnabled());
+		assertTrue(saver(source(), null, Schema.EXISTING).managedCheckpointsEnabled());
+		assertFalse(store(new SimpleMeterRegistry()).collectGarbage(Duration.ZERO, 10).deletionEnabled());
+	}
+
+	@Test
+	void releasedBinaryReadsBridgeWritesAndIsFencedAfterCutover() throws Exception {
+		try (var published = new PublishedCheckpointSaver()) {
+			var source = source();
+			var bridge = saver(source, false, Schema.EXISTING);
+			assertFalse(bridge.managedCheckpointsEnabled());
+			String saverType = bridge.getClass().getName().split("checkpoint[.]savers[.]")[1];
+			String saverPackage = saverType.substring(0, saverType.indexOf('.'));
+			var builder = published.builder(saverType);
+			published.configure(builder, "dataSource", DataSource.class, source);
+			published.configure(builder, "maxCachedThreads", int.class, 0);
+			published.createOption(builder, saverPackage, "CREATE_NONE");
+
+			var old = published.build(builder);
+			var run = thread("released-bridge");
+			published.write(old, "released-bridge", Map.of("marker", "old"));
+			assertEquals("old", bridge.get(run).orElseThrow().getState().get("marker"));
+			bridge.put(run, Checkpoint.builder().nodeId("prepare").nextNodeId("finish")
+					.state(Map.of("marker", "bridge progress")).build());
+			var rolledBack = published.build(builder);
+			assertEquals("bridge progress", published.read(rolledBack, "released-bridge", "marker"));
+			published.write(rolledBack, "released-bridge", Map.of("marker", "last bare state"));
+
+			bridge.activateManagedCheckpointWrites();
+			assertThrows(IllegalStateException.class, () -> bridge.release(run));
+			assertThrows(Exception.class, () -> published.write(old, "released-bridge", Map.of("marker", "late")));
+			var managed = saver(source, false, Schema.EXISTING);
+			assertTrue(managed.managedCheckpointsEnabled());
+			assertEquals("last bare state", managed.get(run).orElseThrow().getState().get("marker"));
+			managed.put(run, Checkpoint.builder().nodeId("prepare").nextNodeId("finish")
+					.state(Map.of("marker", "managed")).build());
+			assertEquals("managed", managed.get(run).orElseThrow().getState().get("marker"));
+		}
 	}
 
 	@Test
@@ -146,7 +191,7 @@ abstract class JdbcManagedCheckpointContract {
 			.state(Map.of("marker", "newer")).build());
 		updateTimestamp("UPDATE GRAPH_CHECKPOINT SET saved_at = ?", Instant.parse("2025-01-01T12:00:00Z"));
 
-		saver(source, true, Schema.INITIALIZE);
+		saver(source, true, Schema.INITIALIZE).activateManagedCheckpointWrites();
 		var managed = saver(source, true, Schema.INITIALIZE);
 		var storage = managed.checkpointStorage(null);
 		assertEquals(second, storage.readLatest(run).orElseThrow().getId());
@@ -492,6 +537,16 @@ abstract class JdbcManagedCheckpointContract {
 	}
 
 	private JdbcManagedCheckpointSaver saver() {
+		var saver = saver(source(), true, Schema.EXISTING);
+		if (saver.managedCheckpointsEnabled()) {
+			return saver;
+		}
+		try {
+			saver.activateManagedCheckpointWrites();
+		}
+		catch (SQLException ex) {
+			throw new IllegalStateException(ex);
+		}
 		return saver(source(), true, Schema.EXISTING);
 	}
 

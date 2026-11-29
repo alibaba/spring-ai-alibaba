@@ -89,7 +89,7 @@ public class GraphRunner {
 	}
 
 	private Flux<GraphResponse<NodeOutput>> runConfigured(OverAllState initialState, RunnableConfig runConfig) {
-		if (compiledGraph.requiresCheckpointExecutionLease()) {
+		if (compiledGraph.requiresCheckpointExecutionLease(runConfig)) {
 			var saver = compiledGraph.compileConfig.checkpointSaver();
 			if (saver.isPresent()) {
 				return Flux.using(() -> claim(saver.get(), runConfig),

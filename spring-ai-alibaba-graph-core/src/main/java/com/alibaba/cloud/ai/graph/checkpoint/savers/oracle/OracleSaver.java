@@ -237,6 +237,7 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 	// Configuration
 	private final CreateOption createOption;
 	private final StateSerializer stateSerializer;
+	private final Boolean requestedCheckpointMode;
 	private final ObjectMapper checkpointJson = new ObjectMapper(new OsonFactory());
 
 	/**
@@ -246,9 +247,10 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 	 * @param builder the builder
 	 */
 	private OracleSaver(Builder builder) {
-		super(builder.dataSource, builder.maxCachedThreads, builder.managedCheckpoints, JdbcCheckpointDialect.ORACLE);
+		super(builder.dataSource, builder.maxCachedThreads, Boolean.TRUE.equals(builder.managedCheckpoints), JdbcCheckpointDialect.ORACLE);
 		this.createOption = builder.createOption;
 		this.stateSerializer = Objects.requireNonNull(builder.stateSerializer, "stateSerializer cannot be null");
+		this.requestedCheckpointMode = builder.managedCheckpoints;
 		initTables();
 	}
 
@@ -316,7 +318,7 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 	 * @throws IOException if serialization fails
 	 */
 	private String encodeState(Checkpoint checkpoint) throws IOException {
-		var binaryData = checkpoint.stateBytesForStorage(stateSerializer);
+		var binaryData = stateSerializer.dataToBytes(checkpoint.bareStateForStorage());
 		var base64Data = Base64.getEncoder().encodeToString(binaryData);
 		return format("""
 				{"binaryPayload": "%s"}
@@ -543,6 +545,7 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 				PreparedStatement preparedStatement = connection.prepareStatement(
 						DELETE_CHECKPOINTS.formatted(String.join(", ", Collections.nCopies(checkpointIds.size(), "?"))))) {
 			beginCheckpointWrite(connection);
+			requireCompatibilityWrite(connection);
 			int index = 1;
 			for (String checkpointId : checkpointIds) {
 				preparedStatement.setString(index++, checkpointId);
@@ -568,6 +571,7 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 
 		try (Connection ignored = conn = dataSource.getConnection()) {
 			beginCheckpointWrite(conn);
+			requireCompatibilityWrite(conn);
 
 			try (PreparedStatement preparedStatement = conn.prepareStatement(RELEASE_THREAD)) {
 				preparedStatement.setString(1, threadName);
@@ -596,6 +600,9 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 	protected void initTables() {
 		try (Connection connection = dataSource.getConnection();
 			 Statement statement = connection.createStatement()) {
+			boolean fresh = createOption == CreateOption.CREATE_OR_REPLACE
+					|| createOption == CreateOption.CREATE_IF_NOT_EXISTS
+					&& !checkpointTableExists(connection, "GRAPH_CHECKPOINT");
 			if (createOption == CreateOption.CREATE_OR_REPLACE) {
 				OracleCheckpointSchema.drop(statement);
 				statement.addBatch(DROP_THREAD_INDEX);
@@ -611,10 +618,11 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 				statement.addBatch(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP WITH TIME ZONE")
 						.replace("VARCHAR(", "VARCHAR2("));
 				statement.executeBatch();
-				if (managedCheckpointsEnabled()) {
+				if (Boolean.TRUE.equals(requestedCheckpointMode) || fresh && requestedCheckpointMode == null) {
 					OracleCheckpointSchema.install(connection, statement);
 				}
 			}
+			initializeCheckpointMode(connection, fresh, requestedCheckpointMode);
 		}
 		catch (SQLException sqlException) {
 			throw new RuntimeException("Unable to create tables", sqlException);
@@ -635,7 +643,7 @@ public class OracleSaver extends JdbcManagedCheckpointSaver {
 		private CreateOption createOption = CreateOption.CREATE_IF_NOT_EXISTS;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
-		private boolean managedCheckpoints;
+		private Boolean managedCheckpoints;
 
 		/**
 		 * Sets the datasource

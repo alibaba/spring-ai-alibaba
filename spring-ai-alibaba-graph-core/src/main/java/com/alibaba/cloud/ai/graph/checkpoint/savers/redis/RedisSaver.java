@@ -20,12 +20,13 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointCutover;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointCutover.LegacyMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueExecutionLease;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage.LegacyThread;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
-import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
 
@@ -56,6 +57,7 @@ import org.redisson.api.RMap;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.ByteArrayCodec;
+import org.redisson.client.codec.StringCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
@@ -116,7 +118,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	private static final String FIELD_IS_RELEASED = "is_released";
 	private static final String FIELD_THREAD_NAME = "thread_name";
 	private static final byte[] CHECKPOINT_FORMAT_MAGIC = { 'S', 'A', 'A', 'C', 1 };
-	private final Serializer<Checkpoint> checkpointSerializer;
+	private final CheckPointSerializer checkpointSerializer;
 	private final RedissonClient redisson;
 	private final long ttl;
 	private final TimeUnit ttlUnit;
@@ -124,6 +126,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	private final RedisCheckpointDatabase managedDatabase;
 
 	private final KeyValueCheckpointStorage managedStorage;
+	private final String legacySnapshot;
 
 	/**
 	 * Protected constructor for RedisSaver. Use {@link #builder()} to create instances.
@@ -136,7 +139,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		this(redisson, stateSerializer, ttl, ttlUnit, false);
 	}
 
-	private RedisSaver(RedissonClient redisson, StateSerializer stateSerializer, long ttl, TimeUnit ttlUnit, boolean managed) {
+	private RedisSaver(RedissonClient redisson, StateSerializer stateSerializer, long ttl, TimeUnit ttlUnit, Boolean requested) {
 		requireNonNull(redisson, "redisson cannot be null");
 		requireNonNull(stateSerializer, "stateSerializer cannot be null");
 		this.redisson = redisson;
@@ -144,14 +147,29 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		this.ttl = ttl;
 		this.ttlUnit = ttlUnit;
 		this.stateSerializer = stateSerializer;
-		if (managed && ttl != -1) {
+		var database = new RedisCheckpointDatabase(redisson);
+		String mode = redisson.getConfig().isSingleConfig() ? bridgeMode() : null;
+		String snapshot = CheckpointCutover.snapshot(mode);
+		boolean explicit = Boolean.TRUE.equals(requested);
+		boolean eligible = ttl == -1 && redisson.getConfig().isSingleConfig();
+		if ((snapshot != null || explicit) && ttl != -1) {
 			throw new IllegalArgumentException("Managed Redis checkpoints require explicit retention instead of saver key TTL");
 		}
-		this.managedDatabase = managed ? new RedisCheckpointDatabase(redisson) : null;
-		if (managed) {
-			this.managedDatabase.validatePrimary();
+		if (snapshot != null || explicit) {
+			database.validatePrimary();
 		}
-		this.managedStorage = managed ? new KeyValueCheckpointStorage(this, managedDatabase, null) : null;
+		if (mode == null && eligible && (explicit || supportsManagedPrimary(database))) {
+			if (Boolean.FALSE.equals(requested) || !hasNoLegacyHistory(database)) {
+				CheckpointCutover.rememberCompatibility(database);
+				snapshot = CheckpointCutover.snapshot(bridgeMode());
+			}
+			else {
+				snapshot = CheckpointCutover.activate(database, candidate -> freezeLegacyHistory(database, candidate));
+			}
+		}
+		this.legacySnapshot = snapshot;
+		this.managedDatabase = snapshot == null ? null : database;
+		this.managedStorage = snapshot == null ? null : new KeyValueCheckpointStorage(this, database, null);
 	}
 
 	/**
@@ -167,6 +185,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return new KeyValueExecutionLease(this, managedDatabase, threadName(config));
 		}
+		requireCurrentCompatibilityMode();
 		String threadName = config.threadId().orElse(THREAD_ID_DEFAULT);
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
 		if (!lock.tryLock(3, TimeUnit.SECONDS)) {
@@ -349,7 +368,18 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 
 	}
 
-	private byte[] serializeCheckpoints(List<Checkpoint> checkpoints) throws IOException {
+	private String serializePublishedCheckpoints(List<Checkpoint> checkpoints) throws IOException {
+		try (var bytes = new ByteArrayOutputStream(); var out = new ObjectOutputStream(bytes)) {
+			out.writeInt(checkpoints.size());
+			for (Checkpoint checkpoint : checkpoints) {
+				checkpointSerializer.writeBare(checkpoint, out);
+			}
+			out.flush();
+			return Base64.getEncoder().encodeToString(bytes.toByteArray());
+		}
+	}
+
+	private byte[] serializeFrozenCheckpoints(List<Checkpoint> checkpoints) throws IOException {
 		ByteArrayOutputStream baos = new ByteArrayOutputStream();
 		baos.write(CHECKPOINT_FORMAT_MAGIC);
 		try (GZIPOutputStream gzip = new GZIPOutputStream(baos);
@@ -369,12 +399,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			return new LinkedList<>();
 		}
 		if (hasVersionedHeader(content)) {
-			try (ByteArrayInputStream bais = new ByteArrayInputStream(content, CHECKPOINT_FORMAT_MAGIC.length,
-					content.length - CHECKPOINT_FORMAT_MAGIC.length);
-				 GZIPInputStream gzip = new GZIPInputStream(bais);
-				 ObjectInputStream ois = new ObjectInputStream(gzip)) {
-				return readCheckpoints(ois);
-			}
+			return readCompressedHistory(content);
 		}
 
 		String legacyContent = redisson.<String>getBucket(contentKey).get();
@@ -386,6 +411,15 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			 ObjectInputStream ois = new ObjectInputStream(bais)) {
 			return readCheckpoints(ois);
 		}
+	}
+
+	private LinkedList<Checkpoint> readCompressedHistory(byte[] content) throws IOException, ClassNotFoundException {
+		try (ByteArrayInputStream bais = new ByteArrayInputStream(content, CHECKPOINT_FORMAT_MAGIC.length,
+					content.length - CHECKPOINT_FORMAT_MAGIC.length);
+				 GZIPInputStream gzip = new GZIPInputStream(bais);
+				 ObjectInputStream ois = new ObjectInputStream(gzip)) {
+				return readCheckpoints(ois);
+			}
 	}
 
 	private boolean hasVersionedHeader(byte[] content) {
@@ -473,6 +507,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return managedStorage.readHistory(config);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allow null");
@@ -516,6 +551,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return managedStorage.readCheckpoint(config, null);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId isn't allow null");
@@ -567,6 +603,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return managedStorage.commitDirect(config, checkpoint);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId isn't allow null");
@@ -608,16 +645,26 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 				checkpoints.push(checkpoint);
 			}
 
-			byte[] content = serializeCheckpoints(checkpoints);
+			String content = serializePublishedCheckpoints(checkpoints);
+			RBucket<String> bucket = redisson.getBucket(contentKey);
 			if (lease != null) {
-				lease.commit(content);
+				// The lease script writes raw Redis bytes, so use the exact
+				// same codec as the published String bucket.
+				var encoded = bucket.getCodec().getValueEncoder().encode(content);
+				try {
+					var data = new byte[encoded.readableBytes()];
+					encoded.readBytes(data);
+					lease.commit(data);
+				}
+				finally {
+					encoded.release();
+				}
+			}
+			else if (ttl > 0) {
+				bucket.set(content, Duration.ofMillis(ttlUnit.toMillis(ttl)));
 			}
 			else {
-				RBucket<byte[]> bucket = redisson.getBucket(contentKey, ByteArrayCodec.INSTANCE);
 				bucket.set(content);
-				if (ttl > 0) {
-					bucket.expire(Duration.ofMillis(ttlUnit.toMillis(ttl)));
-				}
 			}
 			return RunnableConfig.builder(config).checkPointId(checkpoint.getId()).build();
 
@@ -640,6 +687,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return managedStorage.release(config);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allow null");
@@ -709,7 +757,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	@Override
 	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
 		if (managedStorage == null) {
-			throw new IllegalStateException("Enable managed checkpoints on RedisSaver before binding storage");
+			throw new IllegalStateException("Activate managed checkpoints in storage, then recreate the saver");
 		}
 		if (blobStore == null) {
 			return managedStorage;
@@ -749,23 +797,90 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		KeyValueExecutionLease.fence(this, tx, config, threadName(config));
 	}
 
-	@Override
-	public LegacyThread legacyThread(String thread) {
-		var meta = redisson.<String, String>getMap(THREAD_META_PREFIX + thread)
-			.getAll(Set.of(FIELD_THREAD_ID, FIELD_IS_RELEASED));
-		String generation = meta.get(FIELD_THREAD_ID);
-		if (generation == null) {
-			return null;
+	/** Drain old writers, publish the legacy source, then recreate the saver. */
+	public void activateManagedCheckpointWrites() {
+		if (ttl != -1) {
+			throw new IllegalStateException("Disable saver TTL before the managed checkpoint cutover");
 		}
+		var database = new RedisCheckpointDatabase(redisson);
+		database.validatePrimary();
+		CheckpointCutover.activate(database, snapshot -> freezeLegacyHistory(database, snapshot));
+	}
+
+	private String bridgeMode() {
+		return redisson.<String>getBucket(CheckpointCutover.MARKER, StringCodec.INSTANCE).get();
+	}
+
+	private void requireCurrentCompatibilityMode() {
+		if (redisson.getConfig().isSingleConfig() && CheckpointCutover.snapshot(bridgeMode()) != null) {
+			throw new IllegalStateException("Checkpoint storage is now managed. Recreate the saver after cutover.");
+		}
+	}
+
+	private static boolean hasNoLegacyHistory(RedisCheckpointDatabase database) {
+		return !database.scan(THREAD_META_PREFIX).iterator().hasNext()
+				&& !database.scan(CHECKPOINT_PREFIX).iterator().hasNext();
+	}
+
+	private static boolean supportsManagedPrimary(RedisCheckpointDatabase database) {
 		try {
-			return new LegacyThread(generation, "true".equals(meta.get(FIELD_IS_RELEASED)),
-					deserializeCheckpoints(CHECKPOINT_PREFIX + generation));
+			database.validatePrimary();
+			return true;
+		}
+		catch (IllegalArgumentException ex) {
+			return false;
+		}
+	}
+
+	private void freezeLegacyHistory(RedisCheckpointDatabase database, String snapshot) {
+		try {
+			for (String key : database.scan(THREAD_META_PREFIX)) {
+				String thread = key.substring(THREAD_META_PREFIX.length());
+				var meta = redisson.<String, String>getMap(key).getAll(Set.of(FIELD_THREAD_ID, FIELD_IS_RELEASED));
+				String generation = meta.get(FIELD_THREAD_ID);
+				if (generation == null) {
+					continue;
+				}
+				byte[] history = serializeFrozenCheckpoints(deserializeCheckpoints(CHECKPOINT_PREFIX + generation));
+				var metadata = new LegacyMetadata(generation, "true".equals(meta.get(FIELD_IS_RELEASED)));
+				database.transaction(tx -> {
+					tx.put(CheckpointCutover.historyKey(snapshot, thread), history);
+					tx.put(CheckpointCutover.metadataKey(snapshot, thread), metadata);
+					return null;
+				});
+			}
 		}
 		catch (IOException ex) {
-			throw new UncheckedIOException("Cannot read published Redis checkpoint history", ex);
+			throw new UncheckedIOException("Cannot freeze published Redis checkpoint history", ex);
 		}
 		catch (ClassNotFoundException ex) {
-			throw new IllegalStateException("Cannot read published Redis checkpoint history", ex);
+			throw new IllegalStateException("Cannot freeze published Redis checkpoint history", ex);
+		}
+	}
+
+	@Override
+	public LegacyThread legacyThread(CheckpointKeyValueDatabase.Txn tx, String thread) {
+		// Use immutable frozen records. This read may happen inside a Redis
+		// transaction so it must not start a nested transaction.
+		String metaKey = CheckpointCutover.metadataKey(legacySnapshot, thread);
+		byte[] encoded = redisson.<byte[]>getBucket(metaKey, ByteArrayCodec.INSTANCE).get();
+		if (encoded == null) {
+			return null;
+		}
+		var metadata = CheckpointKeyValueDatabase.decode(encoded, LegacyMetadata.class);
+		byte[] history = redisson.<byte[]>getBucket(CheckpointCutover.historyKey(legacySnapshot, thread),
+				ByteArrayCodec.INSTANCE).get();
+		if (history == null) {
+			throw new IllegalStateException("Frozen Redis checkpoint history is missing for " + thread);
+		}
+		try {
+			return new LegacyThread(metadata.generation(), metadata.released(), readCompressedHistory(history));
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot read frozen Redis checkpoint history", ex);
+		}
+		catch (ClassNotFoundException ex) {
+			throw new IllegalStateException("Cannot read frozen Redis checkpoint history", ex);
 		}
 	}
 
@@ -777,7 +892,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		private StateSerializer stateSerializer;
 		private long ttl = -1;
 		private TimeUnit ttlUnit = TimeUnit.SECONDS;
-		private boolean managedCheckpoints;
+		private Boolean managedCheckpoints;
 
 		/**
 		 * Sets the Redisson client.
@@ -822,7 +937,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			return this;
 		}
 
-		/** Enables transactional checkpoints on one Redis primary. */
+		/** Selects managed storage for a new Redis namespace. Existing data requires a cutover. */
 		public Builder managedCheckpoints(boolean enabled) {
 			this.managedCheckpoints = enabled;
 			return this;

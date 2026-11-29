@@ -58,8 +58,8 @@ class MongoSaverExecutionLeaseTest {
 			var url = replicaUri(mongo.getHost(), mongo.getMappedPort(27017));
 			try (var firstClient = MongoClients.create(url); var secondClient = MongoClients.create(url)) {
 				awaitPrimary(List.of(firstClient), null, Duration.ofSeconds(30));
-				var first = MongoSaver.builder().client(firstClient).build();
-				var second = MongoSaver.builder().client(secondClient).build();
+				var first = MongoSaver.builder().managedCheckpoints(false).client(firstClient).build();
+				var second = MongoSaver.builder().managedCheckpoints(false).client(secondClient).build();
 				var config = RunnableConfig.builder().threadId("mongo-lease-test").build();
 				try (var original = first.acquireExecutionLease(config)) {
 					var stale = original.configure(config);

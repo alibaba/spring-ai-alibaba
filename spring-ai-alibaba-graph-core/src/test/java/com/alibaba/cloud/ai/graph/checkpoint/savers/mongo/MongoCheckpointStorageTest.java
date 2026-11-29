@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.state.RemoveMessage;
@@ -31,6 +32,8 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Date;
@@ -137,6 +140,53 @@ class MongoCheckpointStorageTest {
 	}
 
 	@Test
+	void freshNamespaceDefaultsToManaged() {
+		assertTrue(MongoSaver.builder().client(client).databaseName(databaseName).build().managedCheckpointsEnabled());
+		assertTrue(MongoSaver.builder().client(client).databaseName(databaseName).build().managedCheckpointsEnabled());
+	}
+
+	@Test
+	void publishedMongoBinarySharesProgressBeforeAndIsIsolatedAfterCutover() throws Exception {
+		try (var published = new PublishedCheckpointSaver()) {
+			MongoClient scoped = (MongoClient) Proxy.newProxyInstance(MongoClient.class.getClassLoader(),
+					new Class<?>[] { MongoClient.class }, (proxy, method, args) -> {
+						if (method.getName().equals("getDatabase")) {
+							return db;
+						}
+						try {
+							return method.invoke(client, args);
+						}
+						catch (InvocationTargetException ex) {
+							throw ex.getCause();
+						}
+					});
+			var builder = published.builder("mongo.MongoSaver");
+			published.configure(builder, "client", MongoClient.class, scoped);
+			var old = published.build(builder);
+			var run = thread("bridge");
+			published.write(old, "bridge", Map.of("marker", "initial old write"));
+
+			var bridge = MongoSaver.builder().client(client).databaseName(databaseName).build();
+			assertFalse(bridge.managedCheckpointsEnabled());
+			assertEquals("initial old write", bridge.get(run).orElseThrow().getState().get("marker"));
+			bridge.put(run, checkpoint("bridge"));
+			var rollback = published.build(builder);
+			assertEquals("bridge", published.read(rollback, "bridge", "marker"));
+			published.write(rollback, "bridge", Map.of("marker", "rollback"));
+
+			bridge.activateManagedCheckpointWrites();
+			published.write(old, "bridge", Map.of("marker", "late old write"));
+			assertThrows(IllegalStateException.class, () -> bridge.put(run, checkpoint("stale bridge")));
+			var managed = MongoSaver.builder().client(client).databaseName(databaseName).build();
+			assertTrue(managed.managedCheckpointsEnabled());
+			assertEquals("rollback", managed.get(run).orElseThrow().getState().get("marker"));
+			managed.put(run, checkpoint("managed"));
+			assertEquals("managed", managed.get(run).orElseThrow().getState().get("marker"));
+			assertEquals("late old write", published.read(rollback, "bridge", "marker"));
+		}
+	}
+
+	@Test
 	void restoresPublishedBareStateAndImportsHistoryWithoutRewritingTheLegacyDocuments() throws Exception {
 		var thread = thread("legacy");
 		String first = UUID.randomUUID().toString();
@@ -145,6 +195,7 @@ class MongoCheckpointStorageTest {
 		String stored = insertBareHistory(first, second, generation);
 		var legacy = MongoSaver.builder().client(client).databaseName(databaseName).build();
 		assertEquals(second, legacy.get(thread).orElseThrow().getId());
+		legacy.activateManagedCheckpointWrites();
 
 		var saver = saver(client);
 		var blobStore = store(client, new SimpleMeterRegistry());
@@ -168,9 +219,10 @@ class MongoCheckpointStorageTest {
 	@Test
 	void remembersTheLastReleasedLegacyGenerationWhenItsThreadNameIsReused() throws Exception {
 		var run = thread("legacy-archive");
-		var legacy = MongoSaver.builder().client(client).databaseName(databaseName).build();
+		var legacy = MongoSaver.builder().client(client).databaseName(databaseName).managedCheckpoints(false).build();
 		var selected = legacy.put(run, checkpoint("legacy"));
 		legacy.release(run);
+		legacy.activateManagedCheckpointWrites();
 		var managed = saver(client);
 		var storage = managed.checkpointStorage(null);
 		assertEquals("legacy", storage.readForkSource(selected).orElseThrow().getState().get("marker"));

@@ -20,8 +20,8 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointCutover;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
-import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
 
@@ -47,6 +47,10 @@ import java.util.stream.IntStream;
 import com.mongodb.BasicDBObject;
 import com.mongodb.ClientSessionOptions;
 import com.mongodb.MongoDriverInformation;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoWriteException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.TransactionOptions;
 import com.mongodb.WriteConcern;
 import com.mongodb.client.ClientSession;
@@ -57,6 +61,7 @@ import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Updates;
 import com.mongodb.client.model.UpdateOptions;
 import org.bson.Document;
@@ -75,6 +80,8 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	static final String DB_NAME = "check_point_db";
 	private static final String THREAD_META_COLLECTION = "thread_meta";
 	private static final String CHECKPOINT_COLLECTION = "checkpoint_collection";
+	private static final String BRIDGE_MODE_COLLECTION = "checkpoint_write_format";
+	private static final String BRIDGE_MODE_ID = "checkpoint-v1";
 	private static final String EXECUTION_LEASE_COLLECTION = "execution_lease";
 	private static final String THREAD_META_PREFIX = "mongo:thread:meta:";
 	private static final String CHECKPOINT_PREFIX = "mongo:checkpoint:content:";
@@ -83,13 +90,14 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	private static final String FIELD_THREAD_ID = "thread_id";
 	private static final String FIELD_IS_RELEASED = "is_released";
 	private static final String FIELD_THREAD_NAME = "thread_name";
-	private final Serializer<Checkpoint> checkpointSerializer;
+	private final CheckPointSerializer checkpointSerializer;
 	private final MongoClient client;
 	private final MongoDatabase database;
 	private final TransactionOptions txnOptions;
 	private final StateSerializer stateSerializer;
 	private final MongoCheckpointDatabase managedDatabase;
 	private final MongoCheckpointStorage managedStorage;
+	private final String legacySnapshot;
 
 	/**
 	 * Protected constructor for MongoSaver.
@@ -102,7 +110,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		this(client, stateSerializer, DB_NAME, false);
 	}
 
-	private MongoSaver(MongoClient client, StateSerializer stateSerializer, String databaseName, boolean managed) {
+	private MongoSaver(MongoClient client, StateSerializer stateSerializer, String databaseName, Boolean requested) {
 		Objects.requireNonNull(client, "client cannot be null");
 		Objects.requireNonNull(stateSerializer, "stateSerializer cannot be null");
 		this.client = client;
@@ -117,11 +125,24 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		this.txnOptions = TransactionOptions.builder().writeConcern(WriteConcern.MAJORITY).build();
 		this.checkpointSerializer = new CheckPointSerializer(stateSerializer);
 		this.stateSerializer = stateSerializer;
-		this.managedDatabase = managed ? new MongoCheckpointDatabase(client, databaseName) : null;
-		if (managed) {
-			this.managedDatabase.initialize();
+		boolean useCompatibility = Boolean.FALSE.equals(requested);
+		String mode = useCompatibility ? null : readBridgeMode();
+		String snapshot = CheckpointCutover.snapshot(mode);
+		boolean supported = !useCompatibility
+				&& (Boolean.TRUE.equals(requested) || snapshot != null || supportsManagedStorage());
+		if (mode == null && supported) {
+			if (!hasNoLegacyStorage()) {
+				rememberCompatibility();
+				snapshot = CheckpointCutover.snapshot(readBridgeMode());
+			}
+			else {
+				new MongoCheckpointDatabase(client, databaseName).initialize();
+				snapshot = freezeAndPublish();
+			}
 		}
-		this.managedStorage = managed ? new MongoCheckpointStorage(this, managedDatabase, null) : null;
+		this.legacySnapshot = snapshot;
+		this.managedDatabase = snapshot == null ? null : new MongoCheckpointDatabase(client, databaseName);
+		this.managedStorage = snapshot == null ? null : new MongoCheckpointStorage(this, managedDatabase, null);
 		Runtime.getRuntime().addShutdownHook(new Thread(client::close));
 	}
 
@@ -135,6 +156,9 @@ public class MongoSaver implements ManagedCheckpointSaver {
 
 	@Override
 	public ExecutionLease acquireExecutionLease(RunnableConfig config) {
+		if (managedStorage == null) {
+			requireCurrentCompatibilityMode();
+		}
 		return new MongoExecutionLease(this, database.getCollection(EXECUTION_LEASE_COLLECTION),
 				config.threadId().orElse(THREAD_ID_DEFAULT));
 	}
@@ -150,7 +174,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 			 ObjectOutputStream oos = new ObjectOutputStream(baos)) {
 			oos.writeInt(checkpoints.size());
 			for (Checkpoint checkpoint : checkpoints) {
-				checkpointSerializer.write(checkpoint, oos);
+				checkpointSerializer.writeBare(checkpoint, oos);
 			}
 			oos.flush();
 			byte[] bytes = baos.toByteArray();
@@ -321,6 +345,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		if (managedStorage != null) {
 			return managedStorage.readHistory(config);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allowed to be null");
@@ -366,6 +391,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		if (managedStorage != null) {
 			return managedStorage.readCheckpoint(config, null);
 		}
+		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
 			throw new IllegalArgumentException("threadId is not allow null");
@@ -420,6 +446,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		if (managedStorage != null) {
 			return managedStorage.commitDirect(config, checkpoint);
 		}
+		requireCurrentCompatibilityMode();
 		var lease = lease(config);
 		if (lease == null) {
 			return putCheckpoint(config, checkpoint, null);
@@ -507,6 +534,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		if (managedStorage != null) {
 			return managedStorage.release(config);
 		}
+		requireCurrentCompatibilityMode();
 		var lease = lease(config);
 		if (lease == null) {
 			return releaseThread(config, null);
@@ -598,7 +626,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	@Override
 	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
 		if (managedStorage == null) {
-			throw new IllegalStateException("Enable managed checkpoints on MongoSaver before binding storage");
+			throw new IllegalStateException("Activate managed checkpoints in storage, then recreate the saver");
 		}
 		if (blobStore == null) {
 			return managedStorage;
@@ -645,14 +673,101 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	record LegacyThread(String generation, boolean released, List<Checkpoint> checkpoints) {
 	}
 
+	/** Drain old writers, publish the frozen legacy source, then recreate this saver. */
+	public void activateManagedCheckpointWrites() {
+		new MongoCheckpointDatabase(client, database.getName()).initialize();
+		freezeAndPublish();
+	}
+
+	private MongoCollection<Document> bridgeModes() {
+		return database.getCollection(BRIDGE_MODE_COLLECTION).withReadPreference(ReadPreference.primary())
+			.withReadConcern(ReadConcern.MAJORITY).withWriteConcern(WriteConcern.MAJORITY);
+	}
+
+	private String readBridgeMode() {
+		var marker = bridgeModes().find(Filters.eq("_id", BRIDGE_MODE_ID))
+			.projection(Projections.include("legacySnapshot")).first();
+		return marker == null ? null : Objects.requireNonNull(marker.getString("legacySnapshot"), "Invalid checkpoint mode");
+	}
+
+	private void requireCurrentCompatibilityMode() {
+		if (CheckpointCutover.snapshot(readBridgeMode()) != null) {
+			throw new IllegalStateException("Checkpoint storage is now managed. Recreate the saver after cutover.");
+		}
+	}
+
+	private boolean supportsManagedStorage() {
+		var hello = database.runCommand(new Document("hello", 1));
+		return hello.getString("setName") != null && !"isdbgrid".equals(hello.getString("msg"));
+	}
+
+	private boolean hasNoLegacyStorage() {
+		for (String collection : database.listCollectionNames()) {
+			if (THREAD_META_COLLECTION.equals(collection) || CHECKPOINT_COLLECTION.equals(collection)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static String frozenCollection(String snapshot, String collection) {
+		return "checkpoint_bridge_" + snapshot.replace("-", "") + "_" + collection;
+	}
+
+	private String freezeAndPublish() {
+		String snapshot = CheckpointCutover.snapshot(readBridgeMode());
+		if (snapshot != null) {
+			return snapshot;
+		}
+		String candidate = UUID.randomUUID().toString();
+		freezeCollection(candidate, THREAD_META_COLLECTION);
+		freezeCollection(candidate, CHECKPOINT_COLLECTION);
+		// The copies are fully majority-committed before exposing them as a source.
+		try {
+			bridgeModes().updateOne(Filters.and(Filters.eq("_id", BRIDGE_MODE_ID),
+					Filters.eq("legacySnapshot", CheckpointCutover.COMPATIBILITY)),
+					Updates.set("legacySnapshot", candidate), new UpdateOptions().upsert(true));
+		}
+		catch (MongoWriteException ex) {
+			if (ex.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+				throw ex;
+			}
+		}
+		return Objects.requireNonNull(CheckpointCutover.snapshot(readBridgeMode()),
+				"Checkpoint cutover marker was not published");
+	}
+
+	private void rememberCompatibility() {
+		try {
+			bridgeModes().updateOne(Filters.eq("_id", BRIDGE_MODE_ID),
+					Updates.setOnInsert("legacySnapshot", CheckpointCutover.COMPATIBILITY), new UpdateOptions().upsert(true));
+		}
+		catch (MongoWriteException ex) {
+			if (ex.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+				throw ex;
+			}
+		}
+	}
+
+	private void freezeCollection(String snapshot, String name) {
+		var source = database.getCollection(name).withReadPreference(ReadPreference.primary())
+			.withReadConcern(ReadConcern.MAJORITY);
+		var target = database.getCollection(frozenCollection(snapshot, name)).withWriteConcern(WriteConcern.MAJORITY);
+		try (var cursor = source.find().iterator()) {
+			while (cursor.hasNext()) {
+				target.insertOne(cursor.next());
+			}
+		}
+	}
+
 	LegacyThread legacyThread(ClientSession session, String thread) {
-		var meta = database.getCollection(THREAD_META_COLLECTION)
+		var meta = database.getCollection(frozenCollection(legacySnapshot, THREAD_META_COLLECTION))
 			.find(session, Filters.eq("_id", THREAD_META_PREFIX + thread)).first();
 		if (meta == null || meta.getString(FIELD_THREAD_ID) == null) {
 			return null;
 		}
 		String generation = meta.getString(FIELD_THREAD_ID);
-		var checkpoint = database.getCollection(CHECKPOINT_COLLECTION)
+		var checkpoint = database.getCollection(frozenCollection(legacySnapshot, CHECKPOINT_COLLECTION))
 			.find(session, Filters.eq("_id", CHECKPOINT_PREFIX + generation)).first();
 		try {
 			var history = checkpoint == null ? List.<Checkpoint>of()
@@ -674,7 +789,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		private MongoClient client;
 		private StateSerializer stateSerializer;
 		private String databaseName = DB_NAME;
-		private boolean managedCheckpoints;
+		private Boolean managedCheckpoints;
 
 		public Builder client(MongoClient client) {
 			this.client = client;

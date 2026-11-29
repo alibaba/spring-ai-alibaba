@@ -55,7 +55,7 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 
 		void fence(CheckpointKeyValueDatabase.Txn tx, RunnableConfig config);
 
-		LegacyThread legacyThread(String thread);
+		LegacyThread legacyThread(CheckpointKeyValueDatabase.Txn tx, String thread);
 
 	}
 
@@ -193,7 +193,7 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 			Long beforeSequence, int limit, boolean paged) {
 		var head = tx.get(threadKey(thread), ThreadHead.class);
 		if (head == null) {
-			return readLegacy(thread, id, includeArchived, beforeSequence, limit, paged);
+			return readLegacy(tx, thread, id, includeArchived, beforeSequence, limit, paged);
 		}
 		if (id != null) {
 			var metadata = tx.get(checkpointKey(id), Metadata.class);
@@ -223,9 +223,9 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		return rows;
 	}
 
-	private List<Selected> readLegacy(String thread, String id, boolean includeArchived, Long beforeSequence, int limit,
+	private List<Selected> readLegacy(CheckpointKeyValueDatabase.Txn tx, String thread, String id, boolean includeArchived, Long beforeSequence, int limit,
 			boolean paged) {
-		var legacy = saver.legacyThread(thread);
+		var legacy = saver.legacyThread(tx, thread);
 		if (legacy == null || legacy.released() && !includeArchived) {
 			return List.of();
 		}
@@ -451,7 +451,7 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		if (head != null) {
 			return head;
 		}
-		var legacy = saver.legacyThread(thread);
+		var legacy = saver.legacyThread(tx, thread);
 		if (legacy == null) {
 			return null;
 		}

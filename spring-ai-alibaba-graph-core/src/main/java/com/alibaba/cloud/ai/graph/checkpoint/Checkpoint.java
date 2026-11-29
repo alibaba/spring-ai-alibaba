@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.checkpoint;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
@@ -151,6 +152,14 @@ public class Checkpoint {
 	public Map<String, Object> stateForStorage() {
 		return Map.of(STORAGE_FORMAT_KEY, STORAGE_FORMAT_V1, "state", state, "runtimeData", runtimeData,
 				"externalValues", externalValues);
+	}
+
+	/** Returns state representable by the published 2.1.0.0 checkpoint format. */
+	public Map<String, Object> bareStateForStorage() {
+		if (hasExternalFormat() || !GraphRunnerContext.canWriteBareCheckpoint(runtimeData)) {
+			throw new IllegalStateException("This checkpoint requires checkpoint-v1. Complete the format cutover first.");
+		}
+		return state;
 	}
 
 	public byte[] stateBytesForStorage(StateSerializer serializer) throws IOException {

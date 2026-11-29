@@ -282,7 +282,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 	}
 
 	private String encodeState(Checkpoint checkpoint) throws IOException {
-		return Base64.getEncoder().encodeToString(checkpoint.stateBytesForStorage(stateSerializer));
+		return Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(checkpoint.bareStateForStorage()));
 	}
 
 	private byte[] decodeState(String binaryPayload, String contentType) {

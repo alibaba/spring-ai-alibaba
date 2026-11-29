@@ -24,7 +24,7 @@ import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
 import java.time.Duration;
 import java.util.Optional;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -37,12 +37,12 @@ public final class LocalCheckpointSupport implements KeyValueCheckpointStorage.O
 
 	private final StateSerializer serializer;
 
-	private final Function<String, LegacyThread> legacy;
+	private final BiFunction<CheckpointKeyValueDatabase.Txn, String, LegacyThread> legacy;
 
 	private final KeyValueCheckpointStorage inline;
 
 	public LocalCheckpointSupport(BaseCheckpointSaver saver, LocalCheckpointDatabase database,
-			StateSerializer serializer, Function<String, LegacyThread> legacy) {
+			StateSerializer serializer, BiFunction<CheckpointKeyValueDatabase.Txn, String, LegacyThread> legacy) {
 		this.saver = saver;
 		this.database = database;
 		this.serializer = serializer;
@@ -97,8 +97,8 @@ public final class LocalCheckpointSupport implements KeyValueCheckpointStorage.O
 	}
 
 	@Override
-	public LegacyThread legacyThread(String thread) {
-		return legacy.apply(thread);
+	public LegacyThread legacyThread(CheckpointKeyValueDatabase.Txn tx, String thread) {
+		return legacy.apply(tx, thread);
 	}
 
 }

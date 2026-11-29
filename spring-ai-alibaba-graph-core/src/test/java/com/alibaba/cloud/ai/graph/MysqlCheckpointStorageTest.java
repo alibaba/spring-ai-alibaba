@@ -77,13 +77,14 @@ class MysqlCheckpointStorageTest extends JdbcManagedCheckpointContract {
 	}
 
 	@Override
-	protected MysqlSaver saver(DataSource dataSource, boolean managed, Schema schema) {
+	protected MysqlSaver saver(DataSource dataSource, Boolean managed, Schema schema) {
 		var create = switch (schema) {
 			case EXISTING -> CreateOption.CREATE_NONE;
 			case INITIALIZE -> CreateOption.CREATE_IF_NOT_EXISTS;
 			case REPLACE -> CreateOption.CREATE_OR_REPLACE;
 		};
-		return MysqlSaver.builder().dataSource(dataSource).managedCheckpoints(managed).createOption(create).build();
+		var builder = MysqlSaver.builder().dataSource(dataSource).createOption(create);
+		return (managed == null ? builder : builder.managedCheckpoints(managed)).build();
 	}
 
 	@Override

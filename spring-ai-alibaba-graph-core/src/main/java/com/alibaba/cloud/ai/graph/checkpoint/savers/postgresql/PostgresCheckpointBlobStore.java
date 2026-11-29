@@ -137,7 +137,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore, G
 			        RAISE EXCEPTION 'Checkpoint write mode unavailable; retry in a new transaction';
 			    END IF;
 			    IF refs IS NULL THEN
-			        IF legacy_mode IS FALSE
+			        IF legacy_mode IS NOT TRUE
 			            OR EXISTS (SELECT 1 FROM graph_checkpoint_blob_gc_enabled)
 			            OR (TG_OP = 'UPDATE' AND OLD.state_data ? 'blobReferences') THEN
 			            RAISE EXCEPTION 'This schema requires checkpoint-v1 writes with a references manifest';

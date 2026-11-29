@@ -89,6 +89,7 @@ class LocalManagedCheckpointTest {
 		}
 		var legacyBytes = Files.readAllBytes(file);
 		var backup = Files.copy(file, directory.resolve("thread-legacy-v1.saver"));
+		FileSystemSaver.builder().targetFolder(directory).build().activateManagedCheckpointWrites();
 		var saver = saver(true);
 		var compiled = graph().compile(config(saver, blobs(saver)));
 		assertEquals("checkpoint-v1",

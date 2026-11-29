@@ -25,9 +25,11 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDeltaReducer;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.CreateOption;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresCheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresSaver;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
@@ -38,6 +40,8 @@ import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import javax.sql.DataSource;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -107,6 +111,57 @@ class PostgresCheckpointOffloadTest {
 	@AfterEach
 	void disableCollection() {
 		new PostgresCheckpointBlobStore(dataSource, namespace).setDeletionEnabled(false);
+	}
+
+	@Test
+	void existingPublishedSchemaDefaultsToBareStateUntilTheStoredCutover() throws Exception {
+		newSaver();
+		try (var published = new PublishedCheckpointSaver()) {
+			var scoped = scopedDataSource("bridge_" + UUID.randomUUID().toString().replace("-", ""));
+			var builder = published.builder("postgresql.PostgresSaver");
+			published.configure(builder, "datasource", DataSource.class, scoped);
+			published.configure(builder, "maxCachedThreads", int.class, 0);
+			var old = published.build(builder);
+			var run = thread();
+			String name = run.threadId().orElseThrow();
+			published.write(old, name, Map.of("progress", "published"));
+			var bridge = PostgresSaver.builder().datasource(scoped).build();
+			assertEquals("published", bridge.get(run).orElseThrow().getState().get("progress"));
+
+			bridge.put(run, Checkpoint.builder().nodeId(START).nextNodeId(END)
+					.state(Map.of("progress", "bridge")).build());
+			var rolledBack = published.build(builder);
+			assertEquals("bridge", published.read(rolledBack, name, "progress"));
+			published.write(rolledBack, name, Map.of("progress", "before cutover"));
+			assertEquals(0, countRows(scoped, "SELECT count(*) FROM GraphCheckpoint WHERE state_data ? 'blobReferences'"));
+
+			bridge.activateCheckpointV1Writes();
+			assertThrows(Exception.class, () -> published.write(old, name, Map.of("progress", "late")));
+			assertEquals("before cutover", bridge.get(run).orElseThrow().getState().get("progress"));
+			var after = Checkpoint.builder().nodeId(START).nextNodeId(END)
+				.state(Map.of("progress", "after cutover")).build();
+			bridge.put(run, after);
+			assertEquals("checkpoint-v1", storedPayload(scoped, after.getId()).get("__spring_ai_alibaba_checkpoint_format__"));
+			assertEquals("after cutover", bridge.get(run).orElseThrow().getState().get("progress"));
+
+			var largeRun = thread();
+			var definition = graph(true);
+			var meters = new SimpleMeterRegistry();
+			var blobs = new PostgresCheckpointBlobStore(scoped, namespace, meters, Duration.ofMinutes(1));
+			var config = CompileConfig.builder().saverConfig(SaverConfig.builder().register(bridge).build())
+				.checkpointBlobStore(blobs).externalizeCheckpointKeys(LARGE).interruptBefore("finish").build();
+			definition.compile(config).stream(Map.of(LARGE, new byte[10 * 1024 * 1024]), largeRun).blockLast(TIMEOUT);
+
+			var fresh = PostgresSaver.builder().datasource(scoped).createOption(CreateOption.CREATE_NONE).build();
+			var cold = definition.compile(CompileConfig.builder(config)
+				.saverConfig(SaverConfig.builder().register(fresh).build()).build());
+			var completed = cold.stream(Map.of(), largeRun.withResume()).blockLast(TIMEOUT).state();
+			assertEquals(true, completed.value("done").orElseThrow());
+			var reads = meters.summary("spring.ai.alibaba.checkpoint.resume.blob.reads");
+			assertEquals(1, reads.count());
+			assertEquals(0, reads.totalAmount());
+			assertEquals(0, meters.summary("spring.ai.alibaba.checkpoint.resume.blob.bytes").totalAmount());
+		}
 	}
 
 	@Test
@@ -220,9 +275,12 @@ class PostgresCheckpointOffloadTest {
 
 	@Test
 	void resumesPublishedBareStateAndWritesTheUnifiedFormat() throws Exception {
+		dataSource = scopedDataSource("bare_" + UUID.randomUUID().toString().replace("-", ""));
 		var saver = newSaver();
 		var thread = thread();
+		saver.prepareLegacyCheckpointWrites();
 		var legacy = insertBareState(thread);
+		saver.activateCheckpointV1Writes();
 		var blobs = new CountingBlobStore();
 		var restarted = graph(false).compile(config(newSaver(), blobs));
 		var output = restarted.stream(Map.of(), legacy.withResume()).blockLast(TIMEOUT).state();

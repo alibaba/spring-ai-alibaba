@@ -359,10 +359,7 @@ public class PostgresSaver extends AbstractJdbcCheckpointSaver implements Manage
 			statement.execute("LOCK TABLE GraphCheckpoint IN ROW EXCLUSIVE MODE");
 		}
 		if (legacyWrites(connection)) {
-			if (checkpoint.hasExternalFormat() || !GraphRunnerContext.canWriteBareCheckpoint(checkpoint.runtimeData())) {
-				throw new IllegalStateException("This checkpoint requires checkpoint-v1. Complete the format cutover first.");
-			}
-			var binaryData = stateSerializer.dataToBytes(checkpoint.getState());
+			var binaryData = stateSerializer.dataToBytes(checkpoint.bareStateForStorage());
 			return new EncodedCheckpoint(format("{\"binaryPayload\": \"%s\"}",
 					Base64.getEncoder().encodeToString(binaryData)), binaryData.length, Set.of());
 		}
@@ -384,7 +381,7 @@ public class PostgresSaver extends AbstractJdbcCheckpointSaver implements Manage
 				try (var rows = statement.executeQuery("SELECT " + PostgresCheckpointBlobStore.WRITE_FORMAT_INSTALLED)) {
 					rows.next();
 					if (!rows.getBoolean(1)) {
-						return false;
+						return true;
 					}
 				}
 			}
@@ -457,42 +454,42 @@ public class PostgresSaver extends AbstractJdbcCheckpointSaver implements Manage
 	}
 
 	protected void initTable(CreateOption createOption) throws SQLException {
-		String sqlCommand = null;
+		if (createOption == CreateOption.CREATE_NONE) {
+			return;
+		}
 		try (Connection connection = getConnection(); Statement statement = connection.createStatement()) {
+			connection.setAutoCommit(false);
+			statement.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()), hashtext('graph_checkpoint_ddl'))");
 			if (createOption == CreateOption.CREATE_OR_REPLACE) {
-				log.trace("Executing drop tables:\n---\n{}---", DROP_TABLES);
-				sqlCommand = DROP_TABLES;
-				statement.executeUpdate(sqlCommand);
+				statement.executeUpdate(DROP_TABLES);
 				statement.executeUpdate(DROP_EXECUTION_LEASE);
 			}
-			if (createOption == CreateOption.CREATE_OR_REPLACE ||
-				createOption == CreateOption.CREATE_IF_NOT_EXISTS) {
-				log.trace("Executing create tables:\n---\n{}---", CREATE_TABLES);
-				sqlCommand = CREATE_TABLES;
-				statement.executeUpdate(sqlCommand);
-				statement.executeUpdate(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP WITH TIME ZONE"));
-				if (!connection.getAutoCommit()) {
-					connection.commit();
-				}
-				connection.setAutoCommit(false);
-
-				log.trace("Ensuring checkpoint sequence column exists");
-				sqlCommand = ADD_CHECKPOINT_SEQUENCE_COLUMN;
-				ensureCheckpointSequenceColumn(connection);
-
-				log.trace("Executing create indexes:\n---\n{}---", CREATE_INDEXES);
-				sqlCommand = CREATE_INDEXES;
-				statement.executeUpdate(sqlCommand);
-				connection.commit();
-				sqlCommand = CREATE_ACTIVE_THREAD_INDEX;
-				statement.executeUpdate(sqlCommand);
-				connection.commit();
-				PostgresCheckpointBlobStore.initializeSchema(connection);
-				connection.commit();
+			boolean legacySchema;
+			try (var rows = statement.executeQuery("""
+					SELECT to_regclass(format('%I.graphcheckpoint', current_schema())) IS NOT NULL AND NOT (
+					""" + PostgresCheckpointBlobStore.WRITE_FORMAT_INSTALLED + ")")) {
+				rows.next();
+				legacySchema = rows.getBoolean(1);
 			}
+
+			statement.executeUpdate(CREATE_TABLES);
+			statement.executeUpdate(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP WITH TIME ZONE"));
+			ensureCheckpointSequenceColumn(connection);
+			statement.executeUpdate(CREATE_INDEXES);
+			statement.executeUpdate(CREATE_ACTIVE_THREAD_INDEX);
+			PostgresCheckpointBlobStore.initializeSchema(connection);
+			if (legacySchema) {
+				// A previously published schema joins the bridge before any upgraded
+				// process can write a versioned record.
+				statement.executeUpdate("""
+						UPDATE graph_checkpoint_write_format SET legacy = TRUE WHERE singleton AND legacy IS NULL
+						AND NOT EXISTS (SELECT 1 FROM GraphCheckpoint WHERE state_data ? 'blobReferences')
+						""");
+			}
+			connection.commit();
 		}
 		catch (SQLException ex) {
-			log.error("error executing command\n{}\n", sqlCommand, ex);
+			log.error("Unable to initialize the PostgreSQL checkpoint schema", ex);
 			throw ex;
 		}
 	}

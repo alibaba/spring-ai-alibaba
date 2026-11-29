@@ -87,6 +87,7 @@ public class MysqlSaverTest {
             if (urlFromEnv == null) {
                 @SuppressWarnings("resource")
                 MySQLContainer<?> container = new MySQLContainer<>(MYSQL_IMAGE_NAME)
+                        .withCommand("--log-bin-trust-function-creators=1")
                         .withDatabaseName("testdb")
                         .withUsername("testuser")
                         .withPassword("testpwd");
@@ -511,7 +512,7 @@ public class MysqlSaverTest {
             if (sql.contains("AND c.checkpoint_id = ?")) {
                 checkpointByIdSelects.incrementAndGet();
             }
-            if (sql.contains("DELETE c FROM GRAPH_CHECKPOINT")) {
+            if (sql.contains("DELETE c FROM GRAPH_CHECKPOINT ")) {
                 deleteCheckpointStatements.incrementAndGet();
             }
         }

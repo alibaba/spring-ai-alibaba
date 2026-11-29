@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.state.RemoveMessage;
@@ -159,6 +160,43 @@ class RedisCheckpointStorageTest {
 	}
 
 	@Test
+	void freshNamespaceDefaultsToManaged() {
+		assertTrue(RedisSaver.builder().redisson(client).build().managedCheckpointsEnabled());
+		assertTrue(RedisSaver.builder().redisson(client).build().managedCheckpointsEnabled());
+	}
+
+	@Test
+	void publishedRedisBinarySharesProgressBeforeAndIsIsolatedAfterCutover() throws Exception {
+		try (var published = new PublishedCheckpointSaver()) {
+			var builder = published.builder("redis.RedisSaver");
+			published.configure(builder, "redisson", RedissonClient.class, client);
+			var old = published.build(builder);
+			var run = thread("bridge");
+			published.write(old, "bridge", Map.of("marker", "initial old write"));
+			var bridge = RedisSaver.builder().redisson(client).build();
+			assertFalse(bridge.managedCheckpointsEnabled());
+			assertEquals("initial old write", bridge.get(run).orElseThrow().getState().get("marker"));
+
+			try (var lease = bridge.acquireExecutionLease(run)) {
+				bridge.put(lease.configure(run), checkpoint("bridge"));
+			}
+			var rollback = published.build(builder);
+			assertEquals("bridge", published.read(rollback, "bridge", "marker"));
+			published.write(rollback, "bridge", Map.of("marker", "rollback"));
+			bridge.activateManagedCheckpointWrites();
+			published.write(old, "bridge", Map.of("marker", "late old write"));
+
+			assertThrows(IllegalStateException.class, () -> bridge.put(run, checkpoint("stale bridge")));
+			var managed = RedisSaver.builder().redisson(client).build();
+			assertTrue(managed.managedCheckpointsEnabled());
+			assertEquals("rollback", managed.get(run).orElseThrow().getState().get("marker"));
+			managed.put(run, checkpoint("managed"));
+			assertEquals("managed", managed.get(run).orElseThrow().getState().get("marker"));
+			assertEquals("late old write", published.read(rollback, "bridge", "marker"));
+		}
+	}
+
+	@Test
 	void publishedBareStateCanBeReadAndImportedWithoutTouchingLegacyData() throws Exception {
 		String generation = UUID.randomUUID().toString();
 		String older = UUID.randomUUID().toString();
@@ -176,6 +214,7 @@ class RedisCheckpointStorageTest {
 			.putAll(Map.of("thread_id", generation, "is_released", "false"));
 		var legacy = client.<String>getBucket("graph:checkpoint:content:" + generation);
 		legacy.set(payload);
+		RedisSaver.builder().redisson(client).build().activateManagedCheckpointWrites();
 
 		var saver = saver(client);
 		var blobs = store(client);
@@ -206,9 +245,10 @@ class RedisCheckpointStorageTest {
 	@Test
 	void preservesTheKnownReleasedLegacyGenerationAcrossThreadNameReuse() throws Exception {
 		var run = thread("legacy-archive");
-		var inline = RedisSaver.builder().redisson(client).build();
+		var inline = RedisSaver.builder().redisson(client).managedCheckpoints(false).build();
 		var selected = inline.put(run, checkpoint("old"));
 		inline.release(run);
+		inline.activateManagedCheckpointWrites();
 		var saver = saver(client);
 		var storage = saver.checkpointStorage(null);
 		assertEquals("old", storage.readForkSource(selected).orElseThrow().getState().get("marker"));

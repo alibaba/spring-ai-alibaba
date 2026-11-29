@@ -28,11 +28,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
-import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
@@ -176,7 +177,7 @@ public class StateGraphSerializerTest {
 	}
 
 	@Test
-	public void testStateGraphSerializerWithFileSystemSaver() throws Exception {
+	public void testStateGraphSerializerWithFileSystemSaver(@TempDir Path directory) throws Exception {
 		// Create StateGraph with specific serializer
 		StateSerializer serializer = new SpringAIJacksonStateSerializer(OverAllState::new);
 		KeyStrategyFactory keyStrategyFactory = () -> Map.of("steps", new ReplaceStrategy());
@@ -191,8 +192,8 @@ public class StateGraphSerializerTest {
 		
 		// Create FileSystemSaver using the same serializer from StateGraph
 		FileSystemSaver saver =
-			FileSystemSaver.builder()
-					.targetFolder(Paths.get("target", "test-serializer-saver"))
+			FileSystemSaver.builder().managedCheckpoints(false)
+					.targetFolder(directory)
 					.stateSerializer(graph.getStateSerializer())
 					.build();
 		
