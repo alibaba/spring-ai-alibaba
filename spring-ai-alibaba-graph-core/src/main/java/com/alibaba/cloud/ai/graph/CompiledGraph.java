@@ -25,9 +25,9 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresCheckpointBlobStore;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresCheckpointBlobStore.ReadLease;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage.ReadLease;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 import com.alibaba.cloud.ai.graph.exception.Errors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
@@ -82,7 +82,7 @@ public class CompiledGraph {
 
 	private final CheckpointBlobStore blobStore;
 
-	private final PostgresCheckpointBlobStore postgresBlobs;
+	private final CheckpointStorage checkpointStorage;
 
 	static final String CHECKPOINT_BLOB_RUN_LEASE = "_graph_checkpoint_blob_run_lease_";
 
@@ -137,15 +137,12 @@ public class CompiledGraph {
 		this.stateGraph = stateGraph;
 		this.blobStore = compileConfig.checkpointBlobStore().orElse(null);
 		var saver = compileConfig.checkpointSaver().orElse(null);
-		if (blobStore instanceof PostgresCheckpointBlobStore blobs && saver instanceof PostgresSaver postgres) {
-			postgres.validateBlobStore(blobs);
-			this.postgresBlobs = blobs;
-		}
-		else {
-			if (blobStore instanceof PostgresCheckpointBlobStore || blobStore != null && saver instanceof PostgresSaver) {
-				throw new IllegalArgumentException("PostgreSQL checkpoint offloading requires a paired PostgreSQL saver and blob store");
-			}
-			this.postgresBlobs = null;
+		this.checkpointStorage = saver instanceof ManagedCheckpointSaver managed
+				? Objects.requireNonNull(managed.checkpointStorage(blobStore), "Managed saver must provide checkpoint storage")
+				: null;
+		if (blobStore != null && (checkpointStorage == null ? blobStore.requiresManagedSaver()
+				: !checkpointStorage.supportsExternalCheckpoints())) {
+			throw new IllegalArgumentException("Checkpoint offloading requires a compatible saver and blob store");
 		}
 
 		this.keyStrategyMap = stateGraph.getKeyStrategyFactory()
@@ -167,8 +164,9 @@ public class CompiledGraph {
 
 		var appendKeys = compileConfig.appendDeltaCheckpointKeys();
 		var deltaKeys = compileConfig.deltaCheckpointKeys();
-		if ((!appendKeys.isEmpty() || !deltaKeys.isEmpty()) && postgresBlobs == null) {
-			throw new IllegalArgumentException("Delta checkpoint keys require PostgreSQL checkpoint offloading");
+		if ((!appendKeys.isEmpty() || !deltaKeys.isEmpty())
+				&& (checkpointStorage == null || !checkpointStorage.supportsExternalCheckpoints())) {
+			throw new IllegalArgumentException("Delta checkpoint keys require transactional checkpoint offloading");
 		}
 		for (String key : appendKeys) {
 			var strategy = keyStrategyMap.get(key);
@@ -322,7 +320,7 @@ public class CompiledGraph {
 		BaseCheckpointSaver saver = compileConfig.checkpointSaver()
 				.orElseThrow(() -> (new IllegalStateException("Missing CheckpointSaver!")));
 
-		var checkpoints = postgresBlobs == null ? saver.list(config) : ((PostgresSaver) saver).listPinned(config, postgresBlobs);
+		var checkpoints = checkpointStorage == null ? saver.list(config) : checkpointStorage.readHistory(config);
 		return checkpoints
 				.stream()
 				.map(this::restoreCheckpoint)
@@ -334,14 +332,14 @@ public class CompiledGraph {
 	}
 
 	/**
-	 * Reads a latest-first page of active history with a PostgreSQL saver. Use the
+	 * Reads a latest-first page of active history with a managed saver. Use the
 	 * returned cursor with the same thread for the next page.
 	 */
 	public StateHistoryPage getStateHistoryPage(RunnableConfig config, Long beforeSequence, int pageSize) {
-		if (!(compileConfig.checkpointSaver().orElse(null) instanceof PostgresSaver saver)) {
-			throw new IllegalStateException("Paged checkpoint history requires a PostgreSQL checkpoint saver");
+		if (checkpointStorage == null) {
+			throw new IllegalStateException("Paged checkpoint history requires a managed checkpoint saver");
 		}
-		var page = saver.listPage(config, beforeSequence, pageSize, postgresBlobs);
+		var page = checkpointStorage.readHistoryPage(config, beforeSequence, pageSize);
 		var snapshots = page.checkpoints().stream().map(this::restoreCheckpoint)
 			.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()))
 			.toList();
@@ -436,7 +434,7 @@ public class CompiledGraph {
 			var checkpoint = updatedCheckpoint(source, run, values, asNode, forkPlan);
 			if (forkPlan != null) {
 				forkPlan.stage(this, saver, run, checkpoint);
-				forkPlan.commit(saver);
+				forkPlan.commit(checkpointStorage);
 				return config.withCheckPointId(checkpoint.getId());
 			}
 			var writeConfig = checkpoint.getId().equals(source.getId()) ? run.withCheckPointId(source.getId()) : run;
@@ -539,14 +537,13 @@ public class CompiledGraph {
 			}
 			from = from.withCheckPointId(matching.get(0).getId());
 		}
-		var loaded = saver instanceof PostgresSaver postgres ? postgres.getForkSource(from, postgresBlobs)
-				: loadCheckpoint(saver, from);
+		var loaded = checkpointStorage == null ? loadCheckpoint(saver, from) : checkpointStorage.readForkSource(from);
 		var source = loaded.map(this::restoreCheckpoint)
 				.orElseThrow(() -> new IllegalStateException("Missing child checkpoint for fork"));
 		var copy = Checkpoint.copyOf(source);
 		fork.stage(this, saver, to, copy.withRuntimeData(forkRuntime(fork, source, copy.getId(), from, to)));
 		return new ChildCheckpoint(to.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT), copy.getId(),
-				saver instanceof PostgresSaver);
+				checkpointStorage != null);
 	}
 
 	private static boolean matchesChildPause(Checkpoint checkpoint, InterruptionMetadata pause) {
@@ -582,25 +579,24 @@ public class CompiledGraph {
 			checkpoints.add(new ForkCheckpoint(graph, saver, config.withCheckPointId(null), checkpoint));
 		}
 
-		private void commit(BaseCheckpointSaver root) throws Exception {
-			if (root instanceof PostgresSaver postgres) {
-				var writes = new ArrayList<PostgresSaver.ForkWrite>();
+		private void commit(CheckpointStorage root) throws Exception {
+			if (root != null) {
+				var writes = new ArrayList<CheckpointStorage.ForkWrite>(checkpoints.size());
 				for (int index = 0; index < checkpoints.size(); index++) {
 					var entry = checkpoints.get(index);
-					if (!(entry.saver() instanceof PostgresSaver saver)) {
-						throw new IllegalArgumentException("A PostgreSQL checkpoint fork requires PostgreSQL child savers");
+					var storage = entry.graph().checkpointStorage;
+					if (storage == null) {
+						throw new IllegalArgumentException("A managed checkpoint fork requires transactional child savers");
 					}
 					var prepared = entry.graph().prepareCheckpoint(entry.checkpoint());
-					var writer = prepared.writer();
-					writes.add(new PostgresSaver.ForkWrite(saver, entry.config(), prepared.stored(),
-							entry.graph().postgresBlobs, writer == null ? Map.of() : writer.bodies(),
-							writer == null ? 0 : writer.encodedBytes(), index < checkpoints.size() - 1));
+					writes.add(new CheckpointStorage.ForkWrite(storage, prepared.write(entry.config()),
+							index < checkpoints.size() - 1));
 				}
-				postgres.appendFork(writes);
+				root.commitFork(writes);
 				return;
 			}
-			if (checkpoints.stream().anyMatch(entry -> entry.saver() instanceof PostgresSaver)) {
-				throw new IllegalArgumentException("A PostgreSQL child cannot participate in a fork with a different backend");
+			if (checkpoints.stream().anyMatch(entry -> entry.graph().checkpointStorage != null)) {
+				throw new IllegalArgumentException("A managed child cannot participate in a fork with an unmanaged saver");
 			}
 			var written = new ArrayList<ForkCheckpoint>();
 			try {
@@ -657,24 +653,23 @@ public class CompiledGraph {
 	}
 
 	private Optional<Checkpoint> readCheckpoint(BaseCheckpointSaver saver, RunnableConfig config, ReadLease lease) {
-		return postgresBlobs == null ? saver.get(config) : ((PostgresSaver) saver).getPinned(config, postgresBlobs, lease);
+		return checkpointStorage == null ? saver.get(config) : checkpointStorage.readCheckpoint(config, lease);
 	}
 
 	ReadLease blobRunLease(RunnableConfig config) {
-		if (postgresBlobs == null) {
+		if (checkpointStorage == null) {
 			return null;
 		}
 		return config.metadata(CHECKPOINT_BLOB_RUN_LEASE).filter(ReadLease.class::isInstance).map(ReadLease.class::cast)
-				.filter(postgresBlobs::ownsRunLease).orElse(null);
+				.filter(checkpointStorage::ownsReadLease).orElse(null);
 	}
 
-	PostgresCheckpointBlobStore postgresBlobs() {
-		return postgresBlobs;
+	CheckpointStorage checkpointStorage() {
+		return checkpointStorage;
 	}
 
 	boolean requiresCheckpointExecutionLease() {
-		return compileConfig.taskCheckpoints() || !compileConfig.deltaCheckpointKeys().isEmpty()
-				|| compileConfig.checkpointSaver().orElse(null) instanceof PostgresSaver;
+		return compileConfig.taskCheckpoints() || checkpointStorage != null;
 	}
 
 	Map<String, Object> liveCheckpointValues(Map<String, Object> values) {
@@ -710,17 +705,18 @@ public class CompiledGraph {
 		var prepared = prepareCheckpoint(checkpoint);
 		var stored = prepared.stored();
 		var writer = prepared.writer();
-		if (writer == null) {
-			return new SavedCheckpoint(saver.put(config, stored), stored);
-		}
 		RunnableConfig nextConfig;
-		if (postgresBlobs != null) {
-			nextConfig = ((PostgresSaver) saver).putWithBlobs(config, stored, postgresBlobs,
-					writer.bodies(), writer.encodedBytes(), blobRunLease(config));
+		if (checkpointStorage != null) {
+			nextConfig = checkpointStorage.commit(prepared.write(config), blobRunLease(config));
 		}
 		else {
-			writer.bodies().forEach(blobStore::putIfAbsent);
+			if (writer != null) {
+				writer.bodies().forEach(blobStore::putIfAbsent);
+			}
 			nextConfig = saver.put(config, stored);
+		}
+		if (writer == null) {
+			return new SavedCheckpoint(nextConfig, stored);
 		}
 		writer.remember(checkpoint.getState(), stored.externalValues());
 		return new SavedCheckpoint(nextConfig, restoreCheckpoint(stored));
@@ -744,6 +740,12 @@ public class CompiledGraph {
 	}
 
 	private record PreparedCheckpoint(Checkpoint stored, CheckpointBlobs.Writer writer) {
+
+		CheckpointStorage.Write write(RunnableConfig config) {
+			return new CheckpointStorage.Write(config, stored, writer == null ? Map.of() : writer.bodies(),
+					writer == null ? 0 : writer.encodedBytes());
+		}
+
 	}
 
 	record SavedCheckpoint(RunnableConfig config, Checkpoint checkpoint) {
@@ -1157,8 +1159,8 @@ public class CompiledGraph {
 	 * @return the last StateSnapshot of the given RunnableConfig if any
 	 */
 	public Optional<StateSnapshot> lastStateOf(RunnableConfig config) {
-		if (compileConfig.checkpointSaver().orElse(null) instanceof PostgresSaver saver) {
-			return saver.getLatest(config, postgresBlobs).map(this::restoreCheckpoint)
+		if (checkpointStorage != null) {
+			return checkpointStorage.readLatest(config).map(this::restoreCheckpoint)
 				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()));
 		}
 		return getStateHistory(config).stream().findFirst();

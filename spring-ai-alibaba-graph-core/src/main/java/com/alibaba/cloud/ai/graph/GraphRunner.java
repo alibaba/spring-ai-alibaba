@@ -114,11 +114,11 @@ public class GraphRunner {
 	}
 
 	private Flux<GraphResponse<NodeOutput>> execute(OverAllState initialState, RunnableConfig runConfig) {
-		var blobs = compiledGraph.postgresBlobs();
-		if (blobs != null && compiledGraph.blobRunLease(runConfig) == null) {
+		var storage = compiledGraph.checkpointStorage();
+		if (storage != null && storage.supportsExternalCheckpoints() && compiledGraph.blobRunLease(runConfig) == null) {
 			boolean resume = runConfig.checkPointId().isPresent()
 					|| runConfig.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY).isPresent();
-			return Flux.using(() -> blobs.openRunLease(resume),
+			return Flux.using(() -> storage.openReadLease(resume),
 					lease -> executeWithLease(initialState, RunnableConfig.builder(runConfig)
 						.addMetadata(CompiledGraph.CHECKPOINT_BLOB_RUN_LEASE, lease).build()),
 					lease -> lease.close());

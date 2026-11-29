@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql;
 
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs.Reference;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage.GarbageCollector;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
 import reactor.core.Disposable;
@@ -44,7 +46,7 @@ import org.slf4j.LoggerFactory;
  * Stores checkpoint bodies in PostgreSQL. Use a stable, application-scoped namespace
  * for each set of checkpoints. Bodies can be shared by checkpoints in that namespace.
  */
-public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
+public final class PostgresCheckpointBlobStore implements CheckpointBlobStore, GarbageCollector {
 
 	private static final Logger logger = LoggerFactory.getLogger(PostgresCheckpointBlobStore.class);
 
@@ -287,6 +289,11 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 	}
 
 	@Override
+	public boolean requiresManagedSaver() {
+		return true;
+	}
+
+	@Override
 	public void putIfAbsent(String version, byte[] body) {
 		try (var connection = dataSource.getConnection()) {
 			connection.setAutoCommit(false);
@@ -473,7 +480,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 		return lease;
 	}
 
-	public final class ReadLease implements CheckpointBlobStore.Reader, AutoCloseable {
+	public final class ReadLease implements CheckpointStorage.ReadLease {
 
 		private final UUID id = UUID.randomUUID();
 
@@ -609,6 +616,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 	}
 
 	/** Enables physical deletion after all writers can register checkpoint references. */
+	@Override
 	public void setDeletionEnabled(boolean enabled) {
 		String sql = enabled
 				? "INSERT INTO graph_checkpoint_blob_gc_enabled(namespace) VALUES (?) ON CONFLICT DO NOTHING"
@@ -642,7 +650,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 	}
 
 	public record CollectionResult(boolean deletionEnabled, long candidates, long candidateBytes,
-			long oldestCandidateSeconds, long deleted, long deletedBytes) {
+			long oldestCandidateSeconds, long deleted, long deletedBytes) implements GarbageCollector.Result {
 	}
 
 	/**
@@ -650,6 +658,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 	 * pass is retried at the next interval. Physical deletion remains controlled by
 	 * the database. Dispose the returned job on shutdown.
 	 */
+	@Override
 	public Disposable scheduleGarbageCollection(Duration interval, Duration grace, int batchSize) {
 		Objects.requireNonNull(interval, "interval");
 		if (interval.toMillis() <= 0) {
@@ -673,6 +682,7 @@ public final class PostgresCheckpointBlobStore implements CheckpointBlobStore {
 			""";
 
 	/** Runs one bounded collection pass. The default mode marks candidates and reports counts. */
+	@Override
 	public CollectionResult collectGarbage(Duration grace, int batchSize) {
 		validateCollectionOptions(grace, batchSize);
 		long start = System.nanoTime();

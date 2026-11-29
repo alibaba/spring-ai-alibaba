@@ -22,7 +22,7 @@ import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.postgresql.PostgresSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.executor.ParallelStepJournal;
@@ -74,6 +74,8 @@ import static java.util.Optional.ofNullable;
  * Context class to manage the state during graph execution
  */
 public class GraphRunnerContext {
+
+	private static final String CHILD_CHECKPOINT_STORAGE = "_graph_child_checkpoint_storage_";
 
 	public static final String INTERRUPT_AFTER = "__INTERRUPTED__";
 
@@ -505,16 +507,21 @@ public class GraphRunnerContext {
 		}
 		var child = new ChildCheckpoint(config.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT),
 				currentCheckpoint.getId(), false);
-		return GraphResponse.done(pause, Map.of(ChildCheckpoint.KEY, child.encode(), ChildCheckpoint.SAVER_KEY,
+		var response = GraphResponse.<NodeOutput>done(pause, Map.of(ChildCheckpoint.KEY, child.encode(), ChildCheckpoint.SAVER_KEY,
 				compiledGraph.compileConfig.checkpointSaver().orElseThrow()));
+		var storage = compiledGraph.checkpointStorage();
+		if (storage != null) {
+			response.addMetadata(CHILD_CHECKPOINT_STORAGE, storage);
+		}
+		return response;
 	}
 
 	public Optional<ChildCheckpoint> childCheckpoint(GraphResponse<?> response) {
 		return ChildCheckpoint.decode(response.getMetadata(ChildCheckpoint.KEY)).map(child -> {
-			var saver = compiledGraph.compileConfig.checkpointSaver().orElse(null);
-			boolean local = saver instanceof PostgresSaver postgres
-					&& response.getMetadata(ChildCheckpoint.SAVER_KEY) instanceof PostgresSaver childSaver
-					&& postgres.sharesDataSource(childSaver);
+			var storage = compiledGraph.checkpointStorage();
+			boolean local = storage != null
+					&& response.getMetadata(CHILD_CHECKPOINT_STORAGE) instanceof CheckpointStorage childStorage
+					&& storage.sharesTransactionWith(childStorage);
 			return new ChildCheckpoint(child.threadId(), child.checkpointId(), local);
 		});
 	}
