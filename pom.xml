@@ -86,7 +86,7 @@
     <properties>
 
         <!-- Spring AI Alibaba Version -->
-        <revision>2.1.0.1</revision>
+        <revision>2.1.0.2-SNAPSHOT</revision>
 
         <!-- Maven project basic config -->
         <java.version>17</java.version>
