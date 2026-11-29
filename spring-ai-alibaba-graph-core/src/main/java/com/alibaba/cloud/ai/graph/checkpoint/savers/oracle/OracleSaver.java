@@ -18,7 +18,8 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.oracle;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.AbstractJdbcCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcCheckpointDialect;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
 import java.io.IOException;
@@ -109,7 +110,7 @@ import static java.lang.String.format;
  * </pre>
  * </p>
  */
-public class OracleSaver extends AbstractJdbcCheckpointSaver {
+public class OracleSaver extends JdbcManagedCheckpointSaver {
 
 	private static final Logger log = LoggerFactory.getLogger(OracleSaver.class);
 
@@ -234,9 +235,9 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 			""";
 
 	// Configuration
-	private final DataSource dataSource;
 	private final CreateOption createOption;
 	private final StateSerializer stateSerializer;
+	private final ObjectMapper checkpointJson = new ObjectMapper(new OsonFactory());
 
 	/**
 	 * Private constructor used by the builder to create a new instance of
@@ -245,8 +246,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 	 * @param builder the builder
 	 */
 	private OracleSaver(Builder builder) {
-		super(builder.maxCachedThreads);
-		this.dataSource = builder.dataSource;
+		super(builder.dataSource, builder.maxCachedThreads, builder.managedCheckpoints, JdbcCheckpointDialect.ORACLE);
 		this.createOption = builder.createOption;
 		this.stateSerializer = Objects.requireNonNull(builder.stateSerializer, "stateSerializer cannot be null");
 		initTables();
@@ -339,6 +339,23 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		}
 
 		return Base64.getDecoder().decode(binaryPayload);
+	}
+
+	@Override
+	protected StateSerializer checkpointSerializer() {
+		return stateSerializer;
+	}
+
+	@Override
+	protected int bindManagedCheckpointState(PreparedStatement statement, String json) throws SQLException {
+		statement.setObject(4, json, OracleType.JSON);
+		statement.setString(5, stateSerializer.contentType());
+		return 6;
+	}
+
+	@Override
+	protected Checkpoint readManagedCheckpoint(ResultSet rows) throws SQLException, IOException, ClassNotFoundException {
+		return readCheckpoint(rows, checkpointJson);
 	}
 
 	private ObjectMapper osonObjectMapper() {
@@ -439,6 +456,10 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 
 	@Override
 	protected void insertCheckpoint(String threadName, Checkpoint checkpoint) throws Exception {
+		if (managedCheckpointsEnabled()) {
+			writeManagedCheckpoint(threadName, null, checkpoint);
+			return;
+		}
 		Connection conn = null;
 
 		try (Connection ignored = conn = dataSource.getConnection()) {
@@ -474,6 +495,10 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 
 	@Override
 	protected void updateCheckpoint(String threadName, String checkpointId, Checkpoint checkpoint) throws Exception {
+		if (managedCheckpointsEnabled()) {
+			writeManagedCheckpoint(threadName, checkpointId, checkpoint);
+			return;
+		}
 		Connection conn = null;
 
 		try (Connection ignored = conn = dataSource.getConnection()) {
@@ -510,6 +535,10 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		if (checkpointIds.isEmpty()) {
 			return;
 		}
+		if (managedCheckpointsEnabled()) {
+			pruneManagedCheckpoints(threadName, checkpointIds);
+			return;
+		}
 		try (Connection connection = dataSource.getConnection();
 				PreparedStatement preparedStatement = connection.prepareStatement(
 						DELETE_CHECKPOINTS.formatted(String.join(", ", Collections.nCopies(checkpointIds.size(), "?"))))) {
@@ -525,6 +554,12 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		catch (SQLException ex) {
 			throw new Exception("Unable to delete retained checkpoints", ex);
 		}
+	}
+
+	@Override
+	protected LinkedList<Checkpoint> releaseAndReadCheckpoints(String threadName) throws Exception {
+		return managedCheckpointsEnabled() ? archiveManagedCheckpoints(threadName)
+				: super.releaseAndReadCheckpoints(threadName);
 	}
 
 	@Override
@@ -562,6 +597,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		try (Connection connection = dataSource.getConnection();
 			 Statement statement = connection.createStatement()) {
 			if (createOption == CreateOption.CREATE_OR_REPLACE) {
+				OracleCheckpointSchema.drop(statement);
 				statement.addBatch(DROP_THREAD_INDEX);
 				statement.addBatch(DROP_CHECKPOINT_TABLE);
 				statement.addBatch(DROP_THREAD_TABLE);
@@ -575,6 +611,9 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 				statement.addBatch(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP WITH TIME ZONE")
 						.replace("VARCHAR(", "VARCHAR2("));
 				statement.executeBatch();
+				if (managedCheckpointsEnabled()) {
+					OracleCheckpointSchema.install(connection, statement);
+				}
 			}
 		}
 		catch (SQLException sqlException) {
@@ -588,11 +627,6 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 				"SYSTIMESTAMP + NUMTODSINTERVAL(%d, 'SECOND')".formatted(EXECUTION_LEASE_SECONDS));
 	}
 
-	@Override
-	protected Connection openLeaseConnection() throws SQLException {
-		return dataSource.getConnection();
-	}
-
 	/**
 	 * A builder for OracleSaver.
 	 */
@@ -601,6 +635,7 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		private CreateOption createOption = CreateOption.CREATE_IF_NOT_EXISTS;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
+		private boolean managedCheckpoints;
 
 		/**
 		 * Sets the datasource
@@ -650,9 +685,16 @@ public class OracleSaver extends AbstractJdbcCheckpointSaver {
 		}
 
 		/**
-		 * Creates a new instance of OracleSaver
-		 *
-		 * @return the new instance of OracleSaver.
+		 * Enables transactional references, lazy reads, and atomic forks.
+		 */
+		public Builder managedCheckpoints(boolean enabled) {
+			this.managedCheckpoints = enabled;
+			return this;
+		}
+
+		/**
+		 * Builds the Oracle saver. CREATE_NONE requires a provisioned managed schema
+		 * when managed checkpoints are enabled.
 		 */
 		public OracleSaver build() {
 			Objects.requireNonNull(dataSource, "dataSource cannot be null");
