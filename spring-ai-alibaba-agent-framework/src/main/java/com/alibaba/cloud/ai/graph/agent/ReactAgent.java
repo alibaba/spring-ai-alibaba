@@ -510,6 +510,12 @@ public class ReactAgent extends BaseAgent {
 		}
 
 		@Override
+		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config,
+				Optional<InterruptionMetadata> pending) {
+			return this.interruptableAction.interrupt(nodeId, state, config, pending);
+		}
+
+		@Override
 		public Optional<InterruptionMetadata> interruptAfter(String nodeId, OverAllState state,
 				Map<String, Object> actionResult, RunnableConfig config) {
 			return this.interruptableAction.interruptAfter(nodeId, state, actionResult, config);

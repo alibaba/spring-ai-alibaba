@@ -47,6 +47,7 @@ import reactor.core.publisher.Flux;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,6 +92,54 @@ class CustomInterruptibleHookTest {
 				assertInstanceOf(InterruptionMetadata.class, output.orElseThrow());
 		assertEquals("messages", interruption.metadata("source").orElseThrow());
 		assertEquals(1, hook.afterModelCalls.get());
+	}
+
+	@Test
+	void shouldForwardCheckpointedInterruptionWhenResumingCustomModelHook() throws Exception {
+		ReactAgent agent = ReactAgent.builder()
+			.name("pending-aware-hook-agent")
+			.model(new StubChatModel())
+			.hooks(new PendingAwareHook())
+			.saver(new MemorySaver())
+			.build();
+		RunnableConfig config = RunnableConfig.builder().threadId("pending-aware").build();
+
+		var paused = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("pause before the model", config).orElseThrow());
+		assertEquals(paused.interruptionId(), agent.getPendingInterruption(config).orElseThrow().interruptionId());
+
+		var resumeConfig = RunnableConfig.builder(config).addHumanFeedback(paused).build();
+		var resumed = agent.invokeAndGetOutput(Map.of(), resumeConfig).orElseThrow();
+
+		assertFalse(resumed instanceof InterruptionMetadata);
+		assertTrue(agent.getPendingInterruption(config).isEmpty());
+	}
+
+	@HookPositions(HookPosition.BEFORE_MODEL)
+	private static final class PendingAwareHook extends ModelHook implements InterruptableAction {
+
+		@Override
+		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config) {
+			return Optional.of(InterruptionMetadata.builder(nodeId, state).interruptionId("custom-approval").build());
+		}
+
+		@Override
+		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config,
+				Optional<InterruptionMetadata> pending) {
+			if (pending.isEmpty()) {
+				return interrupt(nodeId, state, config);
+			}
+			var feedback = assertInstanceOf(InterruptionMetadata.class,
+					config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY).orElseThrow());
+			assertEquals(pending.orElseThrow().interruptionId(), feedback.interruptionId());
+			return Optional.empty();
+		}
+
+		@Override
+		public String getName() {
+			return "PENDING_AWARE";
+		}
+
 	}
 
 	@HookPositions({ HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL })
