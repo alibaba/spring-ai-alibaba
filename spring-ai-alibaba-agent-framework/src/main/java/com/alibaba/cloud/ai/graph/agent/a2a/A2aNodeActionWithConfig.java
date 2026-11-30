@@ -672,7 +672,7 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 			if (event.get("artifact") instanceof Map<?, ?> artifact) {
 				return updateArtifact(artifact, Boolean.TRUE.equals(event.get("append")), "__default__");
 			}
-			if (event.get("artifacts") instanceof List<?> artifactSnapshots) {
+			if (event.get("artifacts") instanceof List<?> artifactSnapshots && !artifactSnapshots.isEmpty()) {
 				StringBuilder delta = new StringBuilder();
 				for (int index = 0; index < artifactSnapshots.size(); index++) {
 					if (artifactSnapshots.get(index) instanceof Map<?, ?> artifact) {

@@ -367,6 +367,25 @@ class A2aNodeActionWithConfigTests {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "TASK_STATE_COMPLETED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED" })
+	void taskSnapshotWithEmptyArtifactsStreamsStatusMessage(String state) throws Exception {
+		String task = """
+				{"jsonrpc":"2.0","id":"request-1","result":{"task":{"taskId":"task-1",
+				"status":{"state":"%s","message":{"parts":[{"text":"status text"}]}},"artifacts":[]}}}
+				""".formatted(state).replace("\n", "");
+		HttpServer server = startSseServer("data:" + task + "\n\n");
+		try {
+			List<GraphResponse<NodeOutput>> responses = invokeStreamingAction(streamingAction(server));
+
+			assertEquals(List.of("status text"), streamingChunks(responses));
+			assertEquals("status text", streamingResult(responses));
+		}
+		finally {
+			server.stop(0);
+		}
+	}
+
 	@Test
 	void artifactReplacementSnapshots_emitOnlyDeltaAndDoNotDuplicateResult() throws Exception {
 		String first = artifactUpdateResponse("pre", false, false);
