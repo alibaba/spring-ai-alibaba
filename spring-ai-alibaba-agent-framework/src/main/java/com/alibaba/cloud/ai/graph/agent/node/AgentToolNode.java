@@ -93,7 +93,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
@@ -437,9 +436,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 								state.snapShot().orElseThrow(), config,
 								toolSpecificUpdate, true, execution, cancellationTokens, index, observationTracker);
 						// CAS: only set if still null (not already timed out)
-						if (orderedResponses.compareAndSet(index, null, response)) {
-							observationTracker.complete();
-						}
+						orderedResponses.compareAndSet(index, null, response);
 					}
 					finally {
 						semaphore.release();
@@ -451,7 +448,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 					// CAS: only set error if still null
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(
 							ToolCallResponse.error(toolCall.id(), toolCall.name(), "Tool execution was interrupted")))) {
-						observationTracker.errorAndComplete(e);
+						observationTracker.abort(e);
 					}
 				}
 			}, dispatchExecutor)
@@ -462,7 +459,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
-						observationTracker.errorAndComplete(cause);
+						observationTracker.abort(cause);
 						if (cause instanceof TimeoutException) {
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
@@ -793,72 +790,70 @@ public class AgentToolNode implements NodeActionWithConfig {
 		if (observationTracker != null) {
 			observationTracker.register(observation);
 		}
+		ToolCallResponse response = null;
+		Throwable error = null;
 		try (Observation.Scope scope = observation.openScope()) {
-			ToolCallResponse response = execution.get();
-			observationContext.setToolCallResult(response.getResult());
-			if (response.isError()) {
-				observation.error(new IllegalStateException(response.getResult()));
-			}
+			response = execution.get();
 			return response;
 		}
 		catch (AgentTool.Interrupted paused) {
 			throw paused;
 		}
-		catch (RuntimeException | Error error) {
-			if (observationTracker == null) {
-				observation.error(error);
-			}
-			else {
-				observationTracker.errorAndComplete(error);
-			}
-			throw error;
+		catch (RuntimeException | Error failure) {
+			error = failure;
+			throw failure;
 		}
 		finally {
 			if (observationTracker == null) {
-				observation.stop();
+				finishToolObservation(observation, response, error);
+			}
+			else {
+				observationTracker.finish(observation, response, error);
 			}
 		}
 	}
 
+	private static void finishToolObservation(Observation observation, ToolCallResponse response, Throwable error) {
+		if (response != null && observation.getContext() instanceof ToolCallingObservationContext context) {
+			context.setToolCallResult(response.getResult());
+			if (response.isError()) {
+				error = new IllegalStateException(response.getResult());
+			}
+		}
+		if (error != null) {
+			observation.error(error);
+		}
+		observation.stop();
+	}
+
 	private static final class ToolObservationTracker {
 
-		private final AtomicReference<Observation> observation = new AtomicReference<>();
+		private Observation active;
 
-		private final AtomicReference<Throwable> terminalError = new AtomicReference<>();
+		private Throwable terminalError;
 
-		private final AtomicBoolean terminalRequested = new AtomicBoolean();
-
-		private final AtomicBoolean completed = new AtomicBoolean();
-
-		private void register(Observation observation) {
-			this.observation.set(observation);
-			completeIfReady();
-		}
-
-		private void complete() {
-			complete(null);
-		}
-
-		private void errorAndComplete(Throwable error) {
-			complete(error);
-		}
-
-		private void complete(Throwable error) {
-			if (error != null) {
-				this.terminalError.compareAndSet(null, error);
+		private synchronized void register(Observation observation) {
+			if (this.terminalError == null) {
+				this.active = observation;
 			}
-			this.terminalRequested.set(true);
-			completeIfReady();
+			else {
+				finishToolObservation(observation, null, this.terminalError);
+			}
 		}
 
-		private void completeIfReady() {
-			Observation current = this.observation.get();
-			if (this.terminalRequested.get() && current != null && this.completed.compareAndSet(false, true)) {
-				Throwable error = this.terminalError.get();
-				if (error != null) {
-					current.error(error);
-				}
-				current.stop();
+		private synchronized void finish(Observation observation, ToolCallResponse response, Throwable error) {
+			if (this.active == observation) {
+				this.active = null;
+				finishToolObservation(observation, response, error);
+			}
+		}
+
+		private synchronized void abort(Throwable error) {
+			this.terminalError = error;
+			if (this.active != null) {
+				Observation observation = this.active;
+				this.active = null;
+				finishToolObservation(observation, null, error);
 			}
 		}
 

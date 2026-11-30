@@ -16,12 +16,15 @@
 package com.alibaba.cloud.ai.graph.agent;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tools.task.AgentSpec;
 import com.alibaba.cloud.ai.graph.agent.tools.task.AgentSpecReactAgentFactory;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -126,6 +129,45 @@ class AgentToolObservationTest {
 
 		assertEquals(2, stoppedToolObservations.size());
 		stoppedToolObservations.forEach(context -> assertSame(parent, context.getParentObservation()));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void shouldStopEachParallelRetryObservation(boolean rethrowToolFailure) throws Exception {
+		ObservationRegistry registry = ObservationRegistry.create();
+		List<ToolCallingObservationContext> observations = new CopyOnWriteArrayList<>();
+		AtomicInteger errors = new AtomicInteger();
+		registry.observationConfig().observationHandler(new ToolObservationCollector(observations, errors));
+		AtomicInteger attempts = new AtomicInteger();
+		ToolCallback retryingTool = FunctionToolCallback.builder("retrying_tool", (ObservedRequest request) -> {
+			if (attempts.getAndIncrement() == 0) {
+				throw new IllegalStateException("first attempt failed");
+			}
+			return "retry succeeded";
+		}).description("Succeeds on retry").inputType(ObservedRequest.class).build();
+		ReactAgent agent = ReactAgent.builder()
+			.name("parallel_retry_agent")
+			.model(new MultiToolCallingChatModel("retrying_tool", "other_tool"))
+			.tools(retryingTool, observedTool("other_tool"))
+			.interceptors(ToolRetryInterceptor.builder().maxAttempts(2).initialDelay(1).jitter(false).build())
+			.toolExecutionExceptionProcessor(failure -> {
+				if (rethrowToolFailure) {
+					throw failure;
+				}
+				return "handled failure";
+			})
+			.parallelToolExecution(true)
+			.observationRegistry(registry)
+			.build();
+
+		agent.call("invoke both tools");
+
+		assertEquals(2, attempts.get());
+		assertEquals(3, observations.size());
+		assertEquals(2, observations.stream()
+			.filter(context -> context.getToolDefinition().name().equals("retrying_tool"))
+			.count());
+		assertEquals(1, errors.get());
 	}
 
 	@Test
