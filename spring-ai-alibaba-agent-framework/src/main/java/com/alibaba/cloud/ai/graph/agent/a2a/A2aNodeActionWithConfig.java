@@ -25,9 +25,17 @@ import com.alibaba.cloud.ai.graph.async.AsyncGenerator;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
+import org.apache.hc.core5.http.io.entity.StringEntity;
+
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.prompt.PromptTemplate;
-
 import org.springframework.util.StringUtils;
 
 import java.io.BufferedReader;
@@ -47,14 +55,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.http.HttpEntity;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.ContentType;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
 import org.a2aproject.sdk.common.A2AHeaders;
 import org.a2aproject.sdk.spec.Message;
 import reactor.core.publisher.Flux;
@@ -223,7 +223,7 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					post.setEntity(new StringEntity(requestPayload, ContentType.APPLICATION_JSON));
 
 					try (CloseableHttpResponse response = httpClient.execute(post)) {
-						int statusCode = response.getStatusLine().getStatusCode();
+						int statusCode = response.getCode();
 						if (statusCode != 200) {
 							throw new IllegalStateException("HTTP request failed, status: " + statusCode);
 						}
@@ -233,7 +233,7 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 							throw new IllegalStateException("Empty HTTP entity");
 						}
 
-						String contentType = entity.getContentType() != null ? entity.getContentType().getValue() : "";
+						String contentType = entity.getContentType() != null ? entity.getContentType() : "";
 						boolean isEventStream = contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
 
 						if (isEventStream) {
@@ -818,8 +818,8 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 			HttpPost post = createHttpPost(endpoint, baseUrl, false);
 			post.setEntity(new StringEntity(requestPayload, ContentType.APPLICATION_JSON));
 
-			try (CloseableHttpResponse response = httpClient.execute(post)) {
-				int statusCode = response.getStatusLine().getStatusCode();
+			return httpClient.execute(post, response -> {
+				int statusCode = response.getCode();
 				if (statusCode != 200) {
 					throw new IllegalStateException("HTTP request failed, status: " + statusCode);
 				}
@@ -828,7 +828,7 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					throw new IllegalStateException("Empty HTTP entity");
 				}
 				return EntityUtils.toString(entity, "UTF-8");
-			}
+			});
 		}
 	}
 

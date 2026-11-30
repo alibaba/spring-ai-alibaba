@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Placeholder section. New changes will be listed here before the next release.
 
+## [2.1.0.1] - 2026-11-29
+
+### Added
+
+- Reduce checkpoint size by offloading selected state keys and loading their payloads on demand. Save incremental message changes and keep reconstructable, runtime-only values out of durable state.
+- Managed checkpoints support PostgreSQL, MySQL/InnoDB, Oracle, MongoDB replica sets, Redis single primary, local files, and in-memory testing. Externalization, deltas, and untracked values are opt-in per key. Blob garbage collection starts in observation mode. Redis Cluster managed checkpoints are deferred.
+- Preserve saved conversations, historical branches, and paused parallel tasks. Upgraded apps can read the previously released bare-state format. During a rolling upgrade, an existing store keeps writing in the old format until operators switch it to `checkpoint-v1`. Supported fresh stores use `checkpoint-v1` by default.
+- Graph workflows add durable parallel execution, historical forks and subgraph state boundaries, typed streaming events, and pluggable document retrieval with a Bailian example.
+- Agent Framework adds declarative and conditional tool approval, deferred tool discovery, structured output negotiation, model and context recovery, and scoped memory with versioned preferences.
+
+### Upgrade
+
+Existing 2.1.0.0 checkpoint stores keep writing the previous format during a rolling upgrade. After all readers and writers have upgraded, follow the [checkpoint migration guide](https://java2ai.com/docs/frameworks/graph-core/core/checkpoint-rolling-upgrade) to switch the store and verify recovery.
+
 ## [1.1.2.2] - 2026-03-10
 
 ### Added
@@ -77,7 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 See [GitHub Releases](https://github.com/alibaba/spring-ai-alibaba/releases)
 for the full history, including 1.1.0.0-RC1, 1.1.0.0-M5, 1.1.0.0-M4, 1.0.0.1, and 1.0.0.0.
 
-[Unreleased]: https://github.com/alibaba/spring-ai-alibaba/compare/v1.1.2.2...HEAD
+[Unreleased]: https://github.com/alibaba/spring-ai-alibaba/compare/v2.1.0.1...HEAD
+[2.1.0.1]: https://github.com/alibaba/spring-ai-alibaba/compare/v2.1.0.0...v2.1.0.1
 [1.1.2.2]: https://github.com/alibaba/spring-ai-alibaba/releases/tag/v1.1.2.2
 [1.1.2.1]: https://github.com/alibaba/spring-ai-alibaba/releases/tag/v1.1.2.1
 [1.1.2.0]: https://github.com/alibaba/spring-ai-alibaba/releases/tag/v1.1.2.0

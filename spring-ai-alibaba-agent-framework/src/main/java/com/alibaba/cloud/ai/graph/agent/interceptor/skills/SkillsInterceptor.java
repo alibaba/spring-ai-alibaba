@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.interceptor.skills;
 
 import com.alibaba.cloud.ai.graph.agent.hook.skills.ReadSkillTool;
+import com.alibaba.cloud.ai.graph.agent.hook.skills.OnDemandSkillTools;
 import com.alibaba.cloud.ai.graph.agent.hook.skills.SkillsAgentHook;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
@@ -30,7 +31,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.resolution.ToolCallbackResolver;
-import org.springframework.ai.util.json.JsonParser;
+import org.springframework.ai.util.JsonHelper;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -39,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -47,7 +49,7 @@ import org.slf4j.LoggerFactory;
 import static com.alibaba.cloud.ai.graph.skills.SkillPromptConstants.buildSkillsPrompt;
 
 /**
- * Interceptor for integrating Claude-style Skills into ReactAgent.
+ * Interceptor for integrating reusable Skills into ReactAgent.
  *
  * This interceptor injects skills metadata into system prompt, following progressive disclosure pattern:
  * - Injects lightweight skills list (name + description + path)
@@ -98,11 +100,20 @@ public class SkillsInterceptor extends ModelInterceptor {
 
 	private static final Logger logger = LoggerFactory.getLogger(SkillsInterceptor.class);
 
+	private static final String DISCOVERY_PROMPT = """
+			Use search_skills to discover registered skills when the task requires one.
+			Use read_skill to load a skill by name and continue with the returned nextOffset when needed.
+			""".strip();
+
 	private final SkillRegistry skillRegistry;
 
 	private final Map<String, List<ToolCallback>> groupedTools;
 
+	private final Supplier<Map<String, List<ToolCallback>>> groupedToolsSupplier;
+
 	private final ToolCallbackResolver toolCallbackResolver;
+
+	private final boolean onDemand;
 
 	private SkillsInterceptor(Builder builder) {
 		if (builder.skillRegistry == null) {
@@ -112,7 +123,9 @@ public class SkillsInterceptor extends ModelInterceptor {
 		this.groupedTools = builder.groupedTools != null
 				? builder.groupedTools
 				: Collections.emptyMap();
+		this.groupedToolsSupplier = builder.groupedToolsSupplier;
 		this.toolCallbackResolver = builder.toolCallbackResolver;
+		this.onDemand = builder.onDemand;
 	}
 
 	public static Builder builder() {
@@ -121,18 +134,19 @@ public class SkillsInterceptor extends ModelInterceptor {
 
 	@Override
 	public ModelResponse interceptModel(ModelRequest request, ModelCallHandler handler) {
-		List<SkillMetadata> skills = skillRegistry.listAll();
+		List<SkillMetadata> skills = this.onDemand ? List.of() : skillRegistry.listAll();
 
-		if (skills.isEmpty()) {
+		if (!this.onDemand && skills.isEmpty()) {
 			return handler.call(request);
 		}
 
 		// 1. Extract resolved skills from AssistantMessage with read_skill tool calls
-		List<SkillMetadata> readSkills = extractReadSkills(request.getMessages());
+		List<SkillMetadata> readSkills = this.onDemand ? OnDemandSkillTools.activeSkills(this.skillRegistry, request.getContext())
+				: extractReadSkills(request.getMessages());
 
 		// 2. Collect tools from groupedTools and allowed_tools for those skills
 		List<ToolCallback> skillTools = new ArrayList<>(request.getDynamicToolCallbacks());
-		Map<String, List<ToolCallback>> grouped = getGroupedTools();
+		Map<String, List<ToolCallback>> grouped = this.onDemand && readSkills.isEmpty() ? Map.of() : getGroupedTools();
 		for (SkillMetadata skill : readSkills) {
 			List<ToolCallback> toolsForSkill = grouped.get(skill.getName());
 			if (toolsForSkill != null && !toolsForSkill.isEmpty()) {
@@ -146,19 +160,24 @@ public class SkillsInterceptor extends ModelInterceptor {
 		}
 		skillTools = ToolCallbackUtils.deduplicateByName(skillTools);
 
-		String skillsPrompt = buildSkillsPrompt(skills, skillRegistry, skillRegistry.getSystemPromptTemplate());
+		String skillsPrompt = this.onDemand ? DISCOVERY_PROMPT
+				: buildSkillsPrompt(skills, skillRegistry, skillRegistry.getSystemPromptTemplate());
 		SystemMessage enhanced = enhanceSystemMessage(request.getSystemMessage(), skillsPrompt);
 
 		if (logger.isDebugEnabled()) {
 			logger.debug("Enhanced system message:\n{}", enhanced.getText());
 		}
 
-		ModelRequest modified = ModelRequest.builder(request)
+		var modified = ModelRequest.builder(request)
 				.systemMessage(enhanced)
 				.dynamicToolCallbacks(skillTools)
 				.build();
 
 		return handler.call(modified);
+	}
+
+	public boolean isOnDemand() {
+		return this.onDemand;
 	}
 
 	private List<SkillMetadata> extractReadSkills(List<Message> messages) {
@@ -211,16 +230,12 @@ public class SkillsInterceptor extends ModelInterceptor {
 		return skillByName.isPresent() ? skillByName : skillByPath;
 	}
 
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> parseArguments(String arguments) {
 		if (arguments == null || arguments.isBlank()) {
 			return Map.of();
 		}
 		try {
-			Object parsed = JsonParser.fromJson(arguments, Map.class);
-			if (parsed instanceof Map<?, ?> map) {
-				return (Map<String, Object>) map;
-			}
+			return new JsonHelper().fromJsonToMap(arguments);
 		}
 		catch (Exception e) {
 			if (logger.isDebugEnabled()) {
@@ -260,11 +275,20 @@ public class SkillsInterceptor extends ModelInterceptor {
 	}
 
 	public Map<String, List<ToolCallback>> getGroupedTools() {
-		if (groupedTools.isEmpty()) {
+		Map<String, List<ToolCallback>> resolved = resolveGroupedTools();
+		if (resolved.isEmpty()) {
 			return Collections.emptyMap();
 		}
-		return groupedTools.entrySet().stream()
+		return resolved.entrySet().stream()
 				.collect(Collectors.toMap(Map.Entry::getKey, e -> List.copyOf(e.getValue())));
+	}
+
+	private Map<String, List<ToolCallback>> resolveGroupedTools() {
+		if (groupedToolsSupplier != null) {
+			Map<String, List<ToolCallback>> supplied = groupedToolsSupplier.get();
+			return supplied != null ? supplied : Collections.emptyMap();
+		}
+		return groupedTools;
 	}
 
 
@@ -285,7 +309,15 @@ public class SkillsInterceptor extends ModelInterceptor {
 
 		private Map<String, List<ToolCallback>> groupedTools;
 
+		private Supplier<Map<String, List<ToolCallback>>> groupedToolsSupplier;
+
 		private ToolCallbackResolver toolCallbackResolver;
+		private boolean onDemand;
+
+		public Builder onDemand(boolean onDemand) {
+			this.onDemand = onDemand;
+			return this;
+		}
 
 		/**
 		 * Set a shared SkillRegistry instance.
@@ -310,6 +342,19 @@ public class SkillsInterceptor extends ModelInterceptor {
 		 */
 		public Builder groupedTools(Map<String, List<ToolCallback>> groupedTools) {
 			this.groupedTools = groupedTools;
+			return this;
+		}
+
+		/**
+		 * Set grouped tools as a supplier resolved on every model call. When the LLM calls
+		 * <code>read_skill</code> with a given skill_name, the supplier is invoked at that
+		 * moment, so registry changes (newly added or retired tools) take effect without
+		 * rebuilding the interceptor.
+		 * @param groupedToolsSupplier supplier of map from skill name to list of ToolCallbacks
+		 * @return this builder
+		 */
+		public Builder groupedToolsSupplier(Supplier<Map<String, List<ToolCallback>>> groupedToolsSupplier) {
+			this.groupedToolsSupplier = groupedToolsSupplier;
 			return this;
 		}
 

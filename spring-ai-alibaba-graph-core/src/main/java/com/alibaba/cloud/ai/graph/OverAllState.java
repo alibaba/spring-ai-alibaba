@@ -15,9 +15,10 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.store.Store;
-import org.springframework.ai.util.json.JsonParser;
+import org.springframework.ai.util.JsonHelper;
 import org.springframework.util.CollectionUtils;
 
 import java.io.Serializable;
@@ -34,6 +35,7 @@ import java.util.stream.Collector;
 import java.util.stream.Stream;
 
 import static com.alibaba.cloud.ai.graph.utils.CollectionsUtils.entryOf;
+import static com.alibaba.cloud.ai.graph.utils.SerializationUtils.deepCopyMap;
 import static java.util.Collections.unmodifiableMap;
 import static java.util.Optional.ofNullable;
 
@@ -114,12 +116,13 @@ public final class OverAllState implements Serializable {
 	}
 
 	/**
-	 * Snap shot optional.
-	 * @return the optional
+	 * Copies state for an isolated execution branch. State values must be immutable
+	 * or supported by the state copy utility.
+	 * @return the state snapshot
 	 */
 	public Optional<OverAllState> snapShot() {
 		return Optional
-			.of(new OverAllState(new HashMap<>(this.data), new HashMap<>(this.keyStrategies), this.store));
+			.of(new OverAllState(deepCopyMap(this.data), new HashMap<>(this.keyStrategies), this.store));
 	}
 
 	/**
@@ -127,7 +130,7 @@ public final class OverAllState implements Serializable {
 	 * @param data the data
 	 */
 	public OverAllState(Map<String, Object> data) {
-		this.data = data != null ? new HashMap<>(data) : new HashMap<>();
+		this.data = copyData(data);
 		this.keyStrategies = new HashMap<>();
 	}
 
@@ -137,7 +140,7 @@ public final class OverAllState implements Serializable {
 	 * @param store the store instance
 	 */
 	public OverAllState(Map<String, Object> data, Store store) {
-		this.data = data != null ? new HashMap<>(data) : new HashMap<>();
+		this.data = copyData(data);
 		this.keyStrategies = new HashMap<>();
 		this.store = store;
 	}
@@ -168,7 +171,7 @@ public final class OverAllState implements Serializable {
 	 * @param keyStrategies the key strategies
 	 */
 	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies) {
-		this.data = data != null ? new HashMap<>(data) : new HashMap<>();
+		this.data = copyData(data);
 		this.keyStrategies = keyStrategies != null ? keyStrategies : new HashMap<>();
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 	}
@@ -181,10 +184,15 @@ public final class OverAllState implements Serializable {
 	 */
 	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies,
 			Store store) {
-		this.data = data != null ? new HashMap<>(data) : new HashMap<>();
+		this.data = copyData(data);
 		this.keyStrategies = keyStrategies != null ? keyStrategies : new HashMap<>();
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 		this.store = store;
+	}
+
+	private static Map<String, Object> copyData(Map<String, Object> data) {
+		return data instanceof CheckpointStateValues ? CheckpointStateValues.copy(data)
+				: data == null ? new HashMap<>() : new HashMap<>(data);
 	}
 
 	/**
@@ -206,7 +214,12 @@ public final class OverAllState implements Serializable {
 		this.keyStrategies.clear();
 		this.keyStrategies.putAll(overAllState.keyStrategies());
 		this.data.clear();
-		this.data.putAll(overAllState.data());
+		if (data instanceof CheckpointStateValues) {
+			CheckpointStateValues.copyEntries(data, overAllState.data());
+		}
+		else {
+			this.data.putAll(overAllState.data());
+		}
 		this.store = overAllState.store;
 	}
 
@@ -226,7 +239,7 @@ public final class OverAllState implements Serializable {
 
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
 		input.keySet().stream().filter(key -> keyStrategies.containsKey(key)).forEach(key -> {
-			this.data.put(key, keyStrategies.get(key).apply(value(key, null), input.get(key)));
+			applyUpdate(data, key, input, keyStrategies.get(key), false);
 		});
 		return this;
 	}
@@ -274,11 +287,7 @@ public final class OverAllState implements Serializable {
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
 			}
-			if (partialState.get(key) == MARK_FOR_REMOVAL) {
-				this.data.remove(key);
-			} else {
-				this.data.put(key, strategy.apply(value(key, null), partialState.get(key)));
-			}
+			applyUpdate(data, key, partialState, strategy, true);
 		});
 		return data();
 	}
@@ -302,13 +311,24 @@ public final class OverAllState implements Serializable {
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
 			}
-			if (partialState.get(key) == MARK_FOR_REMOVAL) {
-				this.data.remove(key);
-			}
-			else {
-				this.data.put(key, strategy.apply(value(key, null), partialState.get(key)));
-			}
+			applyUpdate(data, key, partialState, strategy, true);
 		});
+	}
+
+	private static void applyUpdate(Map<String, Object> data, String key, Map<String, Object> updates,
+			KeyStrategy strategy, boolean removeMarkedValue) {
+		boolean replace = strategy.getClass() == ReplaceStrategy.class;
+		if (replace && CheckpointStateValues.copyDeferredValue(data, updates, key)) {
+			return;
+		}
+		Object value = updates.get(key);
+		if (removeMarkedValue && value == MARK_FOR_REMOVAL) {
+			CheckpointStateValues.removeWithoutReading(data, key);
+		}
+		else if (!CheckpointStateValues.applyDelta(data, key, strategy, value)) {
+			Object oldValue = replace ? null : CheckpointStateValues.reducerValue(data, key);
+			CheckpointStateValues.putWithoutReading(data, key, strategy.apply(oldValue, value));
+		}
 	}
 
 	/**
@@ -364,12 +384,12 @@ public final class OverAllState implements Serializable {
 			return state;
 		}
 
-		Map<String, Object> result = new HashMap<>(state);
+		Map<String, Object> result = copyData(state);
 		for (Map.Entry<String, Object> entry : partialState.entrySet()) {
 			if (entry.getValue() == MARK_FOR_REMOVAL) {
-				result.remove(entry.getKey());
+				CheckpointStateValues.removeWithoutReading(result, entry.getKey());
 			} else {
-				result.put(entry.getKey(), entry.getValue());
+				CheckpointStateValues.putWithoutReading(result, entry.getKey(), entry.getValue());
 			}
 		}
 		return result;
@@ -389,7 +409,41 @@ public final class OverAllState implements Serializable {
 			return state;
 		}
 
+		if (CheckpointStateValues.tracksDeltas(state)) {
+			var result = CheckpointStateValues.copy(state);
+			for (String key : state.keySet()) {
+				if (!CheckpointStateValues.isDeferred(state, key) && state.get(key) == null) {
+					CheckpointStateValues.removeWithoutReading(result, key);
+				}
+			}
+			for (String key : partialState.keySet()) {
+				var strategy = keyStrategies == null ? null : keyStrategies.get(key);
+				applyUpdate(result, key, partialState, strategy == null ? KeyStrategy.REPLACE : strategy, true);
+				if (!CheckpointStateValues.isDeferred(result, key) && result.get(key) == null) {
+					CheckpointStateValues.removeWithoutReading(result, key);
+				}
+			}
+			return result;
+		}
+
 		Map<String, Object> updatedPartialState = updatePartialStateFromSchema(state, partialState, keyStrategies);
+		if (state instanceof CheckpointStateValues) {
+			var result = CheckpointStateValues.copy(state);
+			for (String key : state.keySet()) {
+				if (!CheckpointStateValues.isDeferred(state, key) && state.get(key) == null) {
+					CheckpointStateValues.removeWithoutReading(result, key);
+				}
+			}
+			updatedPartialState.forEach((key, value) -> {
+				if (value == null) {
+					CheckpointStateValues.removeWithoutReading(result, key);
+				}
+				else {
+					CheckpointStateValues.putWithoutReading(result, key, value);
+				}
+			});
+			return result;
+		}
 
 		return Stream.concat(state.entrySet().stream(), updatedPartialState.entrySet().stream())
 			.collect(toMapRemovingNulls(Map.Entry::getKey, Map.Entry::getValue, (currentValue, newValue) -> newValue));
@@ -420,7 +474,8 @@ public final class OverAllState implements Serializable {
 				channel = KeyStrategy.REPLACE;
 			}
 
-			Object newValue = channel.apply(state.get(entry.getKey()), entry.getValue());
+			Object oldValue = channel.getClass() == ReplaceStrategy.class ? null : state.get(entry.getKey());
+			Object newValue = channel.apply(oldValue, entry.getValue());
 			return entryOf(entry.getKey(), newValue);
 		}).collect(toMapAllowingNulls(Map.Entry::getKey, Map.Entry::getValue));
 	}
@@ -478,7 +533,7 @@ public final class OverAllState implements Serializable {
 	 * @return the map
 	 */
 	public final Map<String, Object> data() {
-		return data != null ? unmodifiableMap(data) : unmodifiableMap(new HashMap<>());
+		return data != null ? CheckpointStateValues.readOnly(data) : unmodifiableMap(new HashMap<>());
 	}
 
 	/**
@@ -556,7 +611,7 @@ public final class OverAllState implements Serializable {
 		Map<String, Object> jsonView = new LinkedHashMap<>();
 		jsonView.put("OverAllState", stateView);
 		try {
-			return JsonParser.toJson(jsonView);
+			return new JsonHelper().toJson(jsonView);
 		}
 		catch (RuntimeException ex) {
 			return "OverAllState{" + "data=" + data + '\'' + '}';

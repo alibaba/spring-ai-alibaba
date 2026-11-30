@@ -23,6 +23,7 @@ import com.alibaba.nacos.api.ai.model.a2a.AgentCapabilities;
 import com.alibaba.nacos.api.ai.model.a2a.AgentCard;
 import com.alibaba.nacos.api.ai.model.a2a.AgentSkill;
 import com.alibaba.nacos.api.ai.model.a2a.SecurityScheme;
+import org.a2aproject.sdk.spec.HTTPAuthSecurityScheme;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -268,6 +269,25 @@ class AgentCardConverterUtilTest {
 			.capabilities(org.a2aproject.sdk.spec.AgentCapabilities.builder().streaming(false).build())
 			.supportedInterfaces(interfaces)
 			.build();
+	}
+
+	@Test
+	void roundTripsHttpSecuritySchemeBetweenNacosAndA2a() {
+		var nacosCard = createMinimalAgentCard();
+		var bearer = new SecurityScheme();
+		bearer.put("type", "http");
+		bearer.put("scheme", "bearer");
+		bearer.put("bearerFormat", "JWT");
+		nacosCard.setSecuritySchemes(Map.of("auth", bearer));
+
+		var a2aCard = AgentCardConverterUtil.convertToA2aAgentCard(nacosCard);
+		assertThat(a2aCard.securitySchemes().get("auth")).isInstanceOfSatisfying(HTTPAuthSecurityScheme.class,
+				scheme -> {
+					assertThat(scheme.scheme()).isEqualTo("bearer");
+					assertThat(scheme.bearerFormat()).isEqualTo("JWT");
+				});
+		var restored = AgentCardConverterUtil.convertToNacosAgentCard(a2aCard);
+		assertThat(restored.getSecuritySchemes().get("auth")).containsAllEntriesOf(bearer);
 	}
 
 	private static AgentCard createMinimalAgentCard() {

@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.LlmRoutingAgent;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ContentFilteredException;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -54,6 +55,10 @@ public class RoutingNode implements MultiCommandAction {
 	private final BeanOutputConverter<RoutingDecision> outputConverter;
 	private final Agent rootAgent;
 	private final List<Agent> subAgents;
+
+	public static String selectionKey(String agentName) {
+		return "_ROUTING_SELECTED_AGENTS_:" + agentName;
+	}
 
 	public RoutingNode(ChatModel chatModel, Agent rootAgent, List<Agent> subAgents) {
 		this.rootAgent = rootAgent;
@@ -103,7 +108,19 @@ public class RoutingNode implements MultiCommandAction {
 		// Prepare messages with instruction if available
 		List<Message> messagesWithInstruction = prepareMessagesWithInstruction(messages);
 		
-		RoutingDecision decision = getDecisionWithRetry(messagesWithInstruction, DEFAULT_MAX_RETRIES);
+		RoutingDecision decision;
+		try {
+			decision = getDecisionWithRetry(messagesWithInstruction, DEFAULT_MAX_RETRIES);
+		}
+		catch (Exception e) {
+			MultiCommand fallbackCommand = createFallbackCommand(state, messages);
+			if (fallbackCommand != null) {
+				logger.warn("RoutingAgent {} exhausted routing retries. Routing to fallback agent {}.",
+						rootAgent.name(), fallbackCommand.gotoNodes().get(0));
+				return fallbackCommand;
+			}
+			throw e;
+		}
 		List<String> decisionValues = decision.getAgentNames();
 
 		// Validate all agent names are valid
@@ -124,6 +141,7 @@ public class RoutingNode implements MultiCommandAction {
 			Map<String, Object> stateUpdate = new HashMap<>();
 			decision.getAgentQueries().forEach((agentName, query) ->
 					stateUpdate.put(agentName + "_input", query));
+			stateUpdate.put(selectionKey(rootAgent.name()), List.copyOf(decisionValues));
 			return new MultiCommand(decisionValues, stateUpdate);
 		}
 		else {
@@ -132,6 +150,29 @@ public class RoutingNode implements MultiCommandAction {
 			throw new IllegalStateException(
 					"RoutingAgent " + rootAgent.name() + " failed to get valid decision after retries. Invalid agents: " + invalidAgents + ".");
 		}
+	}
+
+	private MultiCommand createFallbackCommand(OverAllState state, List<Message> messages) {
+		if (!(rootAgent instanceof LlmRoutingAgent llmRoutingAgent)) {
+			return null;
+		}
+
+		String fallbackAgent = llmRoutingAgent.getFallbackAgent();
+		if (!StringUtils.hasText(fallbackAgent)
+				|| subAgents.stream().noneMatch(agent -> agent.name().equals(fallbackAgent))) {
+			return null;
+		}
+
+		String fallbackInput = state.value("input").map(Object::toString).orElseGet(() -> {
+			for (int i = messages.size() - 1; i >= 0; i--) {
+				if (messages.get(i) instanceof UserMessage userMessage) {
+					return userMessage.getText();
+				}
+			}
+			return "";
+		});
+		return new MultiCommand(List.of(fallbackAgent), Map.of(fallbackAgent + "_input", fallbackInput,
+				selectionKey(rootAgent.name()), List.of(fallbackAgent)));
 	}
 
 	/**
@@ -172,7 +213,7 @@ public class RoutingNode implements MultiCommandAction {
 				RoutingDecision decision;
 
 				if (attempt == 0) {
-					decision = this.chatClient.prompt().messages(messages).call().entity(this.outputConverter);
+					decision = RoutingModelResponse.entity(this.chatClient.prompt().messages(messages).call(), this.outputConverter);
 				}
 				else {
 					String errorFeedback = String.format(
@@ -202,8 +243,8 @@ public class RoutingNode implements MultiCommandAction {
 						messagesWithFeedback.add(new UserMessage(errorFeedback));
 					}
 
-					decision = this.chatClient.prompt().messages(messagesWithFeedback).call()
-							.entity(this.outputConverter);
+					decision = RoutingModelResponse.entity(this.chatClient.prompt().messages(messagesWithFeedback).call(),
+							this.outputConverter);
 				}
 
 				List<String> decisionValues = decision.getAgentNames();
@@ -232,6 +273,9 @@ public class RoutingNode implements MultiCommandAction {
 					logger.warn("RoutingAgent {} attempt {}/{} returned empty agent list",
 							rootAgent.name(), attempt, maxRetries);
 				}
+			}
+			catch (ContentFilteredException e) {
+				throw e;
 			}
 			catch (Exception e) {
 				if (attempt == maxRetries) {
@@ -296,4 +340,3 @@ public class RoutingNode implements MultiCommandAction {
 	public record AgentRouting(String agent, String query) {
 	}
 }
-

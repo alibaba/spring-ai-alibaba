@@ -28,15 +28,17 @@ import com.alibaba.nacos.api.ai.model.a2a.AgentInterface;
 import com.alibaba.nacos.api.ai.model.a2a.AgentProvider;
 import com.alibaba.nacos.api.ai.model.a2a.AgentSkill;
 import com.alibaba.nacos.api.ai.model.a2a.SecurityScheme;
-import com.alibaba.nacos.common.utils.JacksonUtils;
-import com.fasterxml.jackson.core.type.TypeReference;
 import org.a2aproject.sdk.jsonrpc.common.json.JsonProcessingException;
 import org.a2aproject.sdk.jsonrpc.common.json.JsonUtil;
+import org.springframework.ai.util.JsonHelper;
+import org.springframework.core.ParameterizedTypeReference;
 
 /**
  * Agent card converter util.
  */
 public class AgentCardConverterUtil {
+
+	private static final JsonHelper JSON = new JsonHelper();
 
 	private static final String LEGACY_PROTOCOL_VERSION = "0.3";
 
@@ -95,7 +97,7 @@ public class AgentCardConverterUtil {
 			scheme = Map.of(discriminator, scheme);
 		}
 		try {
-			return JsonUtil.fromJson(JacksonUtils.toJson(scheme), org.a2aproject.sdk.spec.SecurityScheme.class);
+			return JsonUtil.fromJson(JSON.toJson(scheme), org.a2aproject.sdk.spec.SecurityScheme.class);
 		}
 		catch (JsonProcessingException e) {
 			throw new IllegalArgumentException("Failed to convert security scheme " + name, e);
@@ -325,8 +327,8 @@ public class AgentCardConverterUtil {
 	private static SecurityScheme convertToNacosSecurityScheme(String name,
 			org.a2aproject.sdk.spec.SecurityScheme securityScheme) {
 		try {
-			Map<String, Map<String, Object>> serialized = JacksonUtils.toObj(JsonUtil.toJson(securityScheme),
-					new TypeReference<>() {
+			Map<String, Map<String, Object>> serialized = JSON.fromJson(JsonUtil.toJson(securityScheme),
+					new ParameterizedTypeReference<>() {
 					});
 			Map<String, Object> values = new LinkedHashMap<>(serialized.get(securityScheme.type()));
 			String legacyType = switch (securityScheme.type()) {

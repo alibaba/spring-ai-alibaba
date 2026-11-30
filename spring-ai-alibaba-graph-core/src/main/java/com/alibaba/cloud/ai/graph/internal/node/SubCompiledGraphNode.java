@@ -18,24 +18,67 @@ package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.SubGraphNode;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import static com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent;
 
 public class SubCompiledGraphNode extends Node implements SubGraphNode {
 	private final CompiledGraph subGraph;
-	private final String id;
+	private final String outputKey;
+	private final Set<String> outputKeys;
+
+	public SubCompiledGraphNode(String id, CompiledGraph subGraph, Function<OverAllState, Map<String, Object>> inputs,
+			UnaryOperator<Map<String, Object>> outputs) {
+		super(Objects.requireNonNull(id, "id cannot be null"),
+				config -> new SubCompiledGraphNodeAction(id, config, subGraph, UnaryOperator.identity(), null, null,
+						Objects.requireNonNull(inputs), Objects.requireNonNull(outputs)));
+		this.subGraph = subGraph;
+		this.outputKey = outputKeyToParent(id);
+		this.outputKeys = Set.of();
+	}
 
 	public SubCompiledGraphNode(String id, CompiledGraph subGraph) {
+		this(id, subGraph, UnaryOperator.identity());
+	}
+
+	public SubCompiledGraphNode(String id, CompiledGraph subGraph, UnaryOperator<RunnableConfig> configure) {
+		this(id, subGraph, configure, null, null);
+	}
+
+	public SubCompiledGraphNode(String id, CompiledGraph subGraph, Set<String> inputKeys, Set<String> outputKeys) {
+		this(id, subGraph, UnaryOperator.identity(), Set.copyOf(inputKeys), Set.copyOf(outputKeys));
+	}
+
+	private SubCompiledGraphNode(String id, CompiledGraph subGraph, UnaryOperator<RunnableConfig> configure,
+			Set<String> inputKeys, Set<String> outputKeys) {
 		super(Objects.requireNonNull(id, "id cannot be null"),
-				(config) -> new SubCompiledGraphNodeAction(id, config, subGraph));
+				(config) -> new SubCompiledGraphNodeAction(id, config, subGraph, configure, inputKeys, outputKeys));
 		this.subGraph = subGraph;
-		this.id = id;
+		this.outputKey = outputKeyToParent(id);
+		this.outputKeys = outputKeys;
+	}
+
+	private SubCompiledGraphNode(String id, SubCompiledGraphNode node) {
+		super(id, node.actionFactory());
+		this.subGraph = node.subGraph;
+		this.outputKey = node.outputKey;
+		this.outputKeys = node.outputKeys;
+	}
+
+	@Override
+	public SubCompiledGraphNode withIdUpdated(Function<String, String> newId) {
+		return new SubCompiledGraphNode(newId.apply(id()), this);
 	}
 
 	public StateGraph subGraph() {
@@ -44,7 +87,12 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 
 	@Override
 	public Map<String, KeyStrategy> keyStrategies() {
-		return Map.of(outputKeyToParent(id), new ReplaceStrategy());
+		var strategies = new HashMap<>(subGraph.getKeyStrategyMap());
+		if (outputKeys != null) {
+			strategies.keySet().retainAll(outputKeys);
+		}
+		strategies.put(outputKey, new ReplaceStrategy());
+		return strategies;
 	}
 
 }
