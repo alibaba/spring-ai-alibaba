@@ -109,6 +109,22 @@ public class ShellSessionManager {
 	 * enabling recovery after HITL interrupts.
 	 */
 	public void initialize(RunnableConfig config) {
+		// Reuse the session already bound to this thread. When a run pauses for a
+		// Human-in-the-Loop review, is cancelled, or fails, the afterAgent cleanup never
+		// runs and the registry still holds a live shell whose working directory and
+		// environment have to be preserved. Creating a second session here would replace
+		// the registry entry and leak the previous process for the lifetime of the JVM.
+		ShellSession reusable = existingSession(config);
+		if (reusable != null && reusable.isAlive()) {
+			bind(config, reusable, existingWorkspace(config));
+			log.info("Reusing the live shell session for thread {}", config.threadId().orElse("<none>"));
+			return;
+		}
+		if (reusable != null) {
+			// The session died before cleanup ran; drop its leftovers before starting over.
+			doCleanup(config);
+		}
+
 		try {
 			Path workspace = workspaceRoot;
 			if (useTemporaryWorkspace) {
@@ -122,14 +138,7 @@ public class ShellSessionManager {
 
 			ShellSession session = new ShellSession(workspace, shellCommand, environment, terminationTimeout);
 			session.start();
-			config.context().put(SESSION_INSTANCE_CONTEXT_KEY, session);
-
-			// Register in global registry for HITL recovery
-			final Path finalWorkspace = workspace;
-			config.threadId().ifPresent(threadId -> {
-				SESSION_REGISTRY.put(threadId, new SessionEntry(session, finalWorkspace));
-				log.debug("Registered shell session in global registry with threadId: {}", threadId);
-			});
+			bind(config, session, workspace);
 
 			log.info("Started shell session in workspace: {}", workspace);
 
@@ -238,6 +247,45 @@ public class ShellSessionManager {
 				.map(threadId -> SESSION_REGISTRY.get(threadId))
 				.map(SessionEntry::session)
 				.orElse(null);
+	}
+
+	/**
+	 * Session already bound to the run: the one stored in the context, or the one the
+	 * registry kept for this thread after an unfinished run.
+	 */
+	private ShellSession existingSession(RunnableConfig config) {
+		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+		return session != null ? session : getSessionFromRegistry(config);
+	}
+
+	/**
+	 * Workspace that belongs to {@link #existingSession(RunnableConfig)}, or {@code null}
+	 * when neither the context nor the registry knows about one.
+	 */
+	private Path existingWorkspace(RunnableConfig config) {
+		Path workspace = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
+		if (workspace != null) {
+			return workspace;
+		}
+		return config.threadId()
+				.map(SESSION_REGISTRY::get)
+				.map(SessionEntry::workspacePath)
+				.orElse(null);
+	}
+
+	/**
+	 * Publish the session to the context and to the global registry in one place, so both
+	 * stay consistent whether the session was created or reused.
+	 */
+	private void bind(RunnableConfig config, ShellSession session, Path workspace) {
+		config.context().put(SESSION_INSTANCE_CONTEXT_KEY, session);
+		if (workspace != null) {
+			config.context().put(SESSION_PATH_CONTEXT_KEY, workspace);
+		}
+		config.threadId().ifPresent(threadId -> {
+			SESSION_REGISTRY.put(threadId, new SessionEntry(session, workspace));
+			log.debug("Registered shell session in global registry with threadId: {}", threadId);
+		});
 	}
 
 	/**
@@ -426,6 +474,10 @@ public class ShellSessionManager {
 					outputQueue.offer(new OutputLine("stderr", null)); // EOF marker
 				}
 			}, "shell-stderr-reader").start();
+		}
+
+		boolean isAlive() {
+			return process != null && process.isAlive();
 		}
 
 		void restart() {
