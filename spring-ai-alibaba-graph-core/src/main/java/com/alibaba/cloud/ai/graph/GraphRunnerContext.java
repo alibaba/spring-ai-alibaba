@@ -17,14 +17,25 @@ package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.Command;
+import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.executor.ParallelStepJournal;
+import com.alibaba.cloud.ai.graph.checkpoint.InterruptionCheckpointCodec;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
+import com.alibaba.cloud.ai.graph.internal.ParallelBranchPath;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
+import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 import com.alibaba.cloud.ai.graph.utils.SystemClock;
 import com.alibaba.cloud.ai.graph.utils.TypeRef;
 
@@ -33,15 +44,23 @@ import org.springframework.ai.chat.metadata.Usage;
 
 import org.springframework.util.CollectionUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
@@ -56,13 +75,40 @@ import static java.util.Optional.ofNullable;
  */
 public class GraphRunnerContext {
 
+	private static final String CHILD_CHECKPOINT_STORAGE = "_graph_child_checkpoint_storage_";
+
 	public static final String INTERRUPT_AFTER = "__INTERRUPTED__";
+
+	public static final String BRANCH_WRITES = "_graph_branch_writes_";
+
+	// A false value records a checkpoint taken before the child ran. Older checkpoints have no flag.
+	static final String SUBGRAPH_PAUSED = "_graph_subgraph_paused_";
+
+	static final String SUBGRAPH_TASK_ID = "_graph_subgraph_task_id_";
+
+	static final String SUBGRAPH_PARENT_EDIT = "_graph_subgraph_parent_edit_";
+
+	private static final String PENDING_INTERRUPTION = "_graph_pending_interruption_";
 
 	private static final Logger log = LoggerFactory.getLogger(GraphRunner.class);
 
 	final CompiledGraph compiledGraph;
 
 	final AtomicInteger iteration = new AtomicInteger(0);
+
+	private final ParallelBranchPath branchPath;
+
+	private final boolean snapshotNodeOutputs;
+
+	private final List<Map<String, Object>> branchWrites = new ArrayList<>();
+
+	private boolean captureWrites;
+
+	private final UUID executionId = UUID.randomUUID();
+
+	private volatile Checkpoint currentCheckpoint;
+
+	private boolean replayingHistoricalCheckpoint;
 
 	OverAllState overallState;
 
@@ -80,9 +126,31 @@ public class GraphRunnerContext {
 
 	public GraphRunnerContext(OverAllState initialState, RunnableConfig config, CompiledGraph compiledGraph)
 			throws Exception {
-		this.compiledGraph = compiledGraph;
-		this.config = config;
+		this(initialState, config, compiledGraph, null, true);
+	}
 
+	GraphRunnerContext(OverAllState initialState, RunnableConfig config, CompiledGraph compiledGraph,
+			ParallelBranchPath branchPath, boolean nodeOutputsRequested) throws Exception {
+		this.compiledGraph = compiledGraph;
+		if (config.metadata(ChildCheckpoint.KEY).isPresent()) {
+			config = RunnableConfig.builder(config).removeMetadata(ChildCheckpoint.KEY).build();
+		}
+		this.config = config;
+		this.branchPath = branchPath;
+		this.snapshotNodeOutputs = nodeOutputsRequested
+				|| config.eventContext().filter(events -> events.enabled(RunEvent.Channel.VALUES)).isPresent();
+		this.captureWrites = branchPath != null || isEmbeddedRun();
+
+		// Decide whether this run continues from a persisted checkpoint or starts over
+		// from START. A checkpoint is only resumed when the config explicitly asks for it,
+		// either by carrying a concrete checkpoint id or by carrying resume metadata
+		// (added via RunnableConfig.withResume() / RunnableConfig.builder(config).resume()).
+		//
+		// Note: passing a config that merely has a checkpoint saver / thread id (e.g.
+		// invoke(Map.of(), config) without a checkpoint id and without resume metadata)
+		// intentionally starts from START and only reuses the persisted state; it does NOT
+		// continue from the latest checkpoint's next node. To resume from the latest
+		// checkpoint without knowing its id, use config.withResume(). See RunnableConfig#withResume().
 		if (config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY).isPresent() || config.checkPointId().isPresent()) {
 			initializeFromResume(initialState, config);
 		} else {
@@ -95,17 +163,48 @@ public class GraphRunnerContext {
 
 		var saver = compiledGraph.compileConfig.checkpointSaver()
 				.orElseThrow(() -> new IllegalStateException("Resume request without a configured checkpoint saver!"));
-		var checkpoint = saver.get(config)
-				.orElseThrow(() -> new IllegalStateException("Resume request without a valid checkpoint!"));
+		var checkpoint = compiledGraph.loadCheckpoint(saver, config).map(compiledGraph::restoreCheckpoint)
+			.orElseThrow(() -> new IllegalStateException("Resume request without a valid checkpoint!"));
+		var feedbackId = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
+				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast)
+				.flatMap(InterruptionMetadata::interruptionId);
+		boolean taskProgress = ParallelStepJournal.hasProgress(checkpoint.runtimeData());
+		boolean historical = config.checkPointId().isPresent()
+				&& (taskProgress || compiledGraph.compileConfig.taskCheckpoints() || feedbackId.isPresent())
+				&& compiledGraph.loadCheckpoint(saver, config.withCheckPointId(null))
+						.map(latest -> !latest.getId().equals(checkpoint.getId())).orElse(false);
+		if (feedbackId.isPresent()) {
+			var request = savedInterruption(checkpoint, () -> new OverAllState(checkpoint.getState()));
+			if (historical || END.equals(checkpoint.getNextNodeId()) || (taskProgress && request.isEmpty())
+					|| request.filter(pause -> !matchesInterruption(pause, feedbackId.get())).isPresent()) {
+				throw new IllegalArgumentException("No pending interruption with ID '" + feedbackId.get() + "'");
+			}
+		}
+		this.currentCheckpoint = checkpoint;
+		if (captureWrites && checkpoint.runtimeData().containsKey(BRANCH_WRITES)) {
+			branchWrites.addAll(checkpointWrites(checkpoint.runtimeData().get(BRANCH_WRITES)));
+		}
+		else if (branchPath == null) {
+			// Earlier child checkpoints contain only a state snapshot.
+			captureWrites = false;
+		}
+		this.replayingHistoricalCheckpoint = historical && (taskProgress || compiledGraph.compileConfig.taskCheckpoints());
 
-		var startCheckpointNextNodeAction = compiledGraph.getNodeAction(checkpoint.getNextNodeId());
-		if (startCheckpointNextNodeAction instanceof ResumableSubGraphAction resumableAction) {
-			// RESUME FORM SUBGRAPH DETECTED
-			this.config = RunnableConfig.builder(config)
-					.checkPointId(null) // Reset checkpoint id
-					.addMetadata(resumableAction.getResumeSubGraphId(), true) // add metadata for
-					// sub graph
-					.build();
+		Object subgraphPaused = checkpoint.runtimeData().get(SUBGRAPH_PAUSED);
+		if (!Boolean.FALSE.equals(subgraphPaused)
+				&& compiledGraph.getNodeAction(checkpoint.getNextNodeId()) instanceof ResumableSubGraphAction resumableAction) {
+			boolean useChildCheckpoint = Boolean.TRUE.equals(subgraphPaused)
+					&& !Boolean.TRUE.equals(checkpoint.runtimeData().get(SUBGRAPH_PARENT_EDIT))
+					&& initialState.data().keySet().stream()
+						.filter(key -> !compiledGraph.compileConfig.untrackedCheckpointKeys().contains(key))
+						.noneMatch(initialState.keyStrategies()::containsKey);
+			var resumed = RunnableConfig.builder(config)
+					.checkPointId(null)
+					.addMetadata(resumableAction.getResumeSubGraphId(), useChildCheckpoint
+							? ResumableSubGraphAction.USE_CHILD_CHECKPOINT : Boolean.TRUE);
+			ChildCheckpoint.decode(checkpoint.runtimeData().get(ChildCheckpoint.KEY))
+					.ifPresent(child -> resumed.addMetadata(ChildCheckpoint.KEY, child));
+			this.config = resumed.build();
 			this.config.clearContext();
 		} else {
 			// Reset checkpoint id
@@ -130,8 +229,9 @@ public class GraphRunnerContext {
 			log.debug("Initializing with inputs: {}", inputs.keySet());
 		}
 
-		// Use CompiledGraph's getInitialState method
-		this.overallState = stateCreate(compiledGraph.getInitialState(inputs, config), initialState);
+		// A child starts from the parent state already materialized by its reducers.
+		this.overallState = stateCreate(isParallelBranch() || isEmbeddedRun()
+				? inputs : compiledGraph.getInitialState(inputs, config, true), initialState);
 		this.currentNodeId = START;
 		this.nextNodeId = null;
 	}
@@ -141,13 +241,16 @@ public class GraphRunnerContext {
 	// This temporary fix is to make sure the message provided by user is always the
 	// last element in the messages list.
 	private OverAllState stateCreate(Map<String, Object> inputs, OverAllState initialState) {
-		// Creates a new OverAllState instance using key strategies from the graph and
-		// provided input data.
-		return OverAllStateBuilder.builder()
+		var builder = OverAllStateBuilder.builder()
 				.withKeyStrategies(initialState.keyStrategies())
-				.withData(inputs)
-				.withStore(initialState.getStore())
-				.build();
+				.withData(compiledGraph.liveCheckpointValues(inputs))
+				.withStore(initialState.getStore());
+		for (String key : compiledGraph.compileConfig.untrackedCheckpointKeys()) {
+			if (!initialState.containStrategy(key)) {
+				builder.withKeyStrategy(key, compiledGraph.getKeyStrategyMap().get(key));
+			}
+		}
+		return builder.build();
 	}
 
 	// Helper methods
@@ -164,7 +267,15 @@ public class GraphRunnerContext {
 	}
 
 	public boolean isEndNode() {
-		return END.equals(nextNodeId);
+		return END.equals(nextNodeId) || (branchPath != null && branchPath.join().equals(nextNodeId));
+	}
+
+	public boolean isParallelBranch() {
+		return branchPath != null;
+	}
+
+	public boolean isEmbeddedRun() {
+		return config.metadata(ResumableSubGraphAction.CAPTURE_WRITES).filter(Boolean.TRUE::equals).isPresent();
 	}
 
 	public boolean shouldInterrupt() {
@@ -193,49 +304,53 @@ public class GraphRunnerContext {
 	}
 
 	public Command getEntryPoint() throws Exception {
-		var entryPoint = compiledGraph.getEdge(START);
-		return nextNodeId(entryPoint, overallState.data(), "entryPoint");
+		return resolveEntryPoint().toFuture().get();
 	}
 
 	public Command nextNodeId(String nodeId, Map<String, Object> state) throws Exception {
-		return nextNodeId(compiledGraph.getEdge(nodeId), state, nodeId);
+		return resolveNextNode(nodeId, state).toFuture().get();
 	}
 
-	private Command nextNodeId(EdgeValue route, Map<String, Object> state,
-			String nodeId) throws Exception {
-		if (route == null) {
-			throw RunnableErrors.missingEdge.exception(nodeId);
+	public Mono<Command> resolveEntryPoint() {
+		if (branchPath != null) {
+			return Mono.just(new Command(branchPath.entry(), overallState.data()));
 		}
-		if (route.id() != null) {
-			return new Command(route.id(), state);
-		}
-		if (route.value() != null) {
-			var edgeCondition = route.value();
-			
-			// Check if this is a multi-command action
-			if (edgeCondition.isMultiCommand()) {
-				// Multi-command action - route to ConditionalParallelNode
-				// The ConditionalParallelNode is dynamically created in CompiledGraph
-				String conditionalParallelNodeId = ParallelNode.formatNodeId(nodeId);
-				// Return Command pointing to ConditionalParallelNode
-				// The ConditionalParallelNode will handle the MultiCommand internally
-				return new Command(conditionalParallelNodeId, state);
-			} else {
-				// Single Command action
-				var singleAction = edgeCondition.singleAction();
-				var command = singleAction.apply(this.overallState, config).get();
-				
-				// Single Command case
-				var newRoute = command.gotoNode();
-				String result = route.value().mappings().get(newRoute);
-				if (result == null) {
-					throw RunnableErrors.missingNodeInEdgeMapping.exception(nodeId, newRoute);
-				}
-				this.mergeIntoCurrentState(command.update());
-				return new Command(result, state);
+		return resolveNextNode(compiledGraph.getEdge(START), overallState.data(), START);
+	}
+
+	public Mono<Command> resolveNextNode(String nodeId, Map<String, Object> state) {
+		return resolveNextNode(compiledGraph.getEdge(nodeId), state, nodeId);
+	}
+
+	private Mono<Command> resolveNextNode(EdgeValue route, Map<String, Object> state, String nodeId) {
+		return Mono.defer(() -> {
+			if (route == null) {
+				return Mono.error(RunnableErrors.missingEdge.exception(nodeId));
 			}
-		}
-		throw RunnableErrors.executionError.exception(format("invalid edge value for nodeId: [%s] !", nodeId));
+			if (route.id() != null) {
+				return Mono.just(new Command(route.id(), state));
+			}
+			var condition = route.value();
+			if (condition == null) {
+				return Mono.error(RunnableErrors.executionError.exception(format("Invalid edge value for node '%s'", nodeId)));
+			}
+			if (condition.isMultiCommand()) {
+				return Mono.just(new Command(ParallelNode.formatNodeId(nodeId), state));
+			}
+			return Mono.fromFuture(condition.singleAction().apply(overallState, config))
+					.switchIfEmpty(Mono.error(RunnableErrors.executionError.exception(
+							format("Conditional edge from node '%s' returned no command", nodeId))))
+					.handle((command, sink) -> {
+						String target = condition.mappings().get(command.gotoNode());
+						if (target == null) {
+							sink.error(RunnableErrors.missingNodeInEdgeMapping.exception(command.gotoNode(), nodeId));
+						}
+						else {
+							mergeIntoCurrentState(command.update());
+							sink.next(new Command(target, state));
+						}
+					});
+		});
 	}
 
 	// ================================================================================================================
@@ -243,16 +358,270 @@ public class GraphRunnerContext {
 	// ================================================================================================================
 
 	public Optional<Checkpoint> addCheckpoint(String nodeId, String nextNodeId) throws Exception {
+		return addCheckpoint(nodeId, nextNodeId, Map.of());
+	}
+
+	private Optional<Checkpoint> addCheckpoint(String nodeId, String nextNodeId, Map<String, Object> runtimeUpdate)
+			throws Exception {
+		return addCheckpoint(nodeId, nextNodeId, runtimeUpdate, false);
+	}
+
+	private Optional<Checkpoint> addCheckpoint(String nodeId, String nextNodeId, Map<String, Object> runtimeUpdate,
+			boolean paused) throws Exception {
+		if (branchPath != null && currentCheckpoint == null && !compiledGraph.compileConfig.taskCheckpoints()
+				&& !paused && !compiledGraph.isParallelStep(nextNodeId)) {
+			return Optional.empty();
+		}
 		if (compiledGraph.compileConfig.checkpointSaver().isPresent()) {
-			var cp = Checkpoint.builder().nodeId(nodeId).state(cloneState(overallState.data())).nextNodeId(nextNodeId)
+			var cp = Checkpoint.builder().nodeId(nodeId).state(compiledGraph.checkpointSource(overallState.data()))
+					.nextNodeId(nextNodeId)
 					.build();
+			var runtime = new HashMap<>(branchCompletionMetadata());
+			if (compiledGraph.isCompiledSubgraph(nextNodeId)) {
+				runtime.put(SUBGRAPH_PAUSED, false);
+			}
+			runtime.putAll(runtimeUpdate);
+			if (!runtime.isEmpty()) {
+				cp = cp.withRuntimeData(runtime);
+			}
 			// Force checkPointId to null to ensure we append a new checkpoint instead of
 			// replacing the current one
 			RunnableConfig appendConfig = RunnableConfig.builder(config).checkPointId(null).build();
-			this.config = compiledGraph.compileConfig.checkpointSaver().get().put(appendConfig, cp);
+			var saved = compiledGraph.saveCheckpoint(compiledGraph.compileConfig.checkpointSaver().get(), appendConfig, cp);
+			this.config = saved.config();
+			cp = saved.checkpoint();
+			this.currentCheckpoint = cp;
+			this.replayingHistoricalCheckpoint = false;
+			emitCheckpoint(cp);
 			return Optional.of(cp);
 		}
 		return Optional.empty();
+	}
+
+	public Map<String, Object> branchCompletionMetadata() {
+		return captureWrites ? Map.of(BRANCH_WRITES, List.copyOf(branchWrites)) : Map.of();
+	}
+
+	/** Runtime hints that can be omitted while upgraded writers still emit published bare state. */
+	public static boolean canWriteBareCheckpoint(Map<String, Object> runtime) {
+		return runtime.keySet().stream().allMatch(key -> key.equals(BRANCH_WRITES) || key.equals(SUBGRAPH_PAUSED)
+				|| key.equals(SUBGRAPH_TASK_ID) || key.equals(SUBGRAPH_PARENT_EDIT) || key.equals(ChildCheckpoint.KEY));
+	}
+
+	public static Set<String> retainedChildCheckpoints(Map<String, Object> runtime) {
+		var ids = new LinkedHashSet<String>();
+		ChildCheckpoint.decode(runtime.get(ChildCheckpoint.KEY)).filter(ChildCheckpoint::retainedByParent)
+				.ifPresent(child -> ids.add(child.checkpointId()));
+		ParallelStepJournal.retainedChildCheckpoints(runtime).forEach(ids::add);
+		return ids;
+	}
+
+	public static Map<String, Object> mapCheckpointRuntime(Map<String, Object> runtime,
+			UnaryOperator<Map<String, Object>> transform) {
+		return mapCheckpointRuntime(runtime, transform, false);
+	}
+
+	static Map<String, Object> mapCheckpointRuntime(Map<String, Object> runtime,
+			UnaryOperator<Map<String, Object>> transform, boolean includeInterruptionMetadata) {
+		var result = ParallelStepJournal.mapStateWrites(runtime, transform, includeInterruptionMetadata);
+		result.computeIfPresent(BRANCH_WRITES, (key, writes) -> checkpointWrites(writes).stream().map(transform).toList());
+		result.computeIfPresent(PENDING_INTERRUPTION,
+				(key, request) -> InterruptionCheckpointCodec.mapStateWrites(checkpointMap(request), transform,
+						includeInterruptionMetadata));
+		return result;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> checkpointWrites(Object writes) {
+		return (List<Map<String, Object>>) writes;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> checkpointMap(Object value) {
+		return (Map<String, Object>) value;
+	}
+
+	public void checkpointPausedNode() throws Exception {
+		checkpointPausedNode(Map.of());
+	}
+
+	public void checkpointPendingInterruption(InterruptionMetadata interruption) throws Exception {
+		checkpointPausedNode(Map.of(PENDING_INTERRUPTION,
+				InterruptionCheckpointCodec.encodeRequest(interruption, this::checkpointValues)));
+	}
+
+	public Map<String, Object> checkpointValues(Map<String, Object> values) {
+		return compiledGraph.checkpointValues(values);
+	}
+
+	public Map<String, Object> copyRuntimeValues(Map<String, Object> values) {
+		return SerializationUtils.deepCopyMap(compiledGraph.runtimeUntrackedValues(values));
+	}
+
+	public Optional<InterruptionMetadata> pendingInterruption(OverAllState state) {
+		if (currentCheckpoint != null && currentCheckpoint.getNextNodeId().equals(currentNodeId)) {
+			return savedInterruption(currentCheckpoint, () -> state);
+		}
+		return Optional.empty();
+	}
+
+	static boolean hasPendingApproval(Checkpoint checkpoint) {
+		return checkpoint.runtimeData().containsKey(PENDING_INTERRUPTION)
+				|| ParallelStepJournal.hasPendingApproval(checkpoint.runtimeData());
+	}
+
+	@SuppressWarnings("unchecked")
+	static Optional<InterruptionMetadata> savedInterruption(Checkpoint checkpoint, Supplier<OverAllState> state) {
+		if (checkpoint.runtimeData().get(PENDING_INTERRUPTION) instanceof Map<?, ?> request) {
+			return Optional.of(InterruptionCheckpointCodec.decodeRequest((Map<String, Object>) request, state.get()));
+		}
+		return ParallelStepJournal.pendingInterruption(checkpoint);
+	}
+
+	public static boolean matchesInterruption(InterruptionMetadata interruption, String id) {
+		return interruption.interruptionId().filter(id::equals).isPresent()
+				|| interruption.pendingInterruptions().stream().anyMatch(child -> matchesInterruption(child, id));
+	}
+
+	public void checkpointPausedSubgraph(ChildCheckpoint child) throws Exception {
+		if (compiledGraph.isCompiledSubgraph(currentNodeId)) {
+			var runtime = new HashMap<String, Object>();
+			runtime.put(SUBGRAPH_PAUSED, true);
+			if (child != null) {
+				runtime.put(ChildCheckpoint.KEY, child.encode());
+			}
+			subgraphTaskId().or(() -> compiledGraph.compileConfig.taskCheckpoints()
+					|| compiledGraph.compileConfig.nodePolicy(currentNodeId).isPresent()
+					? Optional.of(branchTaskId(0, currentNodeId)) : config.taskId())
+					.ifPresent(id -> runtime.put(SUBGRAPH_TASK_ID, id));
+			checkpointPausedNode(runtime);
+		}
+	}
+
+	public GraphResponse<NodeOutput> pauseResponse(InterruptionMetadata pause) throws Exception {
+		if (isParallelBranch() && currentCheckpoint == null) {
+			addCheckpoint(currentNodeId == null ? START : currentNodeId, nextNodeId, Map.of(), true);
+		}
+		if (currentCheckpoint == null || (!isEmbeddedRun() && !isParallelBranch())) {
+			return GraphResponse.done(pause);
+		}
+		var child = new ChildCheckpoint(config.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT),
+				currentCheckpoint.getId(), false);
+		var response = GraphResponse.<NodeOutput>done(pause, Map.of(ChildCheckpoint.KEY, child.encode(), ChildCheckpoint.SAVER_KEY,
+				compiledGraph.compileConfig.checkpointSaver().orElseThrow()));
+		var storage = compiledGraph.checkpointStorage();
+		if (storage != null) {
+			response.addMetadata(CHILD_CHECKPOINT_STORAGE, storage);
+		}
+		return response;
+	}
+
+	public Optional<ChildCheckpoint> childCheckpoint(GraphResponse<?> response) {
+		return ChildCheckpoint.decode(response.getMetadata(ChildCheckpoint.KEY)).map(child -> {
+			var storage = compiledGraph.checkpointStorage();
+			boolean local = storage != null
+					&& response.getMetadata(CHILD_CHECKPOINT_STORAGE) instanceof CheckpointStorage childStorage
+					&& storage.sharesTransactionWith(childStorage);
+			return new ChildCheckpoint(child.threadId(), child.checkpointId(), local);
+		});
+	}
+
+	public Optional<String> subgraphTaskId() {
+		return Optional.ofNullable((String) stepPauseData().get(SUBGRAPH_TASK_ID));
+	}
+
+	private void checkpointPausedNode(Map<String, Object> runtimeUpdate) throws Exception {
+		var saver = compiledGraph.compileConfig.checkpointSaver();
+		if (saver.isEmpty()) {
+			return;
+		}
+		if (currentCheckpoint == null || replayingHistoricalCheckpoint
+				|| !currentNodeId.equals(currentCheckpoint.getNextNodeId())) {
+			addCheckpoint(currentNodeId, currentNodeId, runtimeUpdate, true);
+			return;
+		}
+		var runtime = new HashMap<>(currentCheckpoint.runtimeData());
+		runtime.putAll(branchCompletionMetadata());
+		if (Boolean.TRUE.equals(runtimeUpdate.get(SUBGRAPH_PAUSED))) {
+			runtime.remove(SUBGRAPH_PARENT_EDIT);
+		}
+		runtime.putAll(runtimeUpdate);
+		var checkpoint = Checkpoint.builder().id(currentCheckpoint.getId()).nodeId(currentCheckpoint.getNodeId())
+				.nextNodeId(currentNodeId).state(compiledGraph.checkpointSource(overallState.data()))
+				.build().withRuntimeData(runtime)
+				.withStorageMetadata(currentCheckpoint.storageRevision(), currentCheckpoint.blobReader());
+		currentCheckpoint = compiledGraph.saveCheckpoint(saver.get(), config.withCheckPointId(checkpoint.getId()), checkpoint)
+			.checkpoint();
+		emitCheckpoint(currentCheckpoint);
+	}
+
+	private void emitCheckpoint(Checkpoint checkpoint) {
+		config.eventContext().ifPresent(events -> events.emit(RunEvent.Type.CHECKPOINT_SAVED,
+				new RunEvent.Checkpoint(checkpoint.getId(), checkpoint.getNodeId(), checkpoint.getNextNodeId())));
+	}
+
+	/**
+	 * Builds a stable task identity within a persisted step or a single in-memory run.
+	 */
+	public String branchTaskId(int index, String nodeId) {
+		String scope = currentCheckpoint == null || replayingHistoricalCheckpoint
+				? executionId + ":" + iteration.get() : currentCheckpoint.getId();
+		return taskId(scope, index, nodeId);
+	}
+
+	public static String taskId(String scope, int index, String nodeId) {
+		String identity = scope + ":" + index + ":" + nodeId;
+		return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
+	}
+
+	public synchronized Map<String, Object> stepCheckpointData() {
+		return canWriteTaskProgress() ? currentCheckpoint.runtimeData() : Map.of();
+	}
+
+	public synchronized Map<String, Object> stepPauseData() {
+		return canAccessStepCheckpoint() ? currentCheckpoint.runtimeData() : Map.of();
+	}
+
+	public synchronized void updateStepCheckpoint(UnaryOperator<Map<String, Object>> update) {
+		if (canWriteTaskProgress()) {
+			updateStepPauseCheckpoint(update);
+		}
+	}
+
+	public synchronized void updateStepPauseCheckpoint(UnaryOperator<Map<String, Object>> update) {
+		if (!canAccessStepCheckpoint()) {
+			return;
+		}
+		var before = currentCheckpoint.runtimeData();
+		var after = update.apply(before);
+		if (after == before) {
+			return;
+		}
+		var checkpoint = currentCheckpoint.withRuntimeData(after);
+		try {
+			this.currentCheckpoint = compiledGraph.saveCheckpoint(compiledGraph.compileConfig.checkpointSaver().orElseThrow(),
+					config.withCheckPointId(checkpoint.getId()), checkpoint).checkpoint();
+		}
+		catch (Exception ex) {
+			throw new IllegalStateException("Cannot checkpoint tasks for node '" + currentNodeId + "'", ex);
+		}
+	}
+
+	private boolean canWriteTaskProgress() {
+		return canAccessStepCheckpoint() && (compiledGraph.compileConfig.taskCheckpoints()
+				|| ParallelStepJournal.hasProgress(currentCheckpoint.runtimeData()));
+	}
+
+	private boolean canAccessStepCheckpoint() {
+		return currentCheckpoint != null
+				&& !replayingHistoricalCheckpoint && currentCheckpoint.getNextNodeId().equals(currentNodeId);
+	}
+
+	public void clearHumanFeedback() {
+		this.config = RunnableConfig.builder(config)
+				.removeMetadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
+				.removeMetadata(RunnableConfig.STATE_UPDATE_METADATA_KEY)
+				.build();
 	}
 
 	// ================================================================================================================
@@ -291,7 +660,7 @@ public class GraphRunnerContext {
 		return NodeOutput.of(
 				nodeId,
 				(String) config.metadata("_AGENT_").orElse(""),
-				cloneState(this.overallState.data()),
+				nodeOutputState(),
 				this.tokenUsage);
 	}
 
@@ -299,28 +668,43 @@ public class GraphRunnerContext {
 		return compiledGraph.cloneState(data);
 	}
 
+	private OverAllState nodeOutputState() throws Exception {
+		// A root event stream discards legacy node outputs. Only requested views need snapshots.
+		return snapshotNodeOutputs ? cloneState(overallState.data()) : overallState;
+	}
+
 	// ================================================================================================================
 	// Lifecycle Methods
 	// ================================================================================================================
 
 	public void doListeners(String scene, Exception e) {
+		doListeners(scene, getCurrentNodeId(), e);
+	}
+
+	/**
+	 * Notifies lifecycle listeners using an explicit node ID.
+	 * @param scene the lifecycle scene
+	 * @param nodeId the node associated with the lifecycle event
+	 * @param e the error when the scene is {@link StateGraph#ERROR}
+	 */
+	public void doListeners(String scene, String nodeId, Exception e) {
 		for (GraphLifecycleListener listener : compiledGraph.compileConfig.lifecycleListeners()) {
 			try {
 				switch (scene) {
 					case START:
-						listener.onStart(getCurrentNodeId(), getCurrentStateData(), config);
+						listener.onStart(nodeId, getCurrentStateData(), config);
 						break;
 					case END:
 						listener.onComplete(END, getCurrentStateData(), config);
 						break;
 					case NODE_BEFORE:
-						listener.before(getCurrentNodeId(), getCurrentStateData(), config, SystemClock.now());
+						listener.before(nodeId, getCurrentStateData(), config, SystemClock.now());
 						break;
 					case NODE_AFTER:
-						listener.after(getCurrentNodeId(), getCurrentStateData(), config, SystemClock.now());
+						listener.after(nodeId, getCurrentStateData(), config, SystemClock.now());
 						break;
 					case ERROR:
-						listener.onError(getCurrentNodeId(), getCurrentStateData(), e, config);
+						listener.onError(nodeId, getCurrentStateData(), e, config);
 						break;
 				}
 			} catch (Exception ex) {
@@ -337,8 +721,12 @@ public class GraphRunnerContext {
 	public void mergeIntoCurrentState(Map<String, Object> updateState) {
 		// Create a new map and filter out ChatResponse entries
 		Map<String, Object> filteredState = findTokenUsageInDeltaState(updateState);
-
+		var write = captureWrites && !filteredState.isEmpty()
+				? CheckpointWrite.encode(compiledGraph.runtimeUntrackedValues(filteredState)) : null;
 		this.overallState.updateState(filteredState);
+		if (write != null) {
+			branchWrites.add(write);
+		}
 	}
 
 	/**
@@ -346,18 +734,13 @@ public class GraphRunnerContext {
 	 * works together with AgentLlmNode non-stream node.
 	 */
 	private Map<String, Object> findTokenUsageInDeltaState(Map<String, Object> updateState) {
-		Map<String, Object> filteredState = new HashMap<>();
-		for (Map.Entry<String, Object> entry : updateState.entrySet()) {
-			Object value = entry.getValue();
-			if (value instanceof Usage && entry.getKey().equals("_TOKEN_USAGE_")) {
-				// Assign ChatResponse to this.chatResponse
-				this.tokenUsage = (Usage) value;
-			} else {
-				// Add non-ChatResponse entries to the filtered map
-				filteredState.put(entry.getKey(), value);
-			}
+		if (updateState.get("_TOKEN_USAGE_") instanceof Usage usage) {
+			this.tokenUsage = usage;
+			var filteredState = CheckpointStateValues.copy(updateState);
+			filteredState.remove("_TOKEN_USAGE_");
+			return filteredState;
 		}
-		return filteredState;
+		return updateState;
 	}
 
 	// ================================================================================================================
@@ -428,6 +811,11 @@ public class GraphRunnerContext {
 		return result;
 	}
 
+	public Optional<InterruptionMetadata> pendingEmbeddedInterruption() {
+		return ofNullable(returnFromEmbed).map(ReturnFromEmbed::value).filter(InterruptionMetadata.class::isInstance)
+				.map(InterruptionMetadata.class::cast);
+	}
+
 	public void setReturnFromEmbedWithValue(Object value) {
 		returnFromEmbed = new ReturnFromEmbed(value);
 	}
@@ -485,10 +873,10 @@ public class GraphRunnerContext {
 
 		if (message != null) {
 			return new StreamingOutput<>(message, nodeId, (String) config.metadata("_AGENT_").orElse(""),
-					cloneState(this.overallState.data()), tokenUsage, outputType);
+					nodeOutputState(), tokenUsage, outputType);
 		} else {
 			return new StreamingOutput<>(nodeId, (String) config.metadata("_AGENT_").orElse(""),
-					cloneState(this.overallState.data()), tokenUsage, outputType);
+					nodeOutputState(), tokenUsage, outputType);
 		}
 	}
 

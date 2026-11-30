@@ -17,33 +17,53 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.file;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
-import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
-import com.alibaba.cloud.ai.graph.serializer.Serializer;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.LocalCheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.LocalCheckpointSupport;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointCutover;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.FileCheckpointDatabase;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueCheckpointStorage.LegacyThread;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.CheckpointKeyValueDatabase.component;
 import static java.lang.String.format;
 
 /**
@@ -58,21 +78,26 @@ import static java.lang.String.format;
  * only a bounded latest-checkpoint cache.
  * </p>
  */
-public class FileSystemSaver implements BaseCheckpointSaver {
+public class FileSystemSaver implements ManagedCheckpointSaver {
 
 	public static final String EXTENSION = ".saver";
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileSystemSaver.class);
+	private static final Set<Path> EXECUTION_LOCK_PATHS = ConcurrentHashMap.newKeySet();
 	private final Path targetFolder;
 
-	private final Serializer<Checkpoint> serializer;
+	private final LocalCheckpointSupport managed;
+	private final FileCheckpointDatabase bridgeDatabase;
+	private final String legacySnapshot;
+
+	private final CheckPointSerializer serializer;
 
 	private final Map<String, Checkpoint> latestCheckpointCache;
 	private final ReentrantLock lock = new ReentrantLock();
 	private final int maxCachedThreads;
 
 	/**
-	 * Protected constructor for FileSystemSaver.
-	 * Use {@link #builder()} to create instances.
+	 * Protected constructor for FileSystemSaver. Use {@link #builder()} to create
+	 * instances.
 	 * @param targetFolder the directory where checkpoint files are stored
 	 * @param stateSerializer the serializer used to persist checkpoint state
 	 */
@@ -84,13 +109,9 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 
 	@SuppressWarnings("unchecked")
 	protected FileSystemSaver(Builder builder) {
-		StateSerializer stateSerializer = builder.stateSerializer;
-		if (stateSerializer == null) {
-			this.serializer = new CheckPointSerializer(StateGraph.DEFAULT_JACKSON_SERIALIZER);
-		}
-		else {
-			this.serializer = new CheckPointSerializer(stateSerializer);
-		}
+		StateSerializer stateSerializer = builder.stateSerializer == null ? StateGraph.DEFAULT_JACKSON_SERIALIZER
+				: builder.stateSerializer;
+		this.serializer = new CheckPointSerializer(stateSerializer);
 		this.targetFolder = Objects.requireNonNull(builder.targetFolder, "targetFolder cannot be null");
 		this.maxCachedThreads = builder.maxCachedThreads;
 		this.latestCheckpointCache = createLatestCheckpointCache(builder.maxCachedThreads);
@@ -104,7 +125,24 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		catch (IOException ex) {
 			throw new IllegalArgumentException(format("targetFolder '%s' cannot be created", this.targetFolder), ex);
 		}
-
+		boolean hasManagedDirectory = Files.isDirectory(targetFolder.resolve(".managed-checkpoints"));
+		boolean canUseDirectory = targetFolder.getFileSystem().supportedFileAttributeViews().contains("posix");
+		this.bridgeDatabase = hasManagedDirectory || canUseDirectory && !Boolean.FALSE.equals(builder.managedCheckpoints)
+				|| Boolean.TRUE.equals(builder.managedCheckpoints) ? new FileCheckpointDatabase(targetFolder) : null;
+		String mode = bridgeDatabase == null ? null : CheckpointCutover.mode(bridgeDatabase);
+		String snapshot = CheckpointCutover.snapshot(mode);
+		if (mode == null && bridgeDatabase != null) {
+			if (Boolean.FALSE.equals(builder.managedCheckpoints) || hasLegacyHistory()) {
+				CheckpointCutover.rememberCompatibility(bridgeDatabase);
+				snapshot = CheckpointCutover.snapshot(CheckpointCutover.mode(bridgeDatabase));
+			}
+			else {
+				snapshot = CheckpointCutover.activate(bridgeDatabase, this::freezeLegacyHistory);
+			}
+		}
+		this.legacySnapshot = snapshot;
+		this.managed = snapshot == null ? null
+				: new LocalCheckpointSupport(this, bridgeDatabase, stateSerializer, this::legacyThread);
 	}
 
 	/**
@@ -113,6 +151,108 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	public static Builder builder() {
 		return new Builder();
+	}
+
+	@Override
+	public boolean managedCheckpointsEnabled() {
+		return managed != null;
+	}
+
+	@Override
+	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+		return requireManaged().storage(blobStore);
+	}
+
+	/** Creates a body store that participates in this saver's transactions. */
+	public LocalCheckpointBlobStore checkpointBlobStore(String namespace) {
+		return requireManaged().blobStore(namespace);
+	}
+
+	/** Creates a body store with a custom registry and snapshot lease duration. */
+	public LocalCheckpointBlobStore checkpointBlobStore(String namespace, MeterRegistry registry,
+			Duration snapshotLifetime) {
+		return requireManaged().blobStore(namespace, registry, snapshotLifetime);
+	}
+
+	/**
+	 * Removes expired archives that are no longer reachable from retained parent
+	 * checkpoints.
+	 */
+	public int pruneArchivedThreads(Duration retention, int batchSize) {
+		return requireManaged().storage(null).pruneArchivedThreads(retention, batchSize);
+	}
+
+	private LocalCheckpointSupport requireManaged() {
+		if (managed == null) {
+			throw new IllegalStateException("Activate managed checkpoints in storage, then recreate the saver");
+		}
+		return managed;
+	}
+
+	@Override
+	public Object executionScope() {
+		return managed == null ? targetFolder.toAbsolutePath().normalize() : managed.executionScope();
+	}
+
+	@Override
+	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws IOException {
+		if (managed != null) {
+			return managed.acquireExecutionLease(config);
+		}
+		requireCurrentCompatibilityMode();
+		Path checkpointPath = getPath(config).toAbsolutePath();
+		Path lockPath = checkpointPath.getParent().toRealPath().resolve(checkpointPath.getFileName() + ".lock");
+		String threadId = getThreadId(config);
+		if (!EXECUTION_LOCK_PATHS.add(lockPath)) {
+			throw busyThread(threadId, null);
+		}
+		FileChannel channel = null;
+		try {
+			channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+			if (channel.tryLock() == null) {
+				throw busyThread(threadId, null);
+			}
+			lock.lock();
+			try {
+				removeCachedLatest(threadId);
+			}
+			finally {
+				lock.unlock();
+			}
+			var acquiredChannel = channel;
+			return () -> {
+				try {
+					acquiredChannel.close();
+				}
+				catch (IOException ex) {
+					throw new UncheckedIOException(ex);
+				}
+				finally {
+					EXECUTION_LOCK_PATHS.remove(lockPath);
+				}
+			};
+		}
+		catch (RuntimeException | IOException | Error failure) {
+			try {
+				if (channel != null) {
+					channel.close();
+				}
+			}
+			catch (IOException closeFailure) {
+				failure.addSuppressed(closeFailure);
+			}
+			finally {
+				EXECUTION_LOCK_PATHS.remove(lockPath);
+			}
+			if (failure instanceof OverlappingFileLockException) {
+				throw busyThread(threadId, failure);
+			}
+			throw failure;
+		}
+	}
+
+	private static IllegalStateException busyThread(String threadId, Throwable cause) {
+		return new IllegalStateException("A durable graph execution is already active for thread '" + threadId + "'", cause);
 	}
 
 	private String getBaseName(RunnableConfig config) {
@@ -135,12 +275,24 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	private void serialize(LinkedList<Checkpoint> checkpoints, File outFile) throws IOException {
 		Objects.requireNonNull(checkpoints, "checkpoints cannot be null");
 		Objects.requireNonNull(outFile, "outFile cannot be null");
-		try (ObjectOutputStream oos = new ObjectOutputStream(Files.newOutputStream(outFile.toPath()))) {
-
-			oos.writeInt(checkpoints.size());
-			for (Checkpoint checkpoint : checkpoints) {
-				serializer.write(checkpoint, oos);
+		Path destination = outFile.toPath().toAbsolutePath();
+		Path temporary = Files.createTempFile(destination.getParent(), ".checkpoint-", ".tmp");
+		try {
+			try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(temporary))) {
+				out.writeInt(checkpoints.size());
+				for (Checkpoint checkpoint : checkpoints) {
+					serializer.writeBare(checkpoint, out);
+				}
 			}
+			try {
+				Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+			}
+			catch (AtomicMoveNotSupportedException ex) {
+				Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+			}
+		}
+		finally {
+			Files.deleteIfExists(temporary);
 		}
 	}
 
@@ -196,6 +348,79 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		}
 	}
 
+	/** Drain old executions, publish the legacy snapshot, then recreate the saver. */
+	public void activateManagedCheckpointWrites() {
+		var database = bridgeDatabase == null ? new FileCheckpointDatabase(targetFolder) : bridgeDatabase;
+		CheckpointCutover.activate(database, snapshot -> freezeLegacyHistory(database, snapshot));
+	}
+
+	private boolean hasLegacyHistory() {
+		try (var files = Files.list(targetFolder)) {
+			return files.anyMatch(FileSystemSaver::isReleasedCheckpointFile);
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot inspect the legacy checkpoint directory", ex);
+		}
+	}
+
+	private static boolean isReleasedCheckpointFile(Path path) {
+		String name = path.getFileName().toString();
+		return Files.isRegularFile(path) && name.startsWith("thread-") && name.endsWith(EXTENSION);
+	}
+
+	private void freezeLegacyHistory(String snapshot) {
+		freezeLegacyHistory(bridgeDatabase, snapshot);
+	}
+
+	private void freezeLegacyHistory(FileCheckpointDatabase database, String snapshot) {
+		try (var files = Files.list(targetFolder)) {
+			var histories = files.filter(FileSystemSaver::isReleasedCheckpointFile).toList();
+			for (var history : histories) {
+				String name = history.getFileName().toString();
+				String thread = name.substring("thread-".length(), name.length() - EXTENSION.length());
+				byte[] data = Files.readAllBytes(history);
+				database.transaction(tx -> {
+					tx.put(CheckpointCutover.historyKey(snapshot, thread), data);
+					return null;
+				});
+			}
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot freeze the legacy checkpoint directory", ex);
+		}
+	}
+
+	private void requireCurrentCompatibilityMode() {
+		if (Files.isDirectory(targetFolder.resolve(".managed-checkpoints"))) {
+			var database = bridgeDatabase == null ? new FileCheckpointDatabase(targetFolder) : bridgeDatabase;
+			if (CheckpointCutover.snapshot(CheckpointCutover.mode(database)) != null) {
+				throw new IllegalStateException("Checkpoint storage is now managed. Recreate the saver after cutover.");
+			}
+		}
+	}
+
+	private LegacyThread legacyThread(CheckpointKeyValueDatabase.Txn tx, String thread) {
+		byte[] payload = tx.get(CheckpointCutover.historyKey(legacySnapshot, thread));
+		if (payload == null) {
+			return null;
+		}
+		try (var stream = new ObjectInputStream(new ByteArrayInputStream(payload))) {
+			int count = stream.readInt();
+			var checkpoints = new LinkedList<Checkpoint>();
+			for (int i = 0; i < count; i++) {
+				checkpoints.add(serializer.read(stream));
+			}
+			return checkpoints.isEmpty() ? null
+					: new LegacyThread("file-legacy-" + component(thread), false, List.copyOf(checkpoints));
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot read published file checkpoint history", ex);
+		}
+		catch (ClassNotFoundException ex) {
+			throw new IllegalStateException("Cannot read published file checkpoint history", ex);
+		}
+	}
+
 	private LinkedList<Checkpoint> loadCheckpoints(RunnableConfig config) throws IOException, ClassNotFoundException {
 		return deserialize(getFile(config));
 	}
@@ -224,6 +449,10 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Collection<Checkpoint> list(RunnableConfig config) {
+		if (managed != null) {
+			return managed.storage(null).readHistory(config);
+		}
+		requireCurrentCompatibilityMode();
 		lock.lock();
 		try {
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
@@ -245,6 +474,10 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Optional<Checkpoint> get(RunnableConfig config) {
+		if (managed != null) {
+			return managed.storage(null).readCheckpoint(config, null);
+		}
+		requireCurrentCompatibilityMode();
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -275,6 +508,10 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
+		if (managed != null) {
+			return managed.storage(null).commitDirect(config, checkpoint);
+		}
+		requireCurrentCompatibilityMode();
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -303,6 +540,10 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 */
 	@Override
 	public Tag release(RunnableConfig config) throws Exception {
+		if (managed != null) {
+			return managed.storage(null).release(config);
+		}
+		requireCurrentCompatibilityMode();
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -368,6 +609,10 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 	 * @return true if the file existed and was successfully deleted, false otherwise
 	 */
 	public boolean deleteFile(RunnableConfig config) {
+		if (managed != null) {
+			throw new UnsupportedOperationException("Use archive pruning and checkpoint blob GC in managed mode");
+		}
+		requireCurrentCompatibilityMode();
 		Path path = getPath(config);
 		try {
 			boolean deleted = Files.deleteIfExists(path);
@@ -421,6 +666,14 @@ public class FileSystemSaver implements BaseCheckpointSaver {
 		private Path targetFolder;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
+
+		private Boolean managedCheckpoints;
+
+		/** Selects the mode for a new directory. Existing data follows the stored mode. */
+		public Builder managedCheckpoints(boolean enabled) {
+			this.managedCheckpoints = enabled;
+			return this;
+		}
 
 		public Builder targetFolder(Path targetFolder) {
 			this.targetFolder = targetFolder;

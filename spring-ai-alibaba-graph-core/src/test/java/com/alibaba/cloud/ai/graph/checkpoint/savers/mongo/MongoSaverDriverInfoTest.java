@@ -49,7 +49,7 @@ class MongoSaverDriverInfoTest {
 		MongoDatabase mockDb = mock(MongoDatabase.class);
 		when(mockClient.getDatabase(anyString())).thenReturn(mockDb);
 
-		MongoSaver saver = MongoSaver.builder()
+		MongoSaver saver = MongoSaver.builder().managedCheckpoints(false)
 				.client(mockClient)
 				.build();
 
@@ -70,7 +70,7 @@ class MongoSaverDriverInfoTest {
 			return null;
 		}).when(clientWithMetadata).appendMetadata(org.mockito.ArgumentMatchers.any(MongoDriverInformation.class));
 
-		MongoSaver.builder()
+		MongoSaver.builder().managedCheckpoints(false)
 				.client(clientWithMetadata)
 				.build();
 

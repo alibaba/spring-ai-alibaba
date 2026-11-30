@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.checkpoint.savers.h2;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.AbstractJdbcCheckpointSaver;
@@ -33,7 +34,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
-import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
@@ -265,8 +265,10 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 		try (Connection connection = getConnection(); Statement statement = connection.createStatement()) {
 			if (createOption == CreateOption.CREATE_OR_REPLACE) {
 				executeStatements(statement, DROP_TABLES);
+				statement.execute(DROP_EXECUTION_LEASE);
 			}
 			executeStatements(statement, CREATE_TABLES);
+			statement.execute(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP WITH TIME ZONE"));
 			executeStatements(statement, CREATE_INDEXES);
 		}
 	}
@@ -279,19 +281,18 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 		}
 	}
 
-	private String encodeState(Map<String, Object> data) throws IOException {
-		return Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(data));
+	private String encodeState(Checkpoint checkpoint) throws IOException {
+		return Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(checkpoint.bareStateForStorage()));
 	}
 
-	private Map<String, Object> decodeState(String binaryPayload, String contentType)
-			throws IOException, ClassNotFoundException {
+	private byte[] decodeState(String binaryPayload, String contentType) {
 		if (!Objects.equals(contentType, stateSerializer.contentType())) {
 			throw new IllegalStateException(
 					format("Content Type used for store state '%s' is different from one '%s' used for deserialize it",
 							contentType,
 							stateSerializer.contentType()));
 		}
-		return stateSerializer.dataFromBytes(Base64.getDecoder().decode(binaryPayload));
+		return Base64.getDecoder().decode(binaryPayload);
 	}
 
 	private Checkpoint readCheckpoint(ResultSet resultSet)
@@ -300,7 +301,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 				.id(resultSet.getString(1))
 				.nodeId(resultSet.getString(2))
 				.nextNodeId(resultSet.getString(3))
-				.state(decodeState(resultSet.getString(4), resultSet.getString(5)))
+				.stateFromBytes(stateSerializer, decodeState(resultSet.getString(4), resultSet.getString(5)))
 				.build();
 	}
 
@@ -361,14 +362,14 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 	protected void insertCheckpoint(String threadId, Checkpoint checkpoint) throws Exception {
 		Connection conn = null;
 		try (Connection ignored = conn = getConnection()) {
-			conn.setAutoCommit(false);
+			beginCheckpointWrite(conn);
 			String persistedThreadId = activeThreadId(conn, threadId);
 			try (PreparedStatement ps = conn.prepareStatement(INSERT_CHECKPOINT)) {
 				ps.setString(1, checkpoint.getId());
 				ps.setString(2, persistedThreadId);
 				ps.setString(3, checkpoint.getNodeId());
 				ps.setString(4, checkpoint.getNextNodeId());
-				ps.setString(5, encodeState(checkpoint.getState()));
+			ps.setString(5, encodeState(checkpoint));
 				ps.setString(6, stateSerializer.contentType());
 				ps.executeUpdate();
 			}
@@ -421,12 +422,12 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 	protected void updateCheckpoint(String threadId, String checkpointId, Checkpoint checkpoint) throws Exception {
 		Connection conn = null;
 		try (Connection ignored = conn = getConnection()) {
-			conn.setAutoCommit(false);
+			beginCheckpointWrite(conn);
 			try (PreparedStatement ps = conn.prepareStatement(UPDATE_CHECKPOINT)) {
 				ps.setString(1, checkpoint.getId());
 				ps.setString(2, checkpoint.getNodeId());
 				ps.setString(3, checkpoint.getNextNodeId());
-				ps.setString(4, encodeState(checkpoint.getState()));
+			ps.setString(4, encodeState(checkpoint));
 				ps.setString(5, stateSerializer.contentType());
 				ps.setString(6, checkpointId);
 				ps.setString(7, threadId);
@@ -452,12 +453,14 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 		String placeholders = String.join(", ", Collections.nCopies(checkpointIds.size(), "?"));
 		try (Connection conn = getConnection();
 				PreparedStatement ps = conn.prepareStatement(DELETE_CHECKPOINTS.formatted(placeholders))) {
+			beginCheckpointWrite(conn);
 			int index = 1;
 			for (String checkpointId : checkpointIds) {
 				ps.setString(index++, checkpointId);
 			}
 			ps.setString(index, threadId);
 			ps.executeUpdate();
+			conn.commit();
 		}
 		catch (SQLException ex) {
 			throw new Exception("Unable to delete retained checkpoints", ex);
@@ -468,7 +471,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 	protected void releaseThread(String threadId) throws Exception {
 		Connection conn = null;
 		try (Connection ignored = conn = getConnection()) {
-			conn.setAutoCommit(false);
+			beginCheckpointWrite(conn);
 			try (PreparedStatement ps = conn.prepareStatement(RELEASE_THREAD)) {
 				ps.setString(1, threadId);
 				int rowsAffected = ps.executeUpdate();
@@ -483,6 +486,17 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 			rollback(conn, threadId);
 			throw new Exception("Unable to release checkpoint", ex);
 		}
+	}
+
+	@Override
+	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws SQLException {
+		return acquireJdbcExecutionLease(config, "CURRENT_TIMESTAMP",
+				"DATEADD(SECOND, %d, CURRENT_TIMESTAMP)".formatted(EXECUTION_LEASE_SECONDS));
+	}
+
+	@Override
+	protected Connection openLeaseConnection() throws SQLException {
+		return getConnection();
 	}
 
 	protected Connection getConnection() throws SQLException {

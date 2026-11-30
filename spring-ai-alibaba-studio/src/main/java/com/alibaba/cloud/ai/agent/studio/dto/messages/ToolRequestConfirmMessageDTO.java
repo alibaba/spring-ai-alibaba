@@ -25,11 +25,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Data Transfer Object for AssistantMessage.
- * Provides serialization-friendly representation with default constructor and getters/setters.
+ * Data transfer object for a tool approval request.
  */
 public class ToolRequestConfirmMessageDTO implements MessageDTO {
 
@@ -41,6 +41,14 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 
 	@JsonProperty("metadata")
 	private Map<String, Object> metadata;
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	@JsonProperty("interruptionId")
+	private String interruptionId;
+
+	@JsonInclude(JsonInclude.Include.NON_EMPTY)
+	@JsonProperty("pendingInterruptions")
+	private List<ToolRequestConfirmMessageDTO> pendingInterruptions = List.of();
 
 	@JsonProperty("toolFeedback")
 	private List<ToolFeedback> toolFeedback;
@@ -72,6 +80,10 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 		this();
 		this.content = "";
 		this.metadata = new HashMap<>(interruptionMetadata.metadata().orElse(Map.of()));
+		this.interruptionId = interruptionMetadata.interruptionId().orElse(null);
+		this.pendingInterruptions = interruptionMetadata.pendingInterruptions().stream()
+			.map(ToolRequestConfirmMessageDTO::new)
+			.toList();
 
 		// Convert InterruptionMetadata.ToolFeedback to ToolFeedback
 		if (interruptionMetadata.toolFeedbacks() != null && !interruptionMetadata.toolFeedbacks().isEmpty()) {
@@ -82,6 +94,9 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 				toolFeedback.setName(feedback.getName());
 				toolFeedback.setArguments(feedback.getArguments());
 				toolFeedback.setDescription(feedback.getDescription());
+				toolFeedback.setAllowedDecisions(feedback.getAllowedDecisions().stream()
+						.map(decision -> ToolFeedback.FeedbackResult.valueOf(decision.name())).toList());
+				toolFeedback.setResponse(feedback.getResponse());
 
 				// Convert FeedbackResult
 				if (feedback.getResult() != null) {
@@ -116,25 +131,19 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 				builder.addMetadata(entry.getKey(), entry.getValue());
 			}
 		}
+		if (this.interruptionId != null) {
+			builder.interruptionId(this.interruptionId);
+		}
+		if (this.pendingInterruptions != null) {
+			builder.pendingInterruptions(this.pendingInterruptions.stream()
+				.map(interruption -> interruption.toInterruptionMetadata(nodeId, state))
+				.toList());
+		}
 
 		// Convert ToolFeedback to InterruptionMetadata.ToolFeedback
 		if (this.toolFeedback != null && !this.toolFeedback.isEmpty()) {
 			for (ToolFeedback feedback : this.toolFeedback) {
-				InterruptionMetadata.ToolFeedback.FeedbackResult result =
-						feedback.getResult() != null
-								? InterruptionMetadata.ToolFeedback.FeedbackResult.valueOf(feedback.getResult().name())
-								: InterruptionMetadata.ToolFeedback.FeedbackResult.APPROVED;
-
-				InterruptionMetadata.ToolFeedback interruptionToolFeedback =
-						new InterruptionMetadata.ToolFeedback(
-								feedback.getId(),
-								feedback.getName(),
-								feedback.getArguments(),
-								result,
-								feedback.getDescription()
-						);
-
-				builder.addToolFeedback(interruptionToolFeedback);
+				builder.addToolFeedback(feedback.toGraphFeedback());
 			}
 		}
 
@@ -176,6 +185,14 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 		this.metadata = metadata;
 	}
 
+	public String getInterruptionId() {
+		return interruptionId;
+	}
+
+	public List<ToolRequestConfirmMessageDTO> getPendingInterruptions() {
+		return pendingInterruptions;
+	}
+
 	public List<ToolFeedback> getToolFeedback() {
 		return toolFeedback;
 	}
@@ -211,7 +228,28 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 		@JsonProperty("description")
 		private String description;
 
+		@JsonInclude(JsonInclude.Include.NON_NULL)
+		@JsonProperty("allowedDecisions")
+		private List<FeedbackResult> allowedDecisions;
+
+		@JsonInclude(JsonInclude.Include.NON_NULL)
+		@JsonProperty("response")
+		private String response;
+
 		public ToolFeedback() {
+		}
+
+		public InterruptionMetadata.ToolFeedback toGraphFeedback() {
+			var builder = InterruptionMetadata.ToolFeedback.builder().id(id).name(name)
+					.arguments(arguments).description(description).response(response);
+			if (result != null) {
+				builder.type(result.name());
+			}
+			if (allowedDecisions != null) {
+				builder.allowedDecisions(allowedDecisions.stream()
+						.map(value -> InterruptionMetadata.ToolFeedback.FeedbackResult.valueOf(value.name())).toList());
+			}
+			return builder.build();
 		}
 
 		// Getters and Setters
@@ -256,13 +294,30 @@ public class ToolRequestConfirmMessageDTO implements MessageDTO {
 			this.description = description;
 		}
 
+		public List<FeedbackResult> getAllowedDecisions() {
+			return allowedDecisions;
+		}
+
+		public void setAllowedDecisions(List<FeedbackResult> allowedDecisions) {
+			this.allowedDecisions = allowedDecisions;
+		}
+
+		public String getResponse() {
+			return response;
+		}
+
+		public void setResponse(String response) {
+			this.response = response;
+		}
+
 		/**
 		 * Enum for ToolFeedback result.
 		 */
 		public enum FeedbackResult {
 			APPROVED,
 			REJECTED,
-			EDITED;
+			EDITED,
+			RESPONDED
 		}
 	}
 

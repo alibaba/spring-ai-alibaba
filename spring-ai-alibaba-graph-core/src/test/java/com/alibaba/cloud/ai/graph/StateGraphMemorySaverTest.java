@@ -44,7 +44,6 @@ import static java.lang.String.format;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -162,7 +161,10 @@ public class StateGraphMemorySaverTest {
 
 		var tag = saver.release(runnableConfig);
 
-		assertIterableEquals(checkpoints, tag.checkpoints());
+		assertEquals(checkpoints.stream().map(Checkpoint::getId).toList(),
+				tag.checkpoints().stream().map(Checkpoint::getId).toList());
+		assertEquals(checkpoints.stream().map(Checkpoint::getState).toList(),
+				tag.checkpoints().stream().map(Checkpoint::getState).toList());
 
 		var checkpointsAfterTag = saver.list(runnableConfig);
 		assertTrue(checkpointsAfterTag.isEmpty());

@@ -41,6 +41,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -48,6 +49,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
@@ -90,6 +93,8 @@ public class StateGraph {
 	 * Collection of edges in the graph.
 	 */
 	final Edges edges = new Edges();
+
+	final Map<String, String> parallelJoins = new LinkedHashMap<>();
 
 	/**
 	 * Factory for providing key strategies.
@@ -325,18 +330,35 @@ public class StateGraph {
 	 * exists
 	 */
 	public StateGraph addNode(String id, CompiledGraph subGraph) throws GraphStateException {
-		if (Objects.equals(id, END)) {
-			throw Errors.invalidNodeIdentifier.exception(END);
-		}
+		return addNode(id, new SubCompiledGraphNode(id, subGraph));
+	}
 
-		var node = new SubCompiledGraphNode(id, subGraph);
+	/**
+	 * Adds a compiled subgraph with explicit state keys at its boundary. The child
+	 * receives the selected inputs when it starts and restores its own state when
+	 * resumed. On completion, the parent applies the child's writes to the selected
+	 * output keys using the parent graph's key strategies. An empty set selects no
+	 * state keys in that direction.
+	 * @param id the identifier of the subgraph node
+	 * @param subGraph the compiled subgraph
+	 * @param inputKeys keys to copy from the parent state when the subgraph starts
+	 * @param outputKeys keys whose updates to apply to the parent state
+	 * @return this state graph instance
+	 * @throws GraphStateException if the node identifier is invalid or already exists
+	 */
+	public StateGraph addNode(String id, CompiledGraph subGraph, Set<String> inputKeys, Set<String> outputKeys)
+			throws GraphStateException {
+		return addNode(id, new SubCompiledGraphNode(id, subGraph, inputKeys, outputKeys));
+	}
 
-		if (nodes.elements.contains(node)) {
-			throw Errors.duplicateNodeError.exception(id);
-		}
-
-		nodes.elements.add(node);
-		return this;
+	/**
+	 * Adds a resumable compiled subgraph with custom input and output mapping. The output
+	 * mapper is also applied to each committed write, so it must accept partial child
+	 * updates. Key strategies for the mapped keys are supplied by the parent graph.
+	 */
+	public StateGraph addNode(String id, CompiledGraph subGraph, Function<OverAllState, Map<String, Object>> inputs,
+			UnaryOperator<Map<String, Object>> outputs) throws GraphStateException {
+		return addNode(id, new SubCompiledGraphNode(id, subGraph, inputs, outputs));
 	}
 
 	/**
@@ -416,6 +438,23 @@ public class StateGraph {
 	}
 
 	/**
+	 * Declares where all paths from a parallel fork converge. The join runs once
+	 * after the selected branches complete and their writes have been merged.
+	 * @param forkId source of the static or conditional parallel edges
+	 * @param joinId the shared successor or {@link #END}
+	 * @return this state graph
+	 */
+	public StateGraph addParallelJoin(String forkId, String joinId) {
+		Objects.requireNonNull(forkId, "forkId");
+		Objects.requireNonNull(joinId, "joinId");
+		String previous = parallelJoins.putIfAbsent(forkId, joinId);
+		if (previous != null && !previous.equals(joinId)) {
+			throw new IllegalArgumentException("Parallel fork '%s' already joins at '%s'".formatted(forkId, previous));
+		}
+		return this;
+	}
+
+	/**
 	 * Adds conditional edges to the graph based on the provided condition and mappings.
 	 * @param sourceId the identifier of the source node
 	 * @param condition the command action used to determine the target node
@@ -478,8 +517,8 @@ public class StateGraph {
 	 * Adds conditional edges to the graph that can route to multiple nodes in parallel.
 	 * This method is used when the condition action can return multiple target nodes
 	 * that should be executed in parallel.
-	 * All mapped target nodes must have outgoing edges to the same immediate
-	 * convergence node.
+	 * Mapped nodes with different successors can use {@link #addParallelJoin}
+	 * to declare the convergence point explicitly.
 	 *
 	 * @param sourceId the identifier of the source node
 	 * @param condition the multi-command action used to determine multiple target nodes
@@ -523,6 +562,17 @@ public class StateGraph {
 
 		for (Edge edge : edges.elements) {
 			edge.validate(nodes);
+		}
+		for (var join : parallelJoins.entrySet()) {
+			var fork = edges.edgeBySourceId(join.getKey()).orElseThrow(() ->
+					new GraphStateException("Parallel join references missing fork '" + join.getKey() + "'"));
+			if (!fork.isParallel() && (fork.target().value() == null || !fork.target().value().isMultiCommand())) {
+				throw new GraphStateException("Node '" + join.getKey() + "' has no parallel edge to join");
+			}
+			if (!END.equals(join.getValue()) && !nodes.anyMatchById(join.getValue())) {
+				throw new GraphStateException("Parallel fork '%s' references missing join '%s'"
+						.formatted(join.getKey(), join.getValue()));
+			}
 		}
 	}
 
