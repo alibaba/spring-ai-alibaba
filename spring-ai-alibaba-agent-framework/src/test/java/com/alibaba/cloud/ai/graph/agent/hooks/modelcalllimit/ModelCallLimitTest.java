@@ -64,9 +64,10 @@ public class ModelCallLimitTest {
             agent.invoke("你好，帮我分两次调用weather工具，查询北京和上海的天气");
         }, "第一次调用应该抛出ModelCallLimitExceededException异常");
 
-        // 第二次调用，正常执行，不受之前影响
-        Optional<OverAllState> result2 = agent.invoke("你好");
-        assertTrue(result2.isPresent(), "第二次调用应该返回结果而不是抛出异常");
+        // thread 预算已在上一次调用中消耗，并随 thread 的 checkpoint 持久化，
+        // 因此同一 thread 上的后续调用仍会被拒绝
+        assertThrows(ModelCallLimitExceededException.class, () -> agent.invoke("你好"),
+                "thread limit 已耗尽，第二次调用仍应被拒绝");
     }
 
     @Test
