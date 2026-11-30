@@ -27,16 +27,23 @@ import java.util.concurrent.Executor;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.agent.context.CheckpointContextCompaction;
+import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
+import com.alibaba.cloud.ai.graph.agent.context.ToolResultArchive;
 import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.agent.interceptor.Interceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy;
+import com.alibaba.cloud.ai.graph.agent.model.ModelRoutingPolicy;
+import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.std.SpringAIStateSerializer;
+import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
 import io.micrometer.observation.ObservationRegistry;
 
 import org.springframework.ai.chat.client.ChatClient;
@@ -53,6 +60,9 @@ import org.springframework.ai.tool.resolution.ToolCallbackResolver;
 
 import org.springframework.util.Assert;
 
+import static org.springframework.ai.model.tool.DefaultToolCallingManager.DEFAULT_MAX_CALLS_PER_TOOL;
+import static org.springframework.ai.model.tool.DefaultToolCallingManager.DEFAULT_MAX_TOTAL_TOOL_CALLS;
+
 public abstract class Builder {
 
 	protected String name;
@@ -63,17 +73,27 @@ public abstract class Builder {
 
 	protected String systemPrompt;
 
+	protected CheckpointContextCompaction checkpointContextCompaction;
+
 	// Provide customized template renderer instance, for example
 	// SaaStTemplateRenderer.builder().startDelimiterToken("{{").endDelimiterToken("}}").build()
 	protected TemplateRenderer templateRenderer;
 
 	protected ChatModel model;
 
+	protected ModelRoutingPolicy modelRoutingPolicy;
+
 	protected ChatOptions chatOptions;
+
+	protected ContextWindowPolicy contextWindowPolicy;
+
+	protected ToolResultArchive toolResultArchive;
 
 	protected ChatClient chatClient;
 
 	protected List<ToolCallback> tools = new ArrayList<>();
+
+	protected DeferredToolCatalog deferredToolCatalog;
 
 	protected List<ToolCallbackProvider> toolCallbackProviders = new ArrayList<>();
 
@@ -82,6 +102,8 @@ public abstract class Builder {
 	protected ToolCallbackResolver resolver;
 
 	protected ToolExecutionExceptionProcessor toolExecutionExceptionProcessor;
+
+	protected ToolPermissionPolicy toolPermissionPolicy;
 
 	protected Map<String, Object> toolContext = new HashMap<>();
 
@@ -100,6 +122,10 @@ public abstract class Builder {
 	protected boolean includeContents = true;
 	protected boolean returnReasoningContents;
 
+	// Register AssistantMessageSanitizerInterceptor by default to keep tool-calling
+	// AssistantMessages with null text compatible with strict DeepSeek-compatible backends.
+	protected boolean assistantMessageSanitizerEnabled = true;
+
 	protected String outputKey;
 
 	protected KeyStrategy outputKeyStrategy;
@@ -109,6 +135,10 @@ public abstract class Builder {
 
 	protected String outputSchema;
 	protected Class<?> outputType;
+
+	protected StructuredOutputStrategy structuredOutputStrategy = StructuredOutputStrategy.AUTO;
+
+	protected int structuredOutputMaxRetries = 2;
 
 	protected ObservationRegistry observationRegistry;
 
@@ -127,6 +157,9 @@ public abstract class Builder {
 	protected int maxParallelTools = 5;
 	protected Duration toolExecutionTimeout = Duration.ofMinutes(5);
 	protected boolean wrapSyncToolsAsAsync = false;
+	protected int maxCallsPerTool = DEFAULT_MAX_CALLS_PER_TOOL;
+	protected int maxTotalToolCalls = DEFAULT_MAX_TOTAL_TOOL_CALLS;
+	protected boolean dynamicTools;
 
 	public Builder name(String name) {
 		this.name = name;
@@ -141,6 +174,12 @@ public abstract class Builder {
 
 	public Builder model(ChatModel model) {
 		this.model = model;
+		return this;
+	}
+
+	/** Selects a model once per execution and persists the route for checkpoint resume. */
+	public Builder modelRouting(ModelRoutingPolicy policy) {
+		this.modelRoutingPolicy = Objects.requireNonNull(policy, "model routing policy must not be null");
 		return this;
 	}
 
@@ -160,6 +199,12 @@ public abstract class Builder {
 		Assert.notNull(tools, "tools cannot be null");
 		Assert.noNullElements(tools, "tools cannot contain null elements");
 		this.tools.addAll(List.of(tools));
+		return this;
+	}
+
+	/** Adds tools that become available after the model discovers and loads them. */
+	public Builder deferredTools(DeferredToolCatalog catalog) {
+		this.deferredToolCatalog = Objects.requireNonNull(catalog, "deferred tool catalog must not be null");
 		return this;
 	}
 
@@ -191,6 +236,12 @@ public abstract class Builder {
 
 	public Builder toolExecutionExceptionProcessor(ToolExecutionExceptionProcessor toolExecutionExceptionProcessor) {
 		this.toolExecutionExceptionProcessor = toolExecutionExceptionProcessor;
+		return this;
+	}
+
+	/** Sets the authorization policy for tool calls dispatched by this agent. */
+	public Builder toolPermissionPolicy(ToolPermissionPolicy policy) {
+		this.toolPermissionPolicy = Objects.requireNonNull(policy, "tool permission policy");
 		return this;
 	}
 
@@ -234,6 +285,17 @@ public abstract class Builder {
 		return this;
 	}
 
+	/**
+	 * Summarizes completed turns for the model while retaining the full message history.
+	 * Use a durable checkpoint saver to restore summaries after a restart.
+	 * @param compaction the checkpoint compaction policy
+	 * @return this builder instance
+	 */
+	public Builder checkpointContextCompaction(CheckpointContextCompaction compaction) {
+		this.checkpointContextCompaction = Objects.requireNonNull(compaction, "compaction must not be null");
+		return this;
+	}
+
 	public Builder templateRenderer(TemplateRenderer templateRenderer) {
 		this.templateRenderer = templateRenderer;
 		return this;
@@ -269,6 +331,21 @@ public abstract class Builder {
 		return this;
 	}
 
+	/** Selects the output strategy. AUTO prefers native JSON Schema, then a result tool, then a prompt. */
+	public Builder structuredOutputStrategy(StructuredOutputStrategy strategy) {
+		this.structuredOutputStrategy = Objects.requireNonNull(strategy, "Structured output strategy is required");
+		return this;
+	}
+
+	/** Sets the number of additional model attempts after an invalid structured answer. */
+	public Builder structuredOutputMaxRetries(int maxRetries) {
+		if (maxRetries < 0) {
+			throw new IllegalArgumentException("Structured output retries must be non-negative");
+		}
+		this.structuredOutputMaxRetries = maxRetries;
+		return this;
+	}
+
 	public Builder includeContents(boolean includeContents) {
 		this.includeContents = includeContents;
 		return this;
@@ -276,6 +353,43 @@ public abstract class Builder {
 
 	public Builder returnReasoningContents(boolean returnReasoningContents) {
 		this.returnReasoningContents = returnReasoningContents;
+		return this;
+	}
+
+	/**
+	 * Enables or disables the default {@code AssistantMessageSanitizerInterceptor}.
+	 * <p>
+	 * When enabled (the default), tool-calling {@code AssistantMessage}s whose text content
+	 * is {@code null} are rewritten with an empty-string content before being sent back to
+	 * the model. This keeps the serialized request compatible with strict
+	 * DeepSeek-compatible backends that reject assistant messages without a {@code content}
+	 * field. Disable this if you need the literal {@code "content": null} form once it is
+	 * supported upstream in Spring AI.
+	 * @param assistantMessageSanitizerEnabled true to register the sanitizer (default), false to disable it
+	 * @return this builder instance
+	 */
+	public Builder assistantMessageSanitizerEnabled(boolean assistantMessageSanitizerEnabled) {
+		this.assistantMessageSanitizerEnabled = assistantMessageSanitizerEnabled;
+		return this;
+	}
+
+	/**
+	 * Enables input budgeting and context-window recovery for this agent's model requests.
+	 * @param policy the context window policy
+	 * @return this builder instance
+	 */
+	public Builder contextWindowPolicy(ContextWindowPolicy policy) {
+		this.contextWindowPolicy = Objects.requireNonNull(policy, "policy must not be null");
+		return this;
+	}
+
+	/**
+	 * Archives oversized tool results and exposes a scoped page-reading tool.
+	 * @param archive the archive policy and backing store
+	 * @return this builder instance
+	 */
+	public Builder toolResultArchive(ToolResultArchive archive) {
+		this.toolResultArchive = Objects.requireNonNull(archive, "archive must not be null");
 		return this;
 	}
 
@@ -421,6 +535,16 @@ public abstract class Builder {
 	 */
 	public Builder toolExecutionTimeout(Duration timeout) {
 		this.toolExecutionTimeout = Objects.requireNonNull(timeout, "timeout cannot be null");
+		return this;
+	}
+
+	/**
+	 * Sets the per-tool and total tool dispatch limits for each agent turn.
+	 */
+	public Builder toolCallLimits(int maxCallsPerTool, int maxTotalToolCalls) {
+		Assert.isTrue(maxCallsPerTool > 0 && maxTotalToolCalls > 0, "Tool call limits must be greater than zero");
+		this.maxCallsPerTool = maxCallsPerTool;
+		this.maxTotalToolCalls = maxTotalToolCalls;
 		return this;
 	}
 

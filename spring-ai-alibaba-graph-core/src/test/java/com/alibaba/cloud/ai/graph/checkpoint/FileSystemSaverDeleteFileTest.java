@@ -36,7 +36,7 @@ public class FileSystemSaverDeleteFileTest {
 	@Test
 	public void deleteFileShouldRemoveExistingCheckpoint() throws Exception {
 		Path root = Files.createTempDirectory("checkpoint");
-		FileSystemSaver saver = FileSystemSaver.builder()
+		FileSystemSaver saver = FileSystemSaver.builder().managedCheckpoints(false)
 				.targetFolder(root)
 				.stateSerializer(new ObjectStreamStateSerializer(OverAllState::new))
 				.build();

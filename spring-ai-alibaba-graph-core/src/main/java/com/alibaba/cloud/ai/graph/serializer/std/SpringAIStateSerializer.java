@@ -40,18 +40,27 @@ public class SpringAIStateSerializer extends ObjectStreamStateSerializer {
 	 * types.
 	 */
 	public SpringAIStateSerializer(AgentStateFactory<OverAllState> stateFactory) {
+		this(stateFactory, true);
+	}
+
+	/**
+	 * Configures binary writes while keeping both system-message formats readable.
+	 * @param stateFactory factory for reconstructed graph states
+	 * @param writeSystemMetadata whether to include system metadata in new writes.
+	 * Disable while released 2.1.0.0 readers still share the checkpoint store.
+	 */
+	public SpringAIStateSerializer(AgentStateFactory<OverAllState> stateFactory, boolean writeSystemMetadata) {
 		super(stateFactory);
 
-		mapper().register(Message.class, new MessageSerializer());
+		mapper().register(Message.class, new MessageSerializer(writeSystemMetadata));
 		mapper().register(AssistantMessage.ToolCall.class, new ToolCallSerializer());
 		mapper().register(ToolResponseMessage.ToolResponse.class, new ToolResponseSerializer());
 		mapper().register(StreamingOutput.class, new StreamingOutputSerializer());
 
 		// Conditionally register DeepSeekAssistantMessage serializer if available
 		registerDeepSeekSupportIfAvailable();
-        registerZhiPuAIStateSupportIfAvailable();
-
-    }
+		registerZhiPuAISupportIfAvailable();
+	}
 
 	/**
 	 * Conditionally registers DeepSeekAssistantMessage support if the class is available on the classpath.
@@ -70,14 +79,19 @@ public class SpringAIStateSerializer extends ObjectStreamStateSerializer {
 		}
 	}
 
-    private void registerZhiPuAIStateSupportIfAvailable() {
-        try {
-            Class<?> zhiPuAIClass = Class.forName("org.springframework.ai.zhipuai.ZhiPuAiAssistantMessage");
-            ZhiPuAIAssistantMessageSerializer serializer = new ZhiPuAIAssistantMessageSerializer();
-            mapper().register(zhiPuAIClass, serializer);
-        } catch (ClassNotFoundException | IllegalStateException e) {
-
-        }
-    }
+	/**
+	 * Conditionally registers ZhiPuAiAssistantMessage support if the class is available
+	 * on the classpath. Spring AI 2.0 no longer exposes this module in the default
+	 * dependency set, so registration must not introduce a hard dependency.
+	 */
+	private void registerZhiPuAISupportIfAvailable() {
+		try {
+			Class<?> zhiPuAIClass = Class.forName("org.springframework.ai.zhipuai.ZhiPuAiAssistantMessage");
+			mapper().register(zhiPuAIClass, new ZhiPuAIAssistantMessageSerializer());
+		}
+		catch (ClassNotFoundException | LinkageError | IllegalStateException e) {
+			// ZhiPuAiAssistantMessage is optional; skip registration when the module is absent.
+		}
+	}
 
 }

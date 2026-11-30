@@ -15,14 +15,17 @@
  */
 package com.alibaba.cloud.ai.graph.executor;
 
-import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.GraphResponse;
+import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 
 import reactor.core.publisher.Flux;
 
 import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -53,22 +56,28 @@ public abstract class BaseGraphExecutor {
 			AtomicReference<Object> resultValue) {
 		return Flux.defer(() -> {
 			try {
-				if (context.getCompiledGraph().compileConfig.releaseThread()
+				var branchMetadata = context.branchCompletionMetadata();
+				if (!context.isParallelBranch() && context.getCompiledGraph().compileConfig.releaseThread()
 						&& context.getCompiledGraph().compileConfig.checkpointSaver().isPresent()) {
 					BaseCheckpointSaver.Tag tag = context
 						.getCompiledGraph().compileConfig.checkpointSaver()
 						.get()
 						.release(context.getConfig());
-					resultValue.set(tag);
+					resultValue.set(context.isEmbeddedRun() ? completionState(context) : tag);
 				} else {
-					resultValue.set(new HashMap<>(context.getOverallState().data()));
+					resultValue.set(completionState(context));
 				}
-				return Flux.just(GraphResponse.done(resultValue.get()));
+				return Flux.just(GraphResponse.done(resultValue.get(), branchMetadata));
 			}
 			catch (Exception e) {
 				return Flux.just(GraphResponse.error(e));
 			}
 		});
+	}
+
+	private Map<String, Object> completionState(GraphRunnerContext context) {
+		var data = context.getOverallState().data();
+		return data instanceof CheckpointStateValues ? SerializationUtils.deepCopyMap(data) : new HashMap<>(data);
 	}
 
 }

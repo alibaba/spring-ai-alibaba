@@ -32,6 +32,10 @@ import com.alibaba.cloud.ai.graph.store.StoreItem;
 import com.alibaba.cloud.ai.graph.store.stores.MemoryStore;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 
 import java.util.HashMap;
 import java.util.List;
@@ -71,10 +75,10 @@ public class MemoryExample {
 			List<Map<String, String>> messages =
 					(List<Map<String, String>>) state.value("messages").orElse(List.of());
 
-			// 使用 ChatClient 调用 AI 模型
+			// 将检查点恢复出的完整历史传给模型，而不是只发送当前轮消息
 			ChatClient chatClient = chatClientBuilder.build();
 			String response = chatClient.prompt()
-					.user(messages.get(messages.size() - 1).get("content"))
+					.messages(toChatMessages(messages))
 					.call()
 					.content();
 
@@ -113,10 +117,26 @@ public class MemoryExample {
 		System.out.println("Short-term memory example executed");
 	}
 
+	static List<Message> toChatMessages(List<Map<String, String>> messages) {
+		return messages.stream()
+				.map(MemoryExample::toChatMessage)
+				.toList();
+	}
+
+	private static Message toChatMessage(Map<String, String> message) {
+		String content = message.get("content");
+		return switch (message.get("role")) {
+			case "user" -> new UserMessage(content);
+			case "assistant" -> new AssistantMessage(content);
+			case "system" -> new SystemMessage(content);
+			default -> throw new IllegalArgumentException("Unsupported message role: " + message.get("role"));
+		};
+	}
+
 	/**
 	 * 示例 2: 使用 Store 实现长期内存
 	 */
-	public static void longTermMemoryWithDatabase() throws GraphStateException {
+	public static void readUserProfile() throws GraphStateException {
 		// 在节点中使用 Store 存储用户信息
 		var userProfileNode = com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async((state, config) -> {
 			String userId = (String) state.value("userId").orElse("");
@@ -179,7 +199,7 @@ public class MemoryExample {
 	/**
 	 * 示例 3: 使用 Store 缓存实现长期内存
 	 */
-	public static void longTermMemoryWithRedis() throws GraphStateException {
+	public static void cacheWithStore() throws GraphStateException {
 		var cacheNode = com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async((state, config) -> {
 			String key = (String) state.value("cacheKey").orElse("");
 
@@ -375,12 +395,12 @@ public class MemoryExample {
 
 			// 示例 2: 使用 Store 实现长期内存
 			System.out.println("示例 2: 使用 Store 实现长期内存");
-			longTermMemoryWithDatabase();
+			readUserProfile();
 			System.out.println();
 
 			// 示例 3: 使用 Store 缓存实现长期内存
 			System.out.println("示例 3: 使用 Store 缓存实现长期内存");
-			longTermMemoryWithRedis();
+			cacheWithStore();
 			System.out.println();
 
 			// 示例 4: 结合短期和长期内存（需要 ChatClient）
@@ -397,4 +417,3 @@ public class MemoryExample {
 		}
 	}
 }
-

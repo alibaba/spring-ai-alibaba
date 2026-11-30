@@ -33,7 +33,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
@@ -195,7 +199,7 @@ public class ReactDumpMessageTest {
 
         // 注册 ReadSkillTool，让 LLM 能按需调用 read_skill 读取完整 Skill 内容
         if (skillComponents.readSkillToolCallback != null) {
-            requestSpec.toolCallbacks(skillComponents.readSkillToolCallback);
+            requestSpec.tools(skillComponents.readSkillToolCallback);
         }
 
         // 使用 stream().content() 模式，Spring AI 自动处理 tool call

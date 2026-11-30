@@ -21,11 +21,11 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 
-import java.nio.file.Paths;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -208,10 +208,12 @@ public class ListFilesTool implements BiFunction<String, ToolContext, String> {
 	}
 
 	public static ToolCallback createListFilesToolCallback(String description) {
-		return FunctionToolCallback.builder("ls", new ListFilesTool())
-				.description(description)
-				.inputType(String.class)
-				.build();
+		var tool = new ListFilesTool();
+		return FunctionToolCallback.builder("ls", (Input input, ToolContext context) ->
+				tool.apply(input.path(), context)).description(description).inputType(Input.class).build();
 	}
+	private record Input(@ToolParam(description = "The directory path to list") String path) {
+	}
+
 }
 

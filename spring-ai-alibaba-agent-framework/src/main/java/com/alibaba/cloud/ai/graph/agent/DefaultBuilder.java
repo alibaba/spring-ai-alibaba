@@ -15,33 +15,37 @@
  */
 package com.alibaba.cloud.ai.graph.agent;
 
+import com.alibaba.cloud.ai.graph.agent.context.ToolResultArchive;
+
+import com.alibaba.cloud.ai.graph.agent.extension.interceptor.AssistantMessageSanitizerInterceptor;
 import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.agent.interceptor.Interceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
 import com.alibaba.cloud.ai.graph.agent.node.AgentLlmNode;
 import com.alibaba.cloud.ai.graph.agent.node.AgentToolNode;
+import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
+import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 import io.micrometer.observation.ObservationRegistry;
 import org.apache.commons.collections4.CollectionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Flux;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.DefaultChatClient.DefaultChatClientRequestSpec;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
-import org.springframework.ai.converter.BeanOutputConverter;
-import org.springframework.ai.model.ModelOptionsUtils;
-import org.springframework.ai.converter.FormatProvider;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
-
 import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProcessor;
-
 import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -62,14 +66,16 @@ public class DefaultBuilder extends Builder {
 		}
 
 		// Validate either chatClient or model is provided
-		if (chatClient == null && model == null) {
+		ChatModel defaultModel = model == null && this.modelRoutingPolicy != null
+				? this.modelRoutingPolicy.defaultTarget().model() : model;
+		if (chatClient == null && defaultModel == null) {
 			throw new IllegalArgumentException("Either chatClient or model must be provided");
 		}
 
 		// Get source options from ChatClient (when provided) or from ChatModel (when building from model).
 		ChatOptions sourceOptions = (chatClient != null)
 				? getChatClientDefaultOptions(chatClient)
-				: getChatModelDefaultOptions(model);
+				: getChatModelDefaultOptions(defaultModel);
 		ChatOptions effectiveOptions = mergeSourceOptionsWithAgentOptions(sourceOptions, this.chatOptions);
 		ObservationRegistry effectiveObservationRegistry = this.observationRegistry;
 		if (effectiveObservationRegistry == null && this.compileConfig != null) {
@@ -80,20 +86,29 @@ public class DefaultBuilder extends Builder {
 		}
 
 		if (chatClient == null) {
-			ChatClient.Builder clientBuilder = ChatClient.builder(model,
+			ChatModel effectiveModel = withDefaultOptions(defaultModel, effectiveOptions);
+			ChatClient.Builder clientBuilder = ChatClient.builder(effectiveModel,
 					effectiveObservationRegistry,
 					this.customObservationConvention, this.advisorObservationConvention);
-			if (effectiveOptions != null) {
-				clientBuilder.defaultOptions(effectiveOptions);
+			if (effectiveOptions != null && effectiveModel == defaultModel) {
+				clientBuilder.defaultOptions(effectiveOptions.mutate());
 			}
 			chatClient = clientBuilder.build();
 		} else {
-			chatClient = chatClient.mutate().defaultOptions(effectiveOptions).build();
+			dynamicTools = true;
+			ChatClient.Builder chatClientBuilder = chatClient.mutate();
+			boolean optionsAppliedToModel = replaceChatClientBuilderModelOptions(chatClientBuilder, effectiveOptions);
+			if (effectiveOptions != null && !optionsAppliedToModel) {
+				chatClientBuilder.defaultOptions(effectiveOptions.mutate());
+			}
+			chatClient = chatClientBuilder.build();
 		}
 
 		AgentLlmNode.Builder llmNodeBuilder = AgentLlmNode.builder()
 				.agentName(this.name)
 				.chatOptions(effectiveOptions)
+				.contextWindowPolicy(this.contextWindowPolicy)
+				.modelRouting(this.modelRoutingPolicy)
 				.chatClient(chatClient);
 
 		if (outputKey != null && !outputKey.isEmpty()) {
@@ -104,6 +119,8 @@ public class DefaultBuilder extends Builder {
 			llmNodeBuilder.systemPrompt(systemPrompt);
 		}
 
+		llmNodeBuilder.checkpointContextCompaction(this.checkpointContextCompaction);
+
 		if (templateRenderer != null) {
 			llmNodeBuilder.templateRenderer(templateRenderer);
     }
@@ -112,22 +129,46 @@ public class DefaultBuilder extends Builder {
 			llmNodeBuilder.instruction(instruction);
 		}
 
-		String outputSchema = null;
-		if (StringUtils.hasLength(this.outputSchema) ) {
-			outputSchema = this.outputSchema;
-		} else if (this.outputType != null) {
-			FormatProvider formatProvider = new BeanOutputConverter<>(this.outputType);
-			outputSchema = formatProvider.getFormat();
-		}
-
-		if (StringUtils.hasLength(outputSchema)) {
-			llmNodeBuilder.outputSchema(outputSchema);
-		}
+		var structuredOutput = StructuredOutputFormat.from(this.outputSchema, this.outputType,
+				this.structuredOutputStrategy, this.structuredOutputMaxRetries);
+		llmNodeBuilder.outputSchema(this.outputSchema).structuredOutput(structuredOutput);
 		
 		separateInterceptorsByType();
+
+		registerDefaultModelInterceptors();
+
+		var defaultRequest = chatClient.prompt();
+		List<ToolCallback> clientTools = defaultRequest instanceof DefaultChatClientRequestSpec spec
+				? spec.getToolCallbacks() : List.of();
+		List<ToolCallback> allTools = ToolCallbackUtils.deduplicateByName(gatherLocalTools(),
+				effectiveOptions instanceof ToolCallingChatOptions options ? options.getToolCallbacks() : null,
+				clientTools);
+		if (structuredOutput != null && allTools.stream().anyMatch(
+				tool -> StructuredOutputFormat.RESULT_TOOL_NAME.equals(tool.getToolDefinition().name()))) {
+			throw new IllegalArgumentException("Tool name is reserved for structured output: "
+					+ StructuredOutputFormat.RESULT_TOOL_NAME);
+		}
+		if (this.toolResultArchive != null) {
+			if (allTools.stream().anyMatch(tool -> ToolResultArchive.READ_TOOL_NAME.equals(tool.getToolDefinition().name()))) {
+				throw new IllegalArgumentException("Tool name is reserved by the result archive: "
+						+ ToolResultArchive.READ_TOOL_NAME);
+			}
+			allTools = new ArrayList<>(allTools);
+			allTools.add(this.toolResultArchive.createReadTool(this.name));
+		}
 		
-		List<ToolCallback> allTools = gatherLocalTools();
-		
+		if (this.deferredToolCatalog != null) {
+			for (ToolCallback tool : allTools) {
+				String name = tool.getToolDefinition().name();
+				if (DeferredToolCatalog.DISCOVERY_TOOLS.contains(name) || this.deferredToolCatalog.names().contains(name)) {
+					throw new IllegalArgumentException("Duplicate deferred tool name: " + name);
+				}
+			}
+			allTools = new ArrayList<>(allTools);
+			allTools.addAll(this.deferredToolCatalog.discoveryTools(this.name));
+			llmNodeBuilder.deferredToolCatalog(this.deferredToolCatalog);
+		}
+
 		// Set combined tools to LLM node
 		if (CollectionUtils.isNotEmpty(allTools)) {
 			llmNodeBuilder.toolCallbacks(Collections.unmodifiableList(allTools));
@@ -144,8 +185,12 @@ public class DefaultBuilder extends Builder {
 		AgentToolNode.Builder toolBuilder = AgentToolNode.builder()
 				.agentName(this.name)
 				.observationRegistry(effectiveObservationRegistry)
+				.toolPermissionPolicy(this.toolPermissionPolicy)
+				.toolResultArchive(this.toolResultArchive)
+				.deferredToolCatalog(this.deferredToolCatalog)
 				.parallelToolExecution(this.parallelToolExecution)
 				.maxParallelTools(this.maxParallelTools)
+				.toolCallLimits(this.maxCallsPerTool, this.maxTotalToolCalls)
 				.toolExecutionTimeout(this.toolExecutionTimeout)
 				.wrapSyncToolsAsAsync(this.wrapSyncToolsAsAsync);
 
@@ -176,6 +221,30 @@ public class DefaultBuilder extends Builder {
 		return new ReactAgent(llmNode, toolNode, buildConfig(), this);
 	}
 	
+	/**
+	 * Register framework-provided model interceptors that are enabled by default.
+	 * <p>
+	 * The {@link AssistantMessageSanitizerInterceptor} is appended last so it sits innermost
+	 * in the interceptor chain (closest to the model call). This way it normalizes the message
+	 * list only after any user-configured interceptors have run, right before the request is
+	 * sent to the model. Registration is skipped when disabled via
+	 * {@link Builder#assistantMessageSanitizerEnabled(boolean)} or when an interceptor with the
+	 * same name is already present.
+	 */
+	protected void registerDefaultModelInterceptors() {
+		if (!this.assistantMessageSanitizerEnabled) {
+			return;
+		}
+		if (modelInterceptors == null) {
+			modelInterceptors = new ArrayList<>();
+		}
+		boolean alreadyPresent = modelInterceptors.stream()
+				.anyMatch(interceptor -> AssistantMessageSanitizerInterceptor.class.equals(interceptor.getClass()));
+		if (!alreadyPresent) {
+			modelInterceptors.add(AssistantMessageSanitizerInterceptor.builder().build());
+		}
+	}
+
 	/**
 	 * Separate unified interceptors by type into modelInterceptors and toolInterceptors.
 	 */
@@ -322,10 +391,8 @@ public class DefaultBuilder extends Builder {
 
 	/**
 	 * Merge source options (from ChatModel or ChatClient) with agent-level chatOptions.
-	 * Agent-level options take precedence. Uses ModelOptionsUtils.merge with the source
-	 * options type as the target.
+	 * Agent-level options take precedence.
 	 */
-	@SuppressWarnings("unchecked")
 	private static ChatOptions mergeSourceOptionsWithAgentOptions(ChatOptions sourceOptions,
 			ChatOptions agentOptions) {
 		if (sourceOptions == null) {
@@ -335,18 +402,23 @@ public class DefaultBuilder extends Builder {
 			return sourceOptions;
 		}
 		Class<?> sourceOptionsClass = sourceOptions.getClass();
-		if (sourceOptionsClass == agentOptions.getClass()) {
+		Class<?> agentOptionsClass = agentOptions.getClass();
+		if (sourceOptionsClass != agentOptionsClass && !sourceOptionsClass.isAssignableFrom(agentOptionsClass)) {
 			logger.warn(
 					"chatOptions type ({}) should be consistent with the default options type ({}) from ChatModel/ChatClient for proper merging.",
 					agentOptions.getClass().getName(), sourceOptionsClass.getName());
 		}
-//		Class<ChatOptions> targetClass = (Class<ChatOptions>) sourceOptionsClass;
-//		ChatOptions agentAsSourceType = ModelOptionsUtils.copyToTarget(agentOptions, ChatOptions.class, targetClass);
-		return (ChatOptions) ModelOptionsUtils.merge(agentOptions, sourceOptions, sourceOptionsClass);
+		if (isObservationMetadataAware(agentOptions)) {
+			ChatOptions.Builder<?> agentOptionsBuilder = agentOptions.mutate();
+			agentOptionsBuilder.combineWith(sourceOptions.mutate());
+			agentOptionsBuilder.combineWith(agentOptions.mutate());
+			return agentOptionsBuilder.build();
+		}
+		return sourceOptions.mutate().combineWith(agentOptions.mutate()).build();
 	}
 
 	/**
-	 * Get the default ChatOptions from a ChatModel via reflection (e.g. {@code getDefaultOptions()}).
+	 * Get the default ChatOptions from a ChatModel.
 	 * @param model the ChatModel instance (may be null)
 	 * @return the model's default options, or null if not set or reflection fails
 	 */
@@ -354,28 +426,17 @@ public class DefaultBuilder extends Builder {
 		if (model == null) {
 			return null;
 		}
-		try {
-			Method m = model.getClass().getMethod("getDefaultOptions");
-			Object o = m.invoke(model);
-			return o instanceof ChatOptions ? (ChatOptions) o : null;
-		}
-		catch (ReflectiveOperationException e) {
-			if (logger.isDebugEnabled()) {
-				logger.debug("Could not read default options from ChatModel via reflection: {}", e.getMessage());
-			}
-			return null;
-		}
+		return model.getOptions();
 	}
 
 	/**
 	 * Get the default ChatOptions from a ChatClient via reflection (ChatClient does not expose
-	 * them publicly). Reads {@code defaultChatClientRequest.chatOptions} from the client.
-	 * The options obtained here are the same as (consistent with) the default options in the
-	 * ChatModel backing this ChatClient.
+	 * them publicly). Spring AI applies the request options customizer on top of the backing
+	 * ChatModel options; mirror that behavior here so a partial customizer does not replace model
+	 * defaults.
 	 * @param chatClient the ChatClient instance
 	 * @return the client's default options, or null if not set or reflection fails
 	 */
-	@SuppressWarnings("unchecked")
 	private static ChatOptions getChatClientDefaultOptions(ChatClient chatClient) {
 		try {
 			Field defaultRequestField = chatClient.getClass().getDeclaredField("defaultChatClientRequest");
@@ -384,10 +445,21 @@ public class DefaultBuilder extends Builder {
 			if (defaultChatClientRequest == null) {
 				return null;
 			}
-			Field chatOptionsField = defaultChatClientRequest.getClass().getDeclaredField("chatOptions");
-			chatOptionsField.setAccessible(true);
-			Object options = chatOptionsField.get(defaultChatClientRequest);
-			return options instanceof ChatOptions ? (ChatOptions) options : null;
+			Field chatModelField = defaultChatClientRequest.getClass().getDeclaredField("chatModel");
+			chatModelField.setAccessible(true);
+			Object chatModel = chatModelField.get(defaultChatClientRequest);
+			ChatOptions modelOptions = chatModel instanceof ChatModel model ? model.getOptions() : null;
+
+			Field optionsCustomizerField = defaultChatClientRequest.getClass().getDeclaredField("optionsCustomizer");
+			optionsCustomizerField.setAccessible(true);
+			Object optionsCustomizer = optionsCustomizerField.get(defaultChatClientRequest);
+			if (!(optionsCustomizer instanceof ChatOptions.Builder<?> builder)) {
+				return modelOptions;
+			}
+			if (modelOptions == null) {
+				return builder.clone().build();
+			}
+			return mergeSourceOptionsWithAgentOptionsBuilder(modelOptions, builder.clone());
 		}
 		catch (NoSuchFieldException | IllegalAccessException e) {
 			if (logger.isDebugEnabled()) {
@@ -395,6 +467,114 @@ public class DefaultBuilder extends Builder {
 			}
 			return null;
 		}
+	}
+
+	private static ChatOptions mergeSourceOptionsWithAgentOptionsBuilder(ChatOptions sourceOptions,
+			ChatOptions.Builder<?> agentOptionsBuilder) {
+		if (isObservationMetadataAwareBuilder(agentOptionsBuilder)) {
+			ChatOptions.Builder<?> metadataBuilder = agentOptionsBuilder.clone();
+			metadataBuilder.combineWith(sourceOptions.mutate());
+			metadataBuilder.combineWith(agentOptionsBuilder.clone());
+			return metadataBuilder.build();
+		}
+		return sourceOptions.mutate().combineWith(agentOptionsBuilder.clone()).build();
+	}
+
+	private static ChatModel withDefaultOptions(ChatModel chatModel, ChatOptions effectiveOptions) {
+		if (chatModel == null || effectiveOptions == null || !isObservationMetadataAware(effectiveOptions)) {
+			return chatModel;
+		}
+		if (chatModel.getOptions() == effectiveOptions) {
+			return chatModel;
+		}
+		return new OptionsOverrideChatModel(chatModel, effectiveOptions);
+	}
+
+	private static boolean replaceChatClientBuilderModelOptions(ChatClient.Builder chatClientBuilder,
+			ChatOptions effectiveOptions) {
+		if (effectiveOptions == null || !isObservationMetadataAware(effectiveOptions)) {
+			return false;
+		}
+		try {
+			Field defaultRequestField = chatClientBuilder.getClass().getDeclaredField("defaultRequest");
+			defaultRequestField.setAccessible(true);
+			Object defaultChatClientRequest = defaultRequestField.get(chatClientBuilder);
+			if (defaultChatClientRequest == null) {
+				return false;
+			}
+			Field chatModelField = defaultChatClientRequest.getClass().getDeclaredField("chatModel");
+			chatModelField.setAccessible(true);
+			Object chatModel = chatModelField.get(defaultChatClientRequest);
+			if (chatModel instanceof ChatModel model) {
+				chatModelField.set(defaultChatClientRequest, withDefaultOptions(model, effectiveOptions));
+				Field optionsCustomizerField = defaultChatClientRequest.getClass().getDeclaredField("optionsCustomizer");
+				optionsCustomizerField.setAccessible(true);
+				optionsCustomizerField.set(defaultChatClientRequest, null);
+				return true;
+			}
+		}
+		catch (NoSuchFieldException | IllegalAccessException | RuntimeException e) {
+			if (logger.isDebugEnabled()) {
+				logger.debug("Could not override default ChatClient model options via reflection: {}", e.getMessage());
+			}
+		}
+		return false;
+	}
+
+	private static boolean isObservationMetadataAware(ChatOptions chatOptions) {
+		if (chatOptions == null) {
+			return false;
+		}
+		try {
+			chatOptions.getClass().getMethod("getObservationMetadata");
+			chatOptions.getClass().getMethod("setObservationMetadata", java.util.Map.class);
+			return true;
+		}
+		catch (NoSuchMethodException e) {
+			return false;
+		}
+	}
+
+	private static boolean isObservationMetadataAwareBuilder(ChatOptions.Builder<?> builder) {
+		Class<?> builderClass = builder.getClass();
+		while (builderClass != null) {
+			try {
+				builderClass.getDeclaredField("observationMetadata");
+				return true;
+			}
+			catch (NoSuchFieldException e) {
+				builderClass = builderClass.getSuperclass();
+			}
+		}
+		return false;
+	}
+
+	private static final class OptionsOverrideChatModel implements ChatModel {
+
+		private final ChatModel delegate;
+
+		private final ChatOptions options;
+
+		private OptionsOverrideChatModel(ChatModel delegate, ChatOptions options) {
+			this.delegate = delegate;
+			this.options = options;
+		}
+
+		@Override
+		public ChatOptions getOptions() {
+			return this.options;
+		}
+
+		@Override
+		public ChatResponse call(Prompt prompt) {
+			return this.delegate.call(prompt);
+		}
+
+		@Override
+		public Flux<ChatResponse> stream(Prompt prompt) {
+			return this.delegate.stream(prompt);
+		}
+
 	}
 
 }

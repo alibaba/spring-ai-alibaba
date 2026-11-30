@@ -25,6 +25,7 @@ import io.micrometer.context.ContextRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.contextpropagation.ObservationThreadLocalAccessor;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +52,10 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link GraphObservationAutoConfiguration}.
@@ -71,6 +75,7 @@ class GraphObservationAutoConfigurationTest {
 	@BeforeEach
 	void setUpFunctionalTests() {
 		functionalTestObservationRegistry = ObservationRegistry.create();
+		functionalTestObservationRegistry.observationConfig().observationHandler(new SimpleHandler());
 
 		ContextRegistry.getInstance()
 			.registerThreadLocalAccessor(new ObservationThreadLocalAccessor(functionalTestObservationRegistry));
@@ -355,7 +360,9 @@ class GraphObservationAutoConfigurationTest {
 
 		@Bean
 		ObservationRegistry observationRegistry() {
-			return ObservationRegistry.create();
+			ObservationRegistry registry = ObservationRegistry.create();
+			registry.observationConfig().observationHandler(new SimpleHandler());
+			return registry;
 		}
 
 	}
@@ -366,6 +373,14 @@ class GraphObservationAutoConfigurationTest {
 		@Bean
 		MeterRegistry meterRegistry() {
 			return new SimpleMeterRegistry();
+		}
+
+	}
+
+	static class SimpleHandler implements ObservationHandler<Observation.Context> {
+		@Override
+		public boolean supportsContext(Observation.Context handlerContext) {
+			return true;
 		}
 
 	}

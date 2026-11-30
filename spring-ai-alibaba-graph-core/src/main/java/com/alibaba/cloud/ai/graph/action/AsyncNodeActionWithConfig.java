@@ -17,6 +17,9 @@ package com.alibaba.cloud.ai.graph.action;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.CompiledGraph.CheckpointFork;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
+import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import io.opentelemetry.context.Context;
 
 import java.util.Map;
@@ -34,7 +37,7 @@ public interface AsyncNodeActionWithConfig
 	CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config);
 
 	static AsyncNodeActionWithConfig node_async(NodeActionWithConfig syncAction) {
-		return (state, config) -> {
+		AsyncNodeActionWithConfig action = (state, config) -> {
 			Context context = Context.current();
 			CompletableFuture<Map<String, Object>> result = new CompletableFuture<>();
 			try {
@@ -45,6 +48,31 @@ public interface AsyncNodeActionWithConfig
 			}
 			return result;
 		};
+		if (syncAction instanceof ResumableSubGraphAction resumable) {
+			return new ResumableActionAdapter(action, resumable);
+		}
+		return action;
+	}
+
+	record ResumableActionAdapter(AsyncNodeActionWithConfig action, ResumableSubGraphAction resumable)
+			implements AsyncNodeActionWithConfig, ResumableSubGraphAction {
+
+		@Override
+		public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config) {
+			return action.apply(state, config);
+		}
+
+		@Override
+		public String getResumeSubGraphId() {
+			return resumable.getResumeSubGraphId();
+		}
+
+		@Override
+		public ChildCheckpoint forkCheckpoint(CheckpointFork fork, RunnableConfig source, RunnableConfig target,
+				ChildCheckpoint child, InterruptionMetadata pause) throws Exception {
+			return resumable.forkCheckpoint(fork, source, target, child, pause);
+		}
+
 	}
 
 	/**
