@@ -20,7 +20,6 @@ import com.alibaba.cloud.ai.studio.core.config.MqConfigProperties;
 import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.SendReceipt;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -54,11 +53,6 @@ class MqProducerManagerCharsetTest {
 	private Producer producer;
 
 	private MqProducerManager manager;
-
-	@BeforeAll
-	static void reportCharset() {
-		System.out.println("[charset] default=" + java.nio.charset.Charset.defaultCharset());
-	}
 
 	@BeforeEach
 	void setUp() {
