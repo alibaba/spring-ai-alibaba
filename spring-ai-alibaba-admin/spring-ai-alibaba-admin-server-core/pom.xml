@@ -271,7 +271,7 @@
                             <includes>
                                 <include>**/MqProducerManagerCharsetTest.java</include>
                             </includes>
-                            <argLine>${surefireArgLine} -Dfile.encoding=GBK</argLine>
+                            <argLine>-Dfile.encoding=GBK</argLine>
                         </configuration>
                     </execution>
                 </executions>
