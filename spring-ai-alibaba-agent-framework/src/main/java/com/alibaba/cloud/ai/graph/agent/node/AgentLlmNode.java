@@ -15,52 +15,66 @@
  */
 package com.alibaba.cloud.ai.graph.agent.node;
 
+import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
+
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.agent.context.CheckpointContextCompaction;
+import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.utils.TypeRef;
+import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
+import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.InterceptorChain;
+import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
+import com.alibaba.cloud.ai.graph.agent.model.ModelRoutingPolicy;
+import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
 
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.DefaultChatClient;
+import org.springframework.ai.chat.client.ChatClientAttributes;
+import org.springframework.ai.chat.client.DefaultChatClient.DefaultChatClientRequestSpec;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
+import org.springframework.ai.chat.client.advisor.api.ToolAdvisor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.TextPart;
 import org.springframework.ai.chat.metadata.EmptyUsage;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.template.TemplateRenderer;
 import org.springframework.ai.tool.ToolCallback;
 
-import org.springframework.lang.Nullable;
-import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.function.UnaryOperator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import reactor.core.publisher.Flux;
 
-import static com.alibaba.cloud.ai.graph.RunnableConfig.AGENT_MODEL_NAME;
 import static com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver.THREAD_ID_DEFAULT;
 
 public class AgentLlmNode implements NodeActionWithConfig {
@@ -71,16 +85,20 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 	private List<Advisor> advisors = new ArrayList<>();
 
-	// FIXME: toolCallbacks should be managed in chatOptions only. Currently it's guaranteed immutable with unmodifiableList.
-	private List<ToolCallback> toolCallbacks = new ArrayList<>();
+	private final DeferredToolCatalog deferredToolCatalog;
+
+	private volatile List<ToolCallback> toolCallbacks = List.of();
 
 	private List<ModelInterceptor> modelInterceptors = new ArrayList<>();
 
 	private List<StreamingModelInterceptor> streamingInterceptors = new ArrayList<>();
+	private List<UnaryOperator<AssistantMessage>> streamingOutputFilters = List.of();
 
 	private String outputKey;
 
 	private String outputSchema;
+
+	private final StructuredOutputFormat structuredOutput;
 
 	private ChatClient chatClient;
 
@@ -94,10 +112,17 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 	private boolean enableReasoningLog;
 
+	private final ContextWindowPolicy contextWindowPolicy;
+
+	private final ModelRoutingPolicy modelRoutingPolicy;
+
+	private final CheckpointContextCompaction checkpointContextCompaction;
+
 	public AgentLlmNode(Builder builder) {
 		this.agentName = builder.agentName;
 		this.outputKey = builder.outputKey;
 		this.outputSchema = builder.outputSchema;
+		this.structuredOutput = builder.structuredOutput;
 		this.systemPrompt = builder.systemPrompt;
 		this.instruction = builder.instruction;
 		this.templateRenderer = builder.templateRenderer;
@@ -105,8 +130,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			this.advisors = builder.advisors;
 		}
 		if (builder.toolCallbacks != null) {
-			this.toolCallbacks = builder.toolCallbacks;
+			this.toolCallbacks = List.copyOf(builder.toolCallbacks);
 		}
+		this.deferredToolCatalog = builder.deferredToolCatalog;
 		if (builder.modelInterceptors != null) {
 			this.modelInterceptors = builder.modelInterceptors;
 		}
@@ -114,8 +140,11 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			this.streamingInterceptors = builder.streamingInterceptors;
 		}
 		this.chatClient = builder.chatClient;
-		this.chatOptions = buildChatOptions(builder.chatOptions, this.toolCallbacks);
+		this.chatOptions = builder.chatOptions instanceof ToolCallingChatOptions options ? options : null;
 		this.enableReasoningLog = builder.enableReasoningLog;
+		this.contextWindowPolicy = builder.contextWindowPolicy;
+		this.modelRoutingPolicy = builder.modelRoutingPolicy;
+		this.checkpointContextCompaction = builder.checkpointContextCompaction;
 	}
 
 	public static Builder builder() {
@@ -123,11 +152,15 @@ public class AgentLlmNode implements NodeActionWithConfig {
 	}
 
 	public void setToolCallbacks(List<ToolCallback> toolCallbacks) {
-		this.toolCallbacks = toolCallbacks;
+		this.toolCallbacks = List.copyOf(toolCallbacks);
 	}
 
 	public void setModelInterceptors(List<ModelInterceptor> modelInterceptors) {
 		this.modelInterceptors = modelInterceptors;
+	}
+
+	public void setStreamingOutputFilters(List<UnaryOperator<AssistantMessage>> filters) {
+		this.streamingOutputFilters = List.copyOf(filters);
 	}
 
 	public void setStreamingInterceptors(List<StreamingModelInterceptor> streamingInterceptors) {
@@ -160,20 +193,30 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		}
 
 		// Check and manage messages
-		List<Message> messages = new ArrayList<>();
-		if (state.value("messages").isEmpty()) {
+		List<Message> messages = new ArrayList<>(state.<List<Message>>value("messages").orElseGet(List::of));
+		if (messages.isEmpty()) {
 			// try with "input" key, which is more commonly used in graph input when agent is used as a node.
 			if (state.value("input").isPresent()) {
 				messages.add(new UserMessage(state.value("input").get().toString()));
 			} else {
 				throw new IllegalArgumentException("Either 'instruction' or 'includeContents' must be set for Agent.");
 			}
-		} else {
-			messages = (List<Message>) state.value("messages").get();
 		}
 
-		augmentUserMessage(messages, outputSchema);
+		Map<String, Object> updatedState = new HashMap<>();
+		if (this.checkpointContextCompaction != null) {
+			String key = CheckpointContextCompaction.stateKey(this.agentName);
+			var prepared = this.checkpointContextCompaction.prepare(messages, state.value(key).orElse(null));
+			messages = new ArrayList<>(prepared.messages());
+			if (!prepared.checkpointUpdate().isEmpty()) {
+				updatedState.put(key, prepared.checkpointUpdate());
+			}
+		}
+
 		renderTemplatedUserMessage(messages, state.data(), config.metadata());
+		if (structuredOutput == null) {
+			augmentUserMessage(messages, outputSchema);
+		}
 
 		// Create ModelRequest; include state in context so interceptors (e.g. handoffs step-config) can read it
 		Map<String, Object> contextMap = new HashMap<>(state.data());
@@ -181,32 +224,43 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		if (!metadata.isEmpty()) {
 			contextMap.putAll(metadata);
 		}
+		List<ToolCallback> loaded = List.of();
+		if (this.deferredToolCatalog != null) {
+			contextMap.put(DeferredToolCatalog.DISCOVERY_CONTEXT_KEY, true);
+			loaded = this.deferredToolCatalog.activeCallbacks(state, this.agentName);
+		}
+		var configuredCallbacks = ToolCallbackUtils.deduplicateByName(this.toolCallbacks,
+				this.chatOptions != null ? this.chatOptions.getToolCallbacks() : null, loaded);
+		var initialOptions = this.chatOptions != null
+				? this.chatOptions.mutate().toolCallbacks(configuredCallbacks).build() : null;
+		var scope = new RequestToolScope(agentName, configuredCallbacks);
+		var structuredAdvisor = structuredOutput == null ? null
+				: new StructuredOutputAdvisor(structuredOutput, agentName,
+						state.value(GraphLifecycleListener.EXECUTION_ID_KEY, String.class).orElse(""),
+						this::augmentUserMessage, config.mergeReasoningContent());
 		ModelRequest.Builder requestBuilder = ModelRequest.builder()
 				.messages(messages)
-				.options(this.chatOptions != null ? this.chatOptions.copy() : null)
+				.options(initialOptions)
 				.context(contextMap);
 
-        // Extract tool names and descriptions from toolCallbacks and pass them to ModelRequest
-        if (toolCallbacks != null && !toolCallbacks.isEmpty()) {
-            List<String> toolNames = new ArrayList<>();
-            Map<String, String> toolDescriptions = new HashMap<>();
-            for (ToolCallback callback : toolCallbacks) {
-                String name = callback.getToolDefinition().name();
-                String description = callback.getToolDefinition().description();
-                toolNames.add(name);
-                if (description != null && !description.isEmpty()) {
-                    toolDescriptions.put(name, description);
-                }
-            }
-            requestBuilder.tools(toolNames);
-            requestBuilder.toolDescriptions(toolDescriptions);
-        }
+		List<String> toolNames = new ArrayList<>();
+		Map<String, String> toolDescriptions = new HashMap<>();
+		for (ToolCallback callback : configuredCallbacks) {
+			var definition = callback.getToolDefinition();
+			toolNames.add(definition.name());
+			if (StringUtils.hasLength(definition.description())) {
+				toolDescriptions.put(definition.name(), definition.description());
+			}
+		}
+		requestBuilder.availableTools(toolNames).toolDescriptions(toolDescriptions);
 
 		if (StringUtils.hasLength(this.systemPrompt)) {
 			requestBuilder.systemMessage(new SystemMessage(this.systemPrompt));
 		}
 
-		ModelRequest modelRequest = requestBuilder.build();
+		ModelRequest modelRequest = route(requestBuilder.build(), state, updatedState);
+		boolean propagateModelErrors = this.structuredOutput != null || this.contextWindowPolicy != null || this.modelRoutingPolicy != null
+				|| this.modelInterceptors.stream().anyMatch(ModelFallbackInterceptor.class::isInstance);
 
 		// add streaming support
 		boolean stream = config.metadata("_stream_", new TypeRef<Boolean>(){}).orElse(true);
@@ -221,8 +275,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 									.orElse(THREAD_ID_DEFAULT), agentName, systemPrompt);
 						}
 					}
-					Flux<ChatResponse> chatResponseFlux = buildChatClientRequestSpec(request, config).stream().chatResponse();
-					if (enableReasoningLog) {
+					Flux<ChatResponse> chatResponseFlux = buildChatClientRequestSpec(request, modelRequest,
+							configuredCallbacks, scope, structuredAdvisor).stream().chatResponse();
+					if (enableReasoningLog && streamingOutputFilters.isEmpty()) {
 						chatResponseFlux = chatResponseFlux.doOnNext(chatResponse -> {
 							if (chatResponse != null && chatResponse.getResult() != null && chatResponse.getResult().getOutput() != null) {
 								if (chatResponse.getResult().getOutput().hasToolCalls()) {
@@ -242,7 +297,10 @@ public class AgentLlmNode implements NodeActionWithConfig {
 								streamingInterceptors, chatResponseFlux, request);
 					}
 					return ModelResponse.of(chatResponseFlux);
-				} catch (Exception e) {
+				} catch (RuntimeException e) {
+					if (propagateModelErrors || request.getModelTarget() != null) {
+						throw e;
+					}
 					logger.error("Exception during streaming model call: ", e);
 					return ModelResponse.of(new AssistantMessage("Exception: " + e.getMessage()));
 				}
@@ -254,7 +312,30 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 			// Execute the chained handler
 			ModelResponse modelResponse = chainedHandler.call(modelRequest);
-			return Map.of(StringUtils.hasLength(this.outputKey) ? this.outputKey : "messages", modelResponse.getMessage());
+			Object output = modelResponse.getMessage();
+			if (!streamingOutputFilters.isEmpty()) {
+				if (output instanceof Flux<?> chunks) {
+					var filtered = ChatResponseStreamAggregator.aggregate(chunks.cast(ChatResponse.class),
+							config.mergeReasoningContent()).map(this::filterStreamedResponse);
+					output = (config.eventContext().isPresent() ? filtered.map(ModelEvents::finalResponse) : filtered).flux();
+				}
+				else if (output instanceof AssistantMessage assistant) {
+					output = filterStreamedMessage(assistant);
+				}
+			}
+			if (output instanceof Flux<?> chunks) {
+				output = chunks.map(chunk -> chunk instanceof ChatResponse response
+						? markStreamedResponse(response, scope, config) : chunk);
+			}
+			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
+				output = scope.mark(assistant, config);
+			}
+			if (output instanceof AssistantMessage assistant) {
+				config.eventContext().ifPresent(events -> ModelEvents.completed(events, assistant,
+						modelResponse.getChatResponse() == null ? null : modelResponse.getChatResponse().getMetadata().getUsage()));
+			}
+			updatedState.put(StringUtils.hasLength(this.outputKey) ? this.outputKey : "messages", output);
+			return updatedState;
 		} else {
 			// Create base handler that actually calls the model
 			ModelCallHandler baseHandler = request -> {
@@ -264,19 +345,24 @@ public class AgentLlmNode implements NodeActionWithConfig {
 						logger.info("[ThreadId {}] Agent {} reasoning round {} with system prompt: {}.", config.threadId().orElse(THREAD_ID_DEFAULT), agentName, iterations.get(), systemPrompt);
 					}
 
-					ChatResponse response = buildChatClientRequestSpec(request, config).call().chatResponse();
+					ChatResponse response = buildChatClientRequestSpec(request, modelRequest, configuredCallbacks,
+							scope, structuredAdvisor).call().chatResponse();
 
 					AssistantMessage responseMessage = new AssistantMessage("Empty response from model for unknown reason");
-					if (response != null && response.getResult() != null) {
-						responseMessage = response.getResult().getOutput();
+					if (response != null && response.getResult() != null && response.getResult().getOutput() != null) {
+						var generation = response.getResult();
+						responseMessage = FinishReasonMetadata.apply(generation.getOutput(), generation.getMetadata());
 					}
 
-					if (enableReasoningLog) {
+					if (enableReasoningLog && streamingOutputFilters.isEmpty()) {
 						logger.info("[ThreadId {}] Agent {} reasoning round {} returned: {}.", config.threadId().orElse(THREAD_ID_DEFAULT), agentName, iterations.get(), responseMessage);
 					}
 
 					return ModelResponse.of(responseMessage, response);
-				} catch (Exception e) {
+				} catch (RuntimeException e) {
+					if (propagateModelErrors || request.getModelTarget() != null) {
+						throw e;
+					}
 					logger.error("Exception during invoking model call: ", e);
 					return ModelResponse.of(new AssistantMessage("Exception: " + e.getMessage()));
 				}
@@ -295,15 +381,66 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			Usage tokenUsage = modelResponse.getChatResponse() != null ? modelResponse.getChatResponse().getMetadata()
 					.getUsage() : new EmptyUsage();
 
-			Map<String, Object> updatedState = new HashMap<>();
 			updatedState.put("_TOKEN_USAGE_", tokenUsage);
-			updatedState.put("messages", modelResponse.getMessage());
+			var output = modelResponse.getMessage() instanceof AssistantMessage assistant && assistant.hasToolCalls()
+					? scope.mark(assistant, config) : modelResponse.getMessage();
+			if (output instanceof AssistantMessage assistant) {
+				config.eventContext().ifPresent(events -> ModelEvents.completed(events, assistant, tokenUsage));
+			}
+			updatedState.put("messages", output);
 			if (StringUtils.hasLength(this.outputKey)) {
-				updatedState.put(this.outputKey, modelResponse.getMessage());
+				updatedState.put(this.outputKey, output);
 			}
 
 			return updatedState;
 		}
+	}
+
+	private ModelRequest route(ModelRequest request, OverAllState state, Map<String, Object> updates) {
+		if (this.modelRoutingPolicy == null) {
+			return request;
+		}
+		String key = "_MODEL_ROUTE_:" + this.agentName;
+		var executionId = state.value(GraphLifecycleListener.EXECUTION_ID_KEY, String.class);
+		String name;
+		if (executionId.isPresent() && state.value(key).orElse(null) instanceof Map<?, ?> route
+				&& executionId.get().equals(route.get("executionId")) && route.get("name") instanceof String saved) {
+			name = saved;
+		}
+		else {
+			name = this.modelRoutingPolicy.select(request);
+			executionId.ifPresent(id -> updates.put(key, Map.of("executionId", id, "name", name)));
+		}
+		return ModelRequest.builder(request).modelTarget(this.modelRoutingPolicy.target(name)).build();
+	}
+
+	private ChatResponse markStreamedResponse(ChatResponse response, RequestToolScope scope, RunnableConfig config) {
+		// Spring AI also aggregates tool calls emitted in legacy response metadata.
+		boolean metadataCalls = response.getMetadata() != null
+				&& response.getMetadata().get("toolCalls") instanceof List<?> calls && !calls.isEmpty();
+		if (metadataCalls && response.getResults().isEmpty()) {
+			return new ChatResponse(List.of(new Generation(scope.mark(new AssistantMessage(""), config))),
+					response.getMetadata());
+		}
+		List<Generation> marked = response.getResults().stream()
+				.map(generation -> generation.getOutput() != null && (metadataCalls || generation.getOutput().hasToolCalls())
+						? new Generation(scope.mark(generation.getOutput(), config), generation.getMetadata())
+						: generation)
+				.toList();
+		return new ChatResponse(marked, response.getMetadata());
+	}
+
+	private ChatResponse filterStreamedResponse(ChatResponse response) {
+		var generation = response.getResult();
+		var filtered = filterStreamedMessage(generation.getOutput());
+		return new ChatResponse(List.of(new Generation(filtered, generation.getMetadata())), response.getMetadata());
+	}
+
+	private AssistantMessage filterStreamedMessage(AssistantMessage output) {
+		for (var filter : streamingOutputFilters) {
+			output = filter.apply(output);
+		}
+		return output;
 	}
 
 	public void setAdvisors(List<Advisor> advisors) {
@@ -335,51 +472,6 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		return messages;
 	}
 
-	/**
-	 * Build chat options by merging toolCallbacks with the provided chatOptions.
-	 * If chatOptions is null or not of type ToolCallingChatOptions, create a new ToolCallingChatOptions.
-	 * If chatOptions is ToolCallingChatOptions, merge toolCallbacks (toolCallbacks takes precedence).
-	 *
-	 * @param chatOptions the original chat options
-	 * @param toolCallbacks the tool callbacks to be included
-	 * @return merged ToolCallingChatOptions
-	 */
-	@Nullable
-	private ToolCallingChatOptions buildChatOptions(ChatOptions chatOptions, List<ToolCallback> toolCallbacks) {
-		if (chatOptions == null && (toolCallbacks == null || toolCallbacks.isEmpty())) {
-			return null;
-		}
-
-		if (chatOptions != null) {
-			if (chatOptions instanceof ToolCallingChatOptions builderToolCallingOptions) {
-				ToolCallingChatOptions copiedOptions = builderToolCallingOptions.copy();
-
-				List<ToolCallback> mergedToolCallbacks = new ArrayList<>(toolCallbacks);
-				// Add callbacks from chatOptions that are not already present (toolCallbacks takes precedence)
-				for (ToolCallback callback : builderToolCallingOptions.getToolCallbacks()) {
-					boolean exists = mergedToolCallbacks.stream()
-							.anyMatch(tc -> tc.getToolDefinition().name().equals(callback.getToolDefinition().name()));
-					if (!exists) {
-						mergedToolCallbacks.add(callback);
-					}
-				}
-
-				copiedOptions.setToolCallbacks(mergedToolCallbacks);
-				copiedOptions.setInternalToolExecutionEnabled(false);
-				return copiedOptions;
-			} else {
-				logger.warn("The provided chatOptions is not of type ToolCallingChatOptions (actual type: {}). " +
-								"It will not take effect. Creating a new ToolCallingChatOptions with toolCallbacks instead.",
-						chatOptions.getClass().getName());
-			}
-		}
-
-		return ToolCallingChatOptions.builder()
-				.toolCallbacks(toolCallbacks)
-				.internalToolExecutionEnabled(false)
-				.build();
-	}
-
 	private String renderPromptTemplate(String prompt, Map<String, Object> params) {
 		PromptTemplate.Builder builder = PromptTemplate.builder().template(prompt);
 		if (templateRenderer != null) {
@@ -388,6 +480,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		return builder.build().render(params);
 	}
 
+	/** Appends the output format to the model request after any instruction template has been rendered. */
 	public void augmentUserMessage(List<Message> messages, String outputSchema) {
 		if (!StringUtils.hasText(outputSchema)) {
 			return;
@@ -396,25 +489,20 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		for (int i = messages.size() - 1; i >= 0; i--) {
 			Message message = messages.get(i);
 			if (message instanceof UserMessage userMessage) {
-				// Check if outputSchema is already present to avoid duplication
 				if (!userMessage.getText().contains(outputSchema)) {
-					messages.set(i, userMessage.mutate().text(userMessage.getText() + System.lineSeparator() + outputSchema).build());
+					messages.set(i, userMessage.mutate().part(TextPart.of(System.lineSeparator() + outputSchema)).build());
 				}
-				break;
+				return;
 			}
 			if (message instanceof AgentInstructionMessage templatedUserMessage) {
-                String newOutputSchema = outputSchema.replace("{", "\\{").replace("}", "\\}");
-                // Check if outputSchema is already present to avoid duplication
-                if (!templatedUserMessage.getText().contains(newOutputSchema)) {
-                	messages.set(i, templatedUserMessage.mutate().text(templatedUserMessage.getText() + System.lineSeparator() + newOutputSchema).build());
-                }
-				break;
-			}
-
-			if (i == 0) {
-				messages.add(new UserMessage(outputSchema));
+				if (!templatedUserMessage.getText().contains(outputSchema)) {
+					messages.set(i, templatedUserMessage.mutate()
+							.text(templatedUserMessage.getText() + System.lineSeparator() + outputSchema).build());
+				}
+				return;
 			}
 		}
+		messages.add(new UserMessage(outputSchema));
 	}
 
 	public void renderTemplatedUserMessage(List<Message> messages, Map<String, Object> params, Optional<Map<String, Object>> metadata) {
@@ -455,93 +543,51 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		}
 	}
 
-	/**
-	 * Filter tool callbacks based on the tools specified in ModelRequest.
-	 * @param modelRequest the model request containing the list of tool names to filter by
-	 * @return filtered list of tool callbacks matching the requested tools
-	 */
-	private List<ToolCallback> filterToolCallbacks(ModelRequest modelRequest) {
-		List<ToolCallback> toolCallbacks = new ArrayList<>();
-		if (modelRequest == null) {
-			toolCallbacks.addAll(this.toolCallbacks);
-			return ToolCallbackUtils.deduplicateByName(toolCallbacks);
-		}
-
-		if (modelRequest.getOptions() != null && modelRequest.getOptions().getToolCallbacks() != null) {
-			toolCallbacks.addAll(modelRequest.getOptions().getToolCallbacks());
-		} else {
-			// do nothing
-
-			// by default, buildChatOptions() makes sure 'modelRequest.getOptions().getToolCallbacks()' is always set.
-			// this leaves room for users to disable all tools by setting empty toolCallbacks in options.
-		}
-
-		List<String> requestedTools = modelRequest.getTools();
-		if (requestedTools == null || requestedTools.isEmpty()) {
-			return ToolCallbackUtils.deduplicateByName(toolCallbacks);
-		}
-		return ToolCallbackUtils.deduplicateByName(new ArrayList<>(toolCallbacks.stream()
-				.filter(callback -> requestedTools.contains(callback.getToolDefinition().name()))
-				.toList()));
-	}
-
-	private ChatClient.ChatClientRequestSpec buildChatClientRequestSpec(ModelRequest modelRequest, RunnableConfig config) {
-		List<Message> messages = appendSystemPromptIfNeeded(modelRequest);
-
-		// NOTICE! If both tools(ToolSelectionInterceptor) and options are customized in ModelRequest, tools will override toolcall setting in options.
-		List<ToolCallback> filteredToolCallbacks = filterToolCallbacks(modelRequest);
-
-		List<ToolCallback> dynamicToolCallbacks = ToolCallbackUtils.deduplicateByName(modelRequest.getDynamicToolCallbacks());
-		if (!CollectionUtils.isEmpty(dynamicToolCallbacks)) {
-			filteredToolCallbacks = ToolCallbackUtils.deduplicateByName(filteredToolCallbacks, dynamicToolCallbacks);
-			// FIXME, use RunnableConfig to pass dynamic tool callbacks to tool node via config context (internal use)
-			config.context().put(RunnableConfig.DYNAMIC_TOOL_CALLBACKS_METADATA_KEY, dynamicToolCallbacks);
-		}
-		else {
-			config.context().remove(RunnableConfig.DYNAMIC_TOOL_CALLBACKS_METADATA_KEY);
-		}
+	private ChatClient.ChatClientRequestSpec buildChatClientRequestSpec(ModelRequest request,
+			ModelRequest originalRequest, List<ToolCallback> configuredCallbacks, RequestToolScope scope,
+			StructuredOutputAdvisor structuredAdvisor) {
+		var options = request.getOptions();
+		var originalOptions = originalRequest.getOptions();
+		var optionCallbacks = options != null ? options.getToolCallbacks() : null;
+		var target = request.getModelTarget();
+		var targetModel = target == null ? null : target.model();
+		var targetOptions = targetModel == null ? null : targetModel.getOptions();
+		var policy = target != null && target.contextWindowPolicy() != null
+				? target.contextWindowPolicy() : this.contextWindowPolicy;
+		boolean replaceDefaults = options != null && !Objects.equals(optionCallbacks,
+				originalOptions != null ? originalOptions.getToolCallbacks() : null);
+		var requestCallbacks = replaceDefaults ? ToolCallbackUtils.deduplicateByName(optionCallbacks)
+				: configuredCallbacks;
+		var selection = request.hasToolSelection() ? request.getTools() : null;
 
 		var promptSpec = this.chatClient.prompt()
-                .messages(messages)
-                .advisors(this.advisors);
-
-        ToolCallingChatOptions requestOptions = modelRequest.getOptions();
-
-        if (requestOptions != null) {
-			ToolCallingChatOptions copiedOptions = requestOptions.copy();
-            copiedOptions.setToolCallbacks(filteredToolCallbacks);
-			// force disable internal tool execution to avoid conflict with Agent framework's tool execution management.
-            copiedOptions.setInternalToolExecutionEnabled(false);
-            promptSpec.options(copiedOptions);
-        } else {
-			// Check if user has set default options in ChatModel or ChatClient.
-			if (promptSpec instanceof DefaultChatClient.DefaultChatClientRequestSpec defaultChatClientRequestSpec) {
-				ChatOptions options = defaultChatClientRequestSpec.getChatOptions();
-				// If no default options set, create new ToolCallingChatOptions with filtered tool callbacks and toolExecution disabled.
-				if (options == null) {
-					options = ToolCallingChatOptions.builder()
-							.toolCallbacks(filteredToolCallbacks)
-							.internalToolExecutionEnabled(false)
-							.build();
-					defaultChatClientRequestSpec.options(options);
-				}
-				// If options is ToolCallingChatOptions, set filtered tool callbacks and toolExecution disabled.
-				else if (options instanceof ToolCallingChatOptions toolCallingChatOptions) {
-					ToolCallingChatOptions copiedOptions = toolCallingChatOptions.copy();
-					copiedOptions.setToolCallbacks(filteredToolCallbacks);
-					copiedOptions.setInternalToolExecutionEnabled(false);
-					defaultChatClientRequestSpec.options(copiedOptions);
-				}
-			} else if (!filteredToolCallbacks.isEmpty()) {
-				promptSpec.tools(filteredToolCallbacks);
-			}
-        }
-
-        return promptSpec;
-	}
-
-	public String getName() {
-		return AGENT_MODEL_NAME;
+				.messages(appendSystemPromptIfNeeded(request))
+				.advisors(advisorSpec -> advisorSpec.param(
+						ChatClientAttributes.TOOL_CALLING_ADVISOR_AUTO_REGISTER.getKey(), false))
+				.advisors(this.advisors);
+		var prepare = scope.prepareAdvisor(requestCallbacks, request.getDynamicToolCallbacks(), replaceDefaults,
+				selection, targetOptions);
+		var capture = scope.captureAdvisor(selection, policy, targetModel,
+				structuredAdvisor == null ? null : structuredAdvisor.resultTool());
+		if (structuredAdvisor != null) {
+			promptSpec.advisors(structuredAdvisor);
+		}
+		if (promptSpec instanceof DefaultChatClientRequestSpec spec) {
+			// Graph owns dispatch and approval. On equal order ChatClient runs the
+			// last registered advisor first, so put capture before other registrations.
+			spec.getAdvisors().removeIf(ToolAdvisor.class::isInstance);
+			spec.getAdvisors().add(0, capture);
+			spec.getAdvisors().add(prepare);
+		}
+		else {
+			promptSpec.advisors(prepare, capture);
+		}
+		if (options != null && targetModel == null) {
+			// Keep provider options. Callback merging is handled after ChatClient has
+			// applied its model defaults and tool providers.
+			promptSpec.options(options.mutate().toolCallbacks((List<ToolCallback>) null));
+		}
+		return promptSpec;
 	}
 
 	public static class Builder {
@@ -550,6 +596,8 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		private String outputKey;
 
 		private String outputSchema;
+
+		private StructuredOutputFormat structuredOutput;
 
 		private String systemPrompt;
 
@@ -561,6 +609,8 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 		private List<ToolCallback> toolCallbacks;
 
+		private DeferredToolCatalog deferredToolCatalog;
+
 		private List<ModelInterceptor> modelInterceptors;
 
 		private List<StreamingModelInterceptor> streamingInterceptors;
@@ -570,6 +620,27 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		private boolean enableReasoningLog;
 
 		private ChatOptions chatOptions;
+
+		private ContextWindowPolicy contextWindowPolicy;
+
+		private ModelRoutingPolicy modelRoutingPolicy;
+
+		public Builder modelRouting(ModelRoutingPolicy policy) {
+			this.modelRoutingPolicy = policy;
+			return this;
+		}
+
+		private CheckpointContextCompaction checkpointContextCompaction;
+
+		public Builder checkpointContextCompaction(CheckpointContextCompaction compaction) {
+			this.checkpointContextCompaction = compaction;
+			return this;
+		}
+
+		public Builder contextWindowPolicy(ContextWindowPolicy policy) {
+			this.contextWindowPolicy = policy;
+			return this;
+		}
 
 		public Builder agentName(String agentName) {
 			this.agentName = agentName;
@@ -583,6 +654,11 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 		public Builder outputSchema(String outputSchema) {
 			this.outputSchema = outputSchema;
+			return this;
+		}
+
+		public Builder structuredOutput(StructuredOutputFormat structuredOutput) {
+			this.structuredOutput = structuredOutput;
 			return this;
 		}
 
@@ -603,6 +679,11 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 		public Builder toolCallbacks(List<ToolCallback> toolCallbacks) {
 			this.toolCallbacks = toolCallbacks;
+			return this;
+		}
+
+		public Builder deferredToolCatalog(DeferredToolCatalog deferredToolCatalog) {
+			this.deferredToolCatalog = deferredToolCatalog;
 			return this;
 		}
 

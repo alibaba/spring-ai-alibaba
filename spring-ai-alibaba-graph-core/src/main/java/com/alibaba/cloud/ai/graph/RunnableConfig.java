@@ -18,11 +18,15 @@ package com.alibaba.cloud.ai.graph;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.store.Store;
+import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
+import com.alibaba.cloud.ai.graph.streaming.StreamWriter;
+import reactor.core.publisher.Mono;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
@@ -49,6 +53,11 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 	public static final String HUMAN_FEEDBACK_METADATA_KEY = "HUMAN_FEEDBACK";
 
 	public static final String STATE_UPDATE_METADATA_KEY = "STATE_UPDATE";
+	public static final String TASK_ID_METADATA_KEY = "_GRAPH_TASK_ID_";
+	public static final String TASK_ATTEMPT_METADATA_KEY = "_GRAPH_TASK_ATTEMPT_";
+
+	/** Framework-internal task attribution passed between nested executions. */
+	public static final String TASK_TRACE_METADATA_KEY = "_GRAPH_TASK_TRACE_";
 	public static final String DEFAULT_PARALLEL_EXECUTOR_KEY = "_DEFAULT_PARALLEL_EXECUTOR_";
 	public static final String DEFAULT_PARALLEL_AGGREGATION_STRATEGY_KEY = "_DEFAULT_PARALLEL_AGGREGATION_STRATEGY_";
 
@@ -87,6 +96,10 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 	private final Map<String, Object> interruptedNodes;
 
+	private final RunEventContext eventContext;
+
+	private final String eventAgentName;
+
 	/**
 	 * Creates a new instance of {@code RunnableConfig} as a copy of the provided
 	 * {@code config}.
@@ -101,10 +114,55 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		this.interruptedNodes = new ConcurrentHashMap<>();
 		this.store = builder.store;
 		this.context = builder.context;
+		this.eventContext = builder.eventContext;
+		this.eventAgentName = builder.eventAgentName;
+	}
+
+	public Optional<RunEventContext> eventContext() {
+		return Optional.ofNullable(eventContext);
+	}
+
+	public StreamWriter streamWriter() {
+		return eventContext == null ? StreamWriter.DISABLED : eventContext.writer();
+	}
+
+	/** Attaches an event scope to this action's existing execution context. */
+	public RunnableConfig withEventContext(RunEventContext events) {
+		var builder = builder(this);
+		builder.context = context;
+		return builder.eventContext(events).build();
+	}
+
+	/**
+	 * Runs a child invocation inside a node or tool, with a fresh child checkpoint
+	 * identity. Use a mapped compiled-graph node for checkpoint-backed pause/resume.
+	 */
+	public Mono<NodeOutput> runChild(CompiledGraph child, Map<String, Object> inputs) {
+		return Mono.defer(() -> {
+			var childConfig = isolatedChild(this).threadId("child-" + UUID.randomUUID())
+					.store(store()).build();
+			return child.stream(inputs, childConfig).last();
+		});
+	}
+
+	String eventAgentName() {
+		return eventAgentName;
 	}
 
 	public Store store() {
 		return this.store;
+	}
+
+	/**
+	 * Returns the execution identity assigned to a scheduled task.
+	 */
+	public Optional<String> taskId() {
+		return metadata(TASK_ID_METADATA_KEY).filter(String.class::isInstance).map(String.class::cast);
+	}
+
+	/** Returns the one-based attempt number for the current task, when tracked. */
+	public Optional<Integer> taskAttempt() {
+		return metadata(TASK_ATTEMPT_METADATA_KEY).filter(Integer.class::isInstance).map(Integer.class::cast);
 	}
 
 	/**
@@ -315,6 +373,16 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		return new Builder();
 	}
 
+	/** Starts an independent execution while retaining its enclosing task trace. */
+	public static Builder isolatedChild(RunnableConfig parent) {
+		var child = builder();
+		if (parent != null) {
+			parent.metadata(TASK_TRACE_METADATA_KEY).ifPresent(trace -> child.addMetadata(TASK_TRACE_METADATA_KEY, trace));
+			child.eventContext(parent.eventContext);
+		}
+		return child;
+	}
+
 	/**
 	 * Creates a new {@code Builder} instance with the specified {@link RunnableConfig}.
 	 * @param config The configuration for the {@code Builder}.
@@ -341,6 +409,10 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 		private ConcurrentMap<String, Object> context;
 
+		private RunEventContext eventContext;
+
+		private String eventAgentName;
+
 		private CompiledGraph.StreamMode streamMode = CompiledGraph.StreamMode.VALUES;
 
 		/**
@@ -365,6 +437,8 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 			this.streamMode = config.streamMode;
 			this.store = config.store;
 			this.context = new ConcurrentHashMap<>(config.context);
+			this.eventContext = config.eventContext;
+			this.eventAgentName = config.eventAgentName;
 		}
 
 		/**
@@ -515,6 +589,17 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 		public Builder clearContext() {
 			this.context.clear();
+			return this;
+		}
+
+		public Builder eventContext(RunEventContext eventContext) {
+			this.eventContext = eventContext;
+			return this;
+		}
+
+		/** Identifies the next graph invocation as an agent in the event stream. */
+		public Builder eventAgentName(String name) {
+			this.eventAgentName = name;
 			return this;
 		}
 

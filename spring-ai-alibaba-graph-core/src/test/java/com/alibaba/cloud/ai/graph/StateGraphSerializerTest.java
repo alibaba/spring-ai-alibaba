@@ -16,17 +16,24 @@
 package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
+import com.alibaba.cloud.ai.graph.serializer.check_point.CheckPointSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.std.SpringAIStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.file.Paths;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
@@ -40,6 +47,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Unit tests for StateGraph StateSerializer configuration.
  */
 public class StateGraphSerializerTest {
+
+	@Test
+	void checkpointCodecsDistinguishThePublishedBareStateFromTheVersionedEnvelope() throws Exception {
+		var serializer = new SpringAIJacksonStateSerializer(data -> {
+			throw new AssertionError("Checkpoint storage must bypass the business state factory");
+		});
+		var codec = new CheckPointSerializer(serializer);
+		var state = Map.<String, Object>of("__spring_ai_alibaba_checkpoint_format__", "checkpoint-v1",
+				"state", Map.of("business", true), "runtimeData", Map.of("alsoBusiness", true), "externalValues", Map.of());
+		var checkpoint = Checkpoint.builder().nodeId(START).nextNodeId(END).state(state).build();
+		var legacy = new ByteArrayOutputStream();
+		try (var out = new ObjectOutputStream(legacy)) {
+			out.writeUTF(checkpoint.getId());
+			codec.writeNullableUTF(checkpoint.getNodeId(), out);
+			codec.writeNullableUTF(checkpoint.getNextNodeId(), out);
+			serializer.writeData(state, out);
+		}
+		try (var in = new ObjectInputStream(new ByteArrayInputStream(legacy.toByteArray()))) {
+			assertEquals(state, codec.read(in).getState());
+		}
+		var versioned = new ByteArrayOutputStream();
+		try (var out = new ObjectOutputStream(versioned)) {
+			codec.write(checkpoint.withRuntimeData(Map.of("durable", true)), out);
+		}
+		try (var in = new ObjectInputStream(new ByteArrayInputStream(versioned.toByteArray()))) {
+			var restored = codec.read(in);
+			assertEquals(state, restored.getState());
+			assertEquals(Map.of("durable", true), restored.runtimeData());
+		}
+		var builder = Checkpoint.builder().nodeId(START).nextNodeId(END);
+		assertEquals(state, builder.stateFromBytes(serializer, serializer.dataToBytes(state)).build().getState());
+		var bytes = checkpoint.withRuntimeData(Map.of("durable", true)).stateBytesForStorage(serializer);
+		assertEquals(Map.of("durable", true), builder.stateFromBytes(serializer, bytes).build().runtimeData());
+	}
 
 	@Test
 	public void testStateGraphWithSpringAIStateSerializer() throws Exception {
@@ -136,7 +177,7 @@ public class StateGraphSerializerTest {
 	}
 
 	@Test
-	public void testStateGraphSerializerWithFileSystemSaver() throws Exception {
+	public void testStateGraphSerializerWithFileSystemSaver(@TempDir Path directory) throws Exception {
 		// Create StateGraph with specific serializer
 		StateSerializer serializer = new SpringAIJacksonStateSerializer(OverAllState::new);
 		KeyStrategyFactory keyStrategyFactory = () -> Map.of("steps", new ReplaceStrategy());
@@ -151,8 +192,8 @@ public class StateGraphSerializerTest {
 		
 		// Create FileSystemSaver using the same serializer from StateGraph
 		FileSystemSaver saver =
-			FileSystemSaver.builder()
-					.targetFolder(Paths.get("target", "test-serializer-saver"))
+			FileSystemSaver.builder().managedCheckpoints(false)
+					.targetFolder(directory)
 					.stateSerializer(graph.getStateSerializer())
 					.build();
 		

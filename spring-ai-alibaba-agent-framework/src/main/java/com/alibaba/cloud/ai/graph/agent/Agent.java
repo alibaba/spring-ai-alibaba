@@ -27,6 +27,7 @@ import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduleConfig;
@@ -34,6 +35,9 @@ import com.alibaba.cloud.ai.graph.scheduling.ScheduledAgentTask;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
 
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
+import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.RunStream;
+import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -155,7 +159,15 @@ public abstract class Agent {
 	}
 
 	public StateSnapshot getCurrentState(RunnableConfig config) throws GraphRunnerException {
-		return compiledGraph.getState(config);
+		return getAndCompileGraph().getState(config);
+	}
+
+	/**
+	 * Reads the pending approval saved for the latest checkpoint of the thread.
+	 * Authorize access to the thread before calling this method.
+	 */
+	public Optional<InterruptionMetadata> getPendingInterruption(RunnableConfig config) {
+		return getAndCompileGraph().getPendingInterruption(config);
 	}
 
 	// ------------------- Invoke with OverAllState as return value -------------------
@@ -509,12 +521,45 @@ public abstract class Agent {
 		return compiledGraph.stream(input, buildStreamConfig(runnableConfig));
 	}
 
+	/** Streams the events of one agent invocation per subscription. */
+	public Flux<RunEvent> streamEvents(Map<String, Object> input, RunnableConfig config, StreamOptions options) {
+		return getAndCompileGraph().streamEvents(input, buildStreamConfig(config), options);
+	}
+
+	public Flux<RunEvent> streamEvents(String input, RunnableConfig config, StreamOptions options) {
+		return streamEvents(buildMessageInput(input), config, options);
+	}
+
+	public Flux<RunEvent> streamEvents(UserMessage input, RunnableConfig config, StreamOptions options) {
+		return streamEvents(buildMessageInput(input), config, options);
+	}
+
+	public Flux<RunEvent> streamEvents(String input) {
+		return streamEvents(input, null, StreamOptions.defaults());
+	}
+
+	public Flux<RunEvent> streamEvents(String input, RunnableConfig config) {
+		return streamEvents(input, config, StreamOptions.defaults());
+	}
+
+	public Flux<RunEvent> streamEvents(Map<String, Object> input, RunnableConfig config) {
+		return streamEvents(input, config, StreamOptions.defaults());
+	}
+
+	public RunStream eventRun(Map<String, Object> input, RunnableConfig config, StreamOptions options) {
+		return getAndCompileGraph().eventRun(input, buildStreamConfig(config), options);
+	}
+
+	public RunStream eventRun(String input, RunnableConfig config, StreamOptions options) {
+		return eventRun(buildMessageInput(input), config, options);
+	}
+
 	protected RunnableConfig buildNonStreamConfig(RunnableConfig config) {
 		RunnableConfig.Builder builder = config == null 
 			? RunnableConfig.builder() 
 			: RunnableConfig.builder(config);
 		
-		builder.addMetadata("_stream_", false).addMetadata("_AGENT_", name);
+		builder.addMetadata("_stream_", false).addMetadata("_AGENT_", name).eventAgentName(name);
 		applyExecutorConfig(builder);
 		
 		return builder.build();
@@ -525,7 +570,7 @@ public abstract class Agent {
 			? RunnableConfig.builder() 
 			: RunnableConfig.builder(config);
 		
-		builder.addMetadata("_AGENT_", name);
+		builder.addMetadata("_AGENT_", name).eventAgentName(name);
 		applyExecutorConfig(builder);
 		
 		return builder.build();

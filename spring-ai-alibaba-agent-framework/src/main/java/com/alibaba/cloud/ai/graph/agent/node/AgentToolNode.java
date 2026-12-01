@@ -15,18 +15,34 @@
  */
 package com.alibaba.cloud.ai.graph.agent.node;
 
+import com.alibaba.cloud.ai.graph.agent.tool.StreamingToolCallback;
+import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
+
+import com.alibaba.cloud.ai.graph.agent.context.ToolResultArchive;
+
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.action.NodePause;
+import com.alibaba.cloud.ai.graph.agent.AgentTool;
 import com.alibaba.cloud.ai.graph.agent.interceptor.InterceptorChain;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallExecutionContext;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
+import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
+import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy.Decision;
 import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallbackAdapter;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
+import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
+import com.alibaba.cloud.ai.graph.agent.tool.ContextSourceTool;
+import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
 import com.alibaba.cloud.ai.graph.agent.tool.DefaultCancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCancelledException;
@@ -39,6 +55,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
+import org.springframework.ai.model.tool.ToolCallConfirmationPolicy;
+import org.springframework.ai.model.tool.ToolCallDecisions;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProcessor;
@@ -48,14 +67,17 @@ import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallback;
 import org.springframework.ai.tool.resolution.ToolCallbackResolver;
 
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -64,8 +86,10 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.stream.Collectors;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import static com.alibaba.cloud.ai.graph.RunnableConfig.AGENT_TOOL_NAME;
@@ -74,7 +98,10 @@ import static com.alibaba.cloud.ai.graph.agent.hook.returndirect.ReturnDirectCon
 import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY;
 import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_STATE_CONTEXT_KEY;
 import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_STATE_FOR_UPDATE_CONTEXT_KEY;
+import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_TOOL_CALL_ID_CONTEXT_KEY;
 import static com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver.THREAD_ID_DEFAULT;
+import static org.springframework.ai.model.tool.DefaultToolCallingManager.DEFAULT_MAX_CALLS_PER_TOOL;
+import static org.springframework.ai.model.tool.DefaultToolCallingManager.DEFAULT_MAX_TOTAL_TOOL_CALLS;
 import static org.springframework.ai.model.tool.ToolExecutionResult.FINISH_REASON;
 
 /**
@@ -101,6 +128,15 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 	private final String agentName;
 
+	private final ToolResultArchive toolResultArchive;
+
+	private final DeferredToolCatalog deferredToolCatalog;
+
+	private final String budgetStateKey;
+	private final String pendingAgentToolsStateKey;
+	private final int maxCallsPerTool;
+	private final int maxTotalToolCalls;
+
 	private final boolean enableActingLog;
 
 	private final boolean parallelToolExecution;
@@ -111,7 +147,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 	private final boolean wrapSyncToolsAsAsync;
 
-	private List<ToolCallback> toolCallbacks;
+	private volatile List<ToolCallback> toolCallbacks;
 
 	private Map<String, Object> toolContext;
 
@@ -121,11 +157,20 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 	private ToolExecutionExceptionProcessor toolExecutionExceptionProcessor;
 
+	private final ToolPermissionPolicy toolPermissionPolicy;
+
 	public AgentToolNode(Builder builder) {
 		this.agentName = builder.agentName;
+		this.toolPermissionPolicy = builder.toolPermissionPolicy;
+		this.toolResultArchive = builder.toolResultArchive;
+		this.deferredToolCatalog = builder.deferredToolCatalog;
+		this.budgetStateKey = "_TOOL_CALL_BUDGET_:" + Objects.toString(agentName, "");
+		this.pendingAgentToolsStateKey = "_PENDING_AGENT_TOOLS_:" + Objects.toString(agentName, "");
+		this.maxCallsPerTool = builder.maxCallsPerTool;
+		this.maxTotalToolCalls = builder.maxTotalToolCalls;
 		this.enableActingLog = builder.enableActingLog;
 		this.toolCallbackResolver = builder.toolCallbackResolver;
-		this.toolCallbacks = builder.toolCallbacks;
+		this.toolCallbacks = builder.toolCallbacks == null ? List.of() : List.copyOf(builder.toolCallbacks);
 		this.toolContext = builder.toolContext;
 		this.toolExecutionExceptionProcessor = builder.toolExecutionExceptionProcessor;
 		this.parallelToolExecution = builder.parallelToolExecution;
@@ -135,7 +180,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	}
 
 	public void setToolCallbacks(List<ToolCallback> toolCallbacks) {
-		this.toolCallbacks = toolCallbacks;
+		this.toolCallbacks = toolCallbacks == null ? List.of() : List.copyOf(toolCallbacks);
 	}
 
 	public void setToolInterceptors(List<ToolInterceptor> toolInterceptors) {
@@ -150,33 +195,88 @@ public class AgentToolNode implements NodeActionWithConfig {
 		return toolCallbacks;
 	}
 
+	private static final ToolCallConfirmationPolicy CONFIRMATION_POLICY = ToolCallConfirmationPolicy.fromToolMetadata();
+
+	private Predicate<ToolCallRequest> configuredToolReview = request -> false;
+
+	public void setConfiguredToolReview(Predicate<ToolCallRequest> configuredToolReview) {
+		this.configuredToolReview = configuredToolReview;
+	}
+
+	public boolean requiresConfirmation(AssistantMessage.ToolCall call, RunnableConfig config) {
+		ToolCallback callback = resolve(call.name(), config);
+		return callback != null && CONFIRMATION_POLICY.requiresConfirmation(call, callback.getToolMetadata());
+	}
+
+	public boolean requiresConfirmation(AssistantMessage message, AssistantMessage.ToolCall call, RunnableConfig config,
+			boolean explicitlyConfigured) {
+		ToolCallback callback = resolve(message, call.name(), config);
+		if (RequestToolScope.isScoped(message) && callback == null) {
+			return false;
+		}
+		return explicitlyConfigured
+				|| (callback != null && CONFIRMATION_POLICY.requiresConfirmation(call, callback.getToolMetadata()));
+	}
+
+	public Decision toolPermission(AssistantMessage message, ToolCallRequest request, RunnableConfig config) {
+		if (toolPermissionPolicy == null || resolve(message, request.getToolName(), config) == null) {
+			return Decision.ALLOW;
+		}
+		return Objects.requireNonNull(toolPermissionPolicy.evaluate(request), "tool permission decision");
+	}
+
 	@Override
 	public Map<String, Object> apply(OverAllState state, RunnableConfig config) throws Exception {
-		List<Message> messages = (List<Message>) state.value("messages").orElseThrow();
-		Message lastMessage = messages.get(messages.size() - 1);
+		return apply(state, config, CancellationToken.NONE);
+	}
 
-		if (lastMessage instanceof AssistantMessage assistantMessage) {
-			List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
+	public CompletableFuture<Map<String, Object>> applyAsync(OverAllState state, RunnableConfig config) {
+		var cancellation = new DefaultCancellationToken();
+		return Mono.fromCallable(() -> apply(state, config, cancellation))
+				.subscribeOn(Schedulers.boundedElastic()).doOnCancel(cancellation::cancel).toFuture();
+	}
 
-			if (enableActingLog) {
-				logger.info("[ThreadId {}] Agent {} acting with {} tools.", config.threadId().orElse(THREAD_ID_DEFAULT),
-						agentName, toolCalls.size());
+	private Map<String, Object> apply(OverAllState state, RunnableConfig config, CancellationToken cancellation) {
+		AssistantMessage assistant = null;
+		try {
+			cancellation.throwIfCancelled();
+			List<Message> messages = (List<Message>) state.value("messages").orElseThrow();
+			Message lastMessage = messages.get(messages.size() - 1);
+			if (lastMessage instanceof AssistantMessage message) {
+				assistant = message;
 			}
-
-			// Choose execution mode based on configuration
-			if (parallelToolExecution && toolCalls.size() > 1) {
-				return executeToolCallsParallel(toolCalls, state, config);
+			else if (lastMessage instanceof ToolResponseMessage && messages.size() > 1
+					&& messages.get(messages.size() - 2) instanceof AssistantMessage message) {
+				assistant = message;
 			}
 			else {
-				return executeToolCallsSequential(toolCalls, state, config);
+				throw new IllegalStateException("No assistant tool call batch found");
+			}
+
+			AssistantMessage batch = assistant;
+			var budget = new ToolCallBudget(state);
+			var continuations = AgentToolContinuations.load(state, pendingAgentToolsStateKey, config);
+			var execution = new ToolExecution(name -> resolve(batch, name, config), budget, continuations, cancellation);
+			var settled = lastMessage instanceof ToolResponseMessage tool ? tool : null;
+			return finishBatch(batch, settled, state, config, execution);
+		}
+		finally {
+			HumanInTheLoopHook.clearConfirmedCalls(config);
+			if (assistant != null) {
+				RequestToolScope.clear(assistant, config);
 			}
 		}
-		else if (lastMessage instanceof ToolResponseMessage toolResponseMessage) {
-			return handlePartialToolResponses(toolResponseMessage, messages, state, config);
+	}
+
+	private ToolBatch executeToolCalls(List<ToolDispatch> calls, OverAllState state,
+			RunnableConfig config, ToolExecution execution) {
+		if (enableActingLog) {
+			logger.info("[ThreadId {}] Agent {} acting with {} tools.", config.threadId().orElse(THREAD_ID_DEFAULT),
+					agentName, calls.size());
 		}
-		else {
-			throw new IllegalStateException("Last message is neither an AssistantMessage nor a ToolResponseMessage");
-		}
+		return parallelToolExecution && calls.size() > 1
+				? executeToolCallsParallel(calls, state, config, execution)
+				: executeToolCallsSequential(calls, state, config, execution);
 	}
 
 	/**
@@ -215,51 +315,32 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 *
 	 * @see #executeToolCallsParallel(List, OverAllState, RunnableConfig)
 	 */
-	private Map<String, Object> executeToolCallsSequential(List<AssistantMessage.ToolCall> toolCalls,
-			OverAllState state, RunnableConfig config) {
+	private ToolBatch executeToolCallsSequential(List<ToolDispatch> toolCalls,
+			OverAllState state, RunnableConfig config, ToolExecution execution) {
 
-		Map<String, Object> updatedState = new HashMap<>();
 		Map<String, Object> mergedUpdates = new HashMap<>(); // Accumulated results from successful tools
-		List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
+		Map<String, ToolOutcome> outcomes = new LinkedHashMap<>();
 
-		Boolean returnDirect = null;
-		for (AssistantMessage.ToolCall toolCall : toolCalls) {
+		for (var dispatch : toolCalls) {
 			// Each tool gets its own isolated update map
 			// If this tool times out, clear() only affects this map, not mergedUpdates
 			Map<String, Object> toolSpecificUpdate = new ConcurrentHashMap<>();
-			ToolCallResponse response = executeToolCallWithInterceptors(toolCall, state, config, toolSpecificUpdate,
-					false);
-			toolResponses.add(response.toToolResponse());
-			returnDirect = shouldReturnDirect(toolCall, returnDirect, config);
+			var outcome = executeToolCallWithInterceptors(dispatch, state, config, toolSpecificUpdate,
+					false, execution, null, -1);
+			outcomes.put(dispatch.key(), outcome);
 			// Merge immediately - subsequent timeout clear() won't affect already-merged data
 			mergedUpdates.putAll(toolSpecificUpdate);
 		}
 
-		ToolResponseMessage.Builder builder = ToolResponseMessage.builder()
-				.responses(toolResponses);
-		if (returnDirect != null && returnDirect) {
-			builder.metadata(Map.of(FINISH_REASON_METADATA_KEY, FINISH_REASON));
-		}
-		ToolResponseMessage toolResponseMessage = builder.build();
-
-		if (enableActingLog) {
-			logger.info("[ThreadId {}] Agent {} acting returned: {}", config.threadId().orElse(THREAD_ID_DEFAULT),
-					agentName, toolResponseMessage);
-		}
-
-		updatedState.put("messages", toolResponseMessage);
-		updatedState.putAll(mergedUpdates);
-		return updatedState;
+		return new ToolBatch(outcomes, mergedUpdates);
 	}
 
 	/**
 	 * Parallel execution of tool calls with concurrency limiting.
 	 *
 	 * <p>
-	 * <b>Important:</b> The state snapshot created via {@code state.snapShot()} is a
-	 * shallow copy. Mutable objects within the state (like Lists) are shared. Tools
-	 * should NOT directly modify collections retrieved from the state. Use the
-	 * {@code extraStateFromToolCall} map to write updates.
+	 * Each tool receives a separate state snapshot. Tools write state updates through
+	 * the {@code extraStateFromToolCall} map.
 	 * </p>
 	 *
 	 * <h3>State Merge Semantics</h3>
@@ -287,8 +368,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @see ToolStateCollector
 	 * @see #executeToolCallsSequential(List, OverAllState, RunnableConfig)
 	 */
-	private Map<String, Object> executeToolCallsParallel(List<AssistantMessage.ToolCall> toolCalls, OverAllState state,
-			RunnableConfig config) {
+	private ToolBatch executeToolCallsParallel(List<ToolDispatch> toolCalls, OverAllState state,
+			RunnableConfig config, ToolExecution execution) {
 
 		// Log debug message when wrapSyncToolsAsAsync is enabled but ignored in parallel
 		// mode
@@ -300,16 +381,11 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		Executor executor = getToolExecutor(config);
 
-		// Create state snapshot for thread safety
-		// Note: snapShot() is a shallow copy, shared mutable objects (like messages List)
-		// should not be directly modified by tools
-		OverAllState stateSnapshot = state.snapShot().orElse(state);
-
 		ToolStateCollector stateCollector = new ToolStateCollector(toolCalls.size(), state.keyStrategies());
 
 		// Use AtomicReferenceArray + CAS to prevent race condition between
 		// successful completion and timeout/error handling
-		AtomicReferenceArray<ToolCallResponse> orderedResponses = new AtomicReferenceArray<>(toolCalls.size());
+		AtomicReferenceArray<ToolOutcome> orderedResponses = new AtomicReferenceArray<>(toolCalls.size());
 		List<Throwable> failures = java.util.Collections.synchronizedList(new ArrayList<>());
 
 		// Pre-create cancellation tokens for cancellable tools so they can be accessed
@@ -320,16 +396,23 @@ public class AgentToolNode implements NodeActionWithConfig {
 		Semaphore semaphore = new Semaphore(maxParallelTools);
 
 		List<CompletableFuture<Void>> futures = IntStream.range(0, toolCalls.size()).mapToObj(index -> {
-			AssistantMessage.ToolCall toolCall = toolCalls.get(index);
+			var dispatch = toolCalls.get(index);
+			var toolCall = dispatch.call();
 			Map<String, Object> toolSpecificUpdate = stateCollector.createToolUpdateMap(index);
+			Executor dispatchExecutor = AgentTool.isAgentTool(execution.resolve().apply(toolCall.name()))
+					? Schedulers.boundedElastic()::schedule : executor;
 
-			return CompletableFuture.runAsync(() -> {
+			var task = CompletableFuture.runAsync(() -> {
 				try {
 					// Acquire permit to limit concurrent executions
 					semaphore.acquire();
 					try {
-						ToolCallResponse response = executeToolCallWithInterceptors(toolCall, stateSnapshot, config,
-								toolSpecificUpdate, true, cancellationTokens, index);
+						if (orderedResponses.get(index) != null) {
+							return;
+						}
+						var response = executeToolCallWithInterceptors(dispatch,
+								state.snapShot().orElseThrow(), config,
+								toolSpecificUpdate, true, execution, cancellationTokens, index);
 						// CAS: only set if still null (not already timed out)
 						orderedResponses.compareAndSet(index, null, response);
 					}
@@ -342,16 +425,16 @@ public class AgentToolNode implements NodeActionWithConfig {
 					failures.add(e);
 					// CAS: only set error if still null
 					orderedResponses.compareAndSet(index, null,
-							ToolCallResponse.error(toolCall.id(), toolCall.name(), "Tool execution was interrupted"));
+							ToolOutcome.completed(ToolCallResponse.error(toolCall.id(), toolCall.name(), "Tool execution was interrupted")));
 				}
-			}, executor)
+			}, dispatchExecutor)
 				.orTimeout(toolExecutionTimeout.toMillis(), TimeUnit.MILLISECONDS)
 				.exceptionally(ex -> {
 					// CAS: only set error if still null (tool hasn't completed successfully)
 					Throwable cause = ex instanceof CompletionException ? ex.getCause() : ex;
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
-					if (orderedResponses.compareAndSet(index, null, errorResponse)) {
+					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
 						if (cause instanceof TimeoutException) {
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
@@ -366,150 +449,107 @@ public class AgentToolNode implements NodeActionWithConfig {
 					}
 					return null;
 				});
+			execution.cancellation().onCancel(() -> task.cancel(true));
+			return task;
 		}).toList();
 
 		// Wait for all tools to complete
 		CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
 		// Build result - collect responses from AtomicReferenceArray
-		Map<String, Object> updatedState = new HashMap<>();
-		List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
-		Boolean returnDirect = null;
+		Map<String, ToolOutcome> outcomes = new LinkedHashMap<>();
 		for (int i = 0; i < orderedResponses.length(); i++) {
-			ToolCallResponse response = orderedResponses.get(i);
-			if (response == null) {
+			var outcome = orderedResponses.get(i);
+			var dispatch = toolCalls.get(i);
+			if (outcome == null) {
 				// Fallback: create error response for missing result (should not happen normally)
-				AssistantMessage.ToolCall toolCall = toolCalls.get(i);
-				response = ToolCallResponse.error(toolCall.id(), toolCall.name(),
-						"Tool execution did not produce a response");
+				var toolCall = dispatch.call();
+				outcome = ToolOutcome.completed(ToolCallResponse.error(toolCall.id(), toolCall.name(),
+						"Tool execution did not produce a response"));
 				logger.warn("Tool {} at index {} has null response, using error fallback", toolCall.name(), i);
 			}
-			toolResponses.add(response.toToolResponse());
-			returnDirect = shouldReturnDirect(toolCalls.get(i), returnDirect, config);
+			outcomes.put(dispatch.key(), outcome);
 		}
-
-		ToolResponseMessage.Builder builder = ToolResponseMessage.builder().responses(toolResponses);
-		if (returnDirect != null && returnDirect) {
-			builder.metadata(Map.of(FINISH_REASON_METADATA_KEY, FINISH_REASON));
-		}
-		updatedState.put("messages", builder.build());
-		updatedState.putAll(stateCollector.mergeAll());
 
 		if (enableActingLog) {
 			logger.info("[ThreadId {}] Agent {} parallel tool execution completed. {} tools, {} failures.",
 					config.threadId().orElse(THREAD_ID_DEFAULT), agentName, toolCalls.size(), failures.size());
 		}
 
-		return updatedState;
+		return new ToolBatch(outcomes, stateCollector.mergeAll());
 	}
 
 	/**
-	 * Handle partial tool responses (ToolResponseMessage branch). Supports both parallel
-	 * and sequential execution of remaining tools.
+	 * Combines results in model call order and checkpoints settled siblings on a pause.
 	 */
-	private Map<String, Object> handlePartialToolResponses(ToolResponseMessage toolResponseMessage,
-			List<Message> messages, OverAllState state, RunnableConfig config) {
+	private Map<String, Object> finishBatch(AssistantMessage assistant, ToolResponseMessage settled,
+			OverAllState state, RunnableConfig config, ToolExecution execution) {
+		var continuations = execution.continuations();
+		var existing = settled == null ? List.<ToolResultPart>of() : settled.getResults();
+		var completed = ToolCallResults.settledKeys(assistant, existing);
+		var keys = ToolCallDecisions.toolCallKeys(assistant);
+		var calls = assistant.getToolCalls();
+		var remaining = IntStream.range(0, calls.size())
+				.filter(i -> !completed.contains(keys.get(i)) && !continuations.isWaiting(keys.get(i)))
+				.mapToObj(i -> new ToolDispatch(keys.get(i), calls.get(i), i)).toList();
 
-		if (messages.size() < 2) {
-			throw new IllegalStateException("Cannot find AssistantMessage before ToolResponseMessage");
+		var batch = remaining.isEmpty() ? new ToolBatch(Map.of(), Map.of())
+				: executeToolCalls(remaining, state, config, execution);
+		execution.cancellation().throwIfCancelled();
+		var pending = new LinkedHashMap<String, AgentToolContinuations.PausedCall>();
+		var responses = new ArrayList<>(existing);
+		Boolean returnDirect = existing.stream().anyMatch(ToolResultPart::isError)
+				? Boolean.FALSE : continuations.allReturnDirect();
+		for (var key : keys) {
+			var outcome = batch.outcomes().get(key);
+			var pause = outcome == null ? continuations.pending().get(key) : outcome.pause();
+			if (pause != null) {
+				pending.put(key, pause);
+			}
+			else if (outcome != null) {
+				var response = outcome.response();
+				boolean direct = shouldReturnDirect(response, execution);
+				var result = ToolCallResults.withCallKey(response.toToolResultPart(), key);
+				responses.add(this.toolResultArchive != null && !direct
+						? this.toolResultArchive.archive(config, this.agentName, key, result) : result);
+				returnDirect = !Boolean.FALSE.equals(returnDirect) && direct;
+			}
 		}
 
-		Message secondLastMessage = messages.get(messages.size() - 2);
-		if (!(secondLastMessage instanceof AssistantMessage assistantMessage)) {
-			throw new IllegalStateException("Message before ToolResponseMessage is not an AssistantMessage");
+		var updates = new HashMap<>(batch.updates());
+		if (pending.isEmpty()) {
+			HumanInTheLoopHook.removeConfirmedCalls(state, agentName, updates);
 		}
-
-		List<ToolResponseMessage.ToolResponse> existingResponses = toolResponseMessage.getResponses();
-		Set<String> executedToolIds = existingResponses.stream()
-			.map(ToolResponseMessage.ToolResponse::id)
-			.collect(Collectors.toSet());
-
-		// Filter out tools that haven't been executed yet
-		List<AssistantMessage.ToolCall> remainingToolCalls = assistantMessage.getToolCalls()
-			.stream()
-			.filter(tc -> !executedToolIds.contains(tc.id()))
-			.toList();
-
-		if (remainingToolCalls.isEmpty()) {
-			// All tools have been executed - return empty map to avoid duplicate append
-			// (toolResponseMessage is already in the messages list)
-			return Map.of();
+		if (!pending.isEmpty() || continuations.hasSavedState()) {
+			updates.put(pendingAgentToolsStateKey, pending.isEmpty() ? OverAllState.MARK_FOR_REMOVAL
+					: continuations.save(pending, returnDirect));
 		}
-
-		if (enableActingLog) {
-			logger.info("[ThreadId {}] Agent {} acting with {} tools ({} already completed).",
-					config.threadId().orElse(THREAD_ID_DEFAULT), agentName, assistantMessage.getToolCalls().size(),
-					existingResponses.size());
+		if (settled == null || responses.size() != existing.size()) {
+			var metadata = settled == null ? new HashMap<String, Object>() : new HashMap<>(settled.getMetadata());
+			if (pending.isEmpty() && Boolean.TRUE.equals(returnDirect)) {
+				metadata.put(FINISH_REASON_METADATA_KEY, FINISH_REASON);
+			}
+			var orderedResponses = settled == null ? responses : ToolCallResults.inCallOrder(keys, responses);
+			var response = ToolResponseMessage.builder().results(orderedResponses)
+					.metadata(metadata).build();
+			if (settled != null || !pending.isEmpty()) {
+				updates.put("messages", settled == null ? response : List.of(response, RemoveByHash.of(settled)));
+			}
+			else {
+				updates.putIfAbsent("messages", response);
+			}
 		}
-
-		// Execute remaining tools (supports parallel)
-		Map<String, Object> newResults;
-		if (parallelToolExecution && remainingToolCalls.size() > 1) {
-			newResults = executeToolCallsParallel(remainingToolCalls, state, config);
+		var result = execution.budget().finish(updates);
+		if (pending.isEmpty()) {
+			return result;
 		}
-		else {
-			newResults = executeToolCallsSequential(remainingToolCalls, state, config);
-		}
-
-		// Merge existing responses with new responses
-		ToolResponseMessage newToolResponseMessage = (ToolResponseMessage) newResults.get("messages");
-		List<ToolResponseMessage.ToolResponse> allResponses = new ArrayList<>(existingResponses);
-		allResponses.addAll(newToolResponseMessage.getResponses());
-
-		// Compute returnDirect from all tool calls (existing + remaining)
-		Boolean returnDirect = null;
-		for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
-			returnDirect = shouldReturnDirect(toolCall, returnDirect, config);
-		}
-
-		// Build final result
-		Map<String, Object> updatedState = new HashMap<>(newResults);
-		List<Object> newMessages = new ArrayList<>();
-		ToolResponseMessage.Builder builder = ToolResponseMessage.builder().responses(allResponses);
-		if (returnDirect != null && returnDirect) {
-			builder.metadata(Map.of(FINISH_REASON_METADATA_KEY, FINISH_REASON));
-		}
-		newMessages.add(builder.build());
-		newMessages.add(new RemoveByHash<>(toolResponseMessage));
-		updatedState.put("messages", newMessages);
-
-		if (enableActingLog) {
-			logger.info("[ThreadId {}] Agent {} acting successfully returned.", config.threadId().orElse(THREAD_ID_DEFAULT),
-					agentName);
-		}
-
-		return updatedState;
+		var interruption = AgentToolContinuations.interruption(pending.values().stream()
+				.map(AgentToolContinuations.PausedCall::interruption).toList());
+		return new NodePause(interruption).withUpdates(result);
 	}
-
-	private Boolean shouldReturnDirect(AssistantMessage.ToolCall toolCall, Boolean returnDirect, RunnableConfig config) {
-		ToolCallback toolCallback = resolve(toolCall.name(), config);
-		if (toolCallback == null) {
-			return returnDirect;
-		}
-		if (returnDirect == null) {
-			returnDirect = toolCallback.getToolMetadata().returnDirect();
-		}
-		else {
-			returnDirect = returnDirect && toolCallback.getToolMetadata().returnDirect();
-		}
-		return returnDirect;
-	}
-
-	/**
-	 * Execute a tool call with interceptor chain support. Supports both sync and async
-	 * tool callbacks.
-	 * @param toolCall the tool call to execute
-	 * @param state the current state
-	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates from tool execution
-	 * @param inParallelExecution true if called from parallel execution context, false
-	 * for sequential
-	 * @return the tool call response
-	 */
-	private ToolCallResponse executeToolCallWithInterceptors(AssistantMessage.ToolCall toolCall, OverAllState state,
-			RunnableConfig config, Map<String, Object> extraStateFromToolCall, boolean inParallelExecution) {
-		return executeToolCallWithInterceptors(toolCall, state, config, extraStateFromToolCall, inParallelExecution,
-				null, -1);
+	private boolean shouldReturnDirect(ToolCallResponse response, ToolExecution execution) {
+		ToolCallback callback = response.isError() ? null : execution.resolve().apply(response.getToolName());
+		return callback != null && callback.getToolMetadata().returnDirect();
 	}
 
 	/**
@@ -527,10 +567,13 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * cancellationTokens)
 	 * @return the tool call response
 	 */
-	private ToolCallResponse executeToolCallWithInterceptors(AssistantMessage.ToolCall toolCall, OverAllState state,
+	private ToolOutcome executeToolCallWithInterceptors(ToolDispatch dispatch, OverAllState state,
 			RunnableConfig config, Map<String, Object> extraStateFromToolCall, boolean inParallelExecution,
-			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
+			ToolExecution execution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
 
+		var toolCall = dispatch.call();
+		var pause = new AtomicReference<AgentToolContinuations.PausedCall>();
+		var pauseSignal = new AtomicReference<AgentTool.Interrupted>();
 		// Create ToolCallRequest
 		ToolCallRequest request = ToolCallRequest.builder()
 				.toolCall(toolCall)
@@ -538,9 +581,24 @@ public class AgentToolNode implements NodeActionWithConfig {
 				.executionContext(new ToolCallExecutionContext(config, state))
 				.build();
 
+		if (toolPermissionPolicy != null && execution.resolve().apply(request.getToolName()) != null) {
+			var denied = policyError(dispatch, request, state);
+			if (denied != null) {
+				return ToolOutcome.completed(denied);
+			}
+		}
+
 		// Create base handler that actually executes the tool
 		ToolCallHandler baseHandler = req -> {
-			ToolCallback toolCallback = resolve(req.getToolName(), config);
+			execution.cancellation().throwIfCancelled();
+			if (pauseSignal.get() != null) {
+				throw pauseSignal.get();
+			}
+			var continuation = execution.continuations().continuation(dispatch.key(), req.getToolName(), req.getArguments());
+			ToolCallback toolCallback = execution.resolve().apply(req.getToolName());
+			if (continuation != null && !AgentTool.isAgentTool(toolCallback)) {
+				throw new IllegalStateException("Paused agent tool '" + req.getToolName() + "' is unavailable");
+			}
 
 			if (toolCallback == null) {
 				logger.warn(POSSIBLE_LLM_TOOL_NAME_CHANGE_WARNING, req.getToolName());
@@ -553,6 +611,24 @@ public class AgentToolNode implements NodeActionWithConfig {
 					.build();
 			}
 
+			if (toolPermissionPolicy != null) {
+				var actualRequest = ToolCallRequest.builder(req).context(config.metadata().orElseGet(Map::of))
+						.executionContext(new ToolCallExecutionContext(config, state)).build();
+				var denied = policyError(dispatch, actualRequest, state);
+				if (denied != null) {
+					return denied;
+				}
+			}
+
+			if (continuation == null && requiresUnresolvedConfirmation(dispatch, req, toolCallback, state, config)) {
+				return ToolCallResponse.error(req.getToolCallId(), req.getToolName(), "Tool call requires confirmation");
+			}
+
+			String limitMessage = continuation == null ? execution.budget().reserve(req.getToolName(), toolCallback) : null;
+			if (limitMessage != null) {
+				return ToolCallResponse.error(req.getToolCallId(), req.getToolName(), limitMessage);
+			}
+
 			if (enableActingLog) {
 				logger.info("[ThreadId {}] Agent {} acting, executing tool {}.",
 						config.threadId().orElse(THREAD_ID_DEFAULT), agentName, req.getToolName());
@@ -560,6 +636,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 			Map<String, Object> toolContextMap = new HashMap<>(toolContext);
 			toolContextMap.putAll(req.getContext());
+			toolContextMap.remove(AgentTool.CONTINUATION_CONTEXT_KEY);
+			if (continuation != null) {
+				toolContextMap.put(AgentTool.CONTINUATION_CONTEXT_KEY, continuation);
+			}
 
 			// Handle tools that need state injection:
 			// - StateAwareToolCallback (including AsyncToolCallback)
@@ -569,18 +649,100 @@ public class AgentToolNode implements NodeActionWithConfig {
 					|| toolCallback instanceof MethodToolCallback) {
 				toolContextMap.putAll(Map.of(AGENT_STATE_CONTEXT_KEY, state, AGENT_CONFIG_CONTEXT_KEY, config,
 						AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, extraStateFromToolCall));
+				toolContextMap.put(AGENT_TOOL_CALL_ID_CONTEXT_KEY, dispatch.key());
 			}
 
-			// Route to async or sync execution based on callback type
-			return executeToolByType(toolCallback, req, toolContextMap, config, extraStateFromToolCall,
-					inParallelExecution, cancellationTokens, toolIndex);
+			var scope = config.eventContext().map(events -> events.child(RunEvent.ScopeKind.TOOL, req.getToolName()))
+					.orElse(null);
+			var scopedConfig = scope == null ? config : config.withEventContext(scope);
+			var toolEvents = new ToolEvents(scope, req, dispatch.index());
+			if (scope != null) {
+				toolContextMap.put(AGENT_CONFIG_CONTEXT_KEY, scopedConfig);
+				toolEvents.emit(RunEvent.Type.TOOL_STARTED, scope.options().includeToolArguments() ? req.getArguments() : null);
+			}
+			try {
+				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig, extraStateFromToolCall,
+						inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
+				boolean cancelled = execution.cancellation().isCancelled() || Thread.currentThread().isInterrupted();
+				boolean failed = response.isError() || toolEvents.failure != null;
+				if (failed || cancelled) {
+					extraStateFromToolCall.clear();
+				}
+				toolEvents.emit(cancelled ? RunEvent.Type.TOOL_CANCELLED
+						: failed ? RunEvent.Type.TOOL_FAILED : RunEvent.Type.TOOL_COMPLETED,
+						cancelled ? null : toolEvents.failure == null ? response.getResult() : toolEvents.failure);
+				return response;
+			}
+			catch (AgentTool.Interrupted interrupted) {
+				pause.set(AgentToolContinuations.PausedCall.from(interrupted, req.getToolName(), req.getArguments()));
+				pauseSignal.set(interrupted);
+				toolEvents.emit(RunEvent.Type.TOOL_PAUSED, interrupted.interruption().interruptionId().orElse(null));
+				throw interrupted;
+			}
+			catch (RuntimeException error) {
+				toolEvents.emit(RunEvent.Type.TOOL_FAILED, RunEventContext.failure(error));
+				throw error;
+			}
+			finally {
+				if (scope != null) {
+					scope.close();
+				}
+			}
 		};
 
 		// Chain interceptors if any
 		ToolCallHandler chainedHandler = InterceptorChain.chainToolInterceptors(toolInterceptors, baseHandler);
 
 		// Execute the chained handler
-		return chainedHandler.call(request);
+		try {
+			var response = chainedHandler.call(request);
+			if (pause.get() == null) {
+				if (response.isError()) {
+					extraStateFromToolCall.clear();
+				}
+				return ToolOutcome.completed(response);
+			}
+		}
+		catch (RuntimeException ex) {
+			if (pause.get() == null) {
+				throw ex;
+			}
+		}
+		extraStateFromToolCall.clear();
+		return new ToolOutcome(null, pause.get());
+	}
+
+	private ToolCallResponse policyError(ToolDispatch dispatch, ToolCallRequest request, OverAllState state) {
+		Decision decision = Objects.requireNonNull(toolPermissionPolicy.evaluate(request), "tool permission decision");
+		var original = dispatch.call();
+		if (decision == Decision.DENY) {
+			return ToolCallResponse.permissionDenied(original.id(), original.name());
+		}
+		if (decision == Decision.REVIEW) {
+			var actual = new AssistantMessage.ToolCall(request.getToolCallId(), original.type(), request.getToolName(),
+					request.getArguments());
+			if (!HumanInTheLoopHook.matchesSavedApproval(state, agentName, dispatch.key(), actual).orElse(false)) {
+				return ToolCallResponse.error(original.id(), original.name(), "Tool call requires confirmation");
+			}
+		}
+		return null;
+	}
+
+	private boolean requiresUnresolvedConfirmation(ToolDispatch dispatch, ToolCallRequest request,
+			ToolCallback callback, OverAllState state, RunnableConfig config) {
+		var call = dispatch.call();
+		var requested = new AssistantMessage.ToolCall(request.getToolCallId(), call.type(), request.getToolName(),
+				request.getArguments());
+		var priorApproval = HumanInTheLoopHook.matchesSavedApproval(state, agentName, dispatch.key(), requested);
+		if (priorApproval.isPresent()) {
+			return !priorApproval.get();
+		}
+		boolean metadataRequiresReview = CONFIRMATION_POLICY.requiresConfirmation(requested, callback.getToolMetadata());
+		if (call.equals(requested)) {
+			return metadataRequiresReview;
+		}
+		return metadataRequiresReview || configuredToolReview.test(ToolCallRequest.builder(request)
+				.executionContext(new ToolCallExecutionContext(config, state)).build());
 	}
 
 	/**
@@ -611,13 +773,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param inParallelExecution true if called from parallel execution context
 	 * @return the tool call response
 	 */
-	private ToolCallResponse executeToolByType(ToolCallback toolCallback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
-			boolean inParallelExecution) {
-		return executeToolByType(toolCallback, request, toolContextMap, config, extraStateFromToolCall,
-				inParallelExecution, null, -1);
-	}
-
 	/**
 	 * Routes tool execution based on callback type, with optional cancellation token
 	 * tracking.
@@ -634,11 +789,12 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 */
 	private ToolCallResponse executeToolByType(ToolCallback toolCallback, ToolCallRequest request,
 			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
-			boolean inParallelExecution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
+			boolean inParallelExecution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
+			CancellationToken cancellation, ToolEvents events) {
 
 		if (toolCallback instanceof AsyncToolCallback async) {
 			return executeAsyncTool(async, request, toolContextMap, config, extraStateFromToolCall, cancellationTokens,
-					toolIndex);
+					toolIndex, cancellation, events);
 		}
 		else if (wrapSyncToolsAsAsync && !inParallelExecution) {
 			// Wrap sync tool as async for unified async execution
@@ -649,25 +805,11 @@ public class AgentToolNode implements NodeActionWithConfig {
 			AsyncToolCallback wrappedAsync = AsyncToolCallbackAdapter.wrapIfNeeded(toolCallback, executor,
 					toolExecutionTimeout);
 			return executeAsyncTool(wrappedAsync, request, toolContextMap, config, extraStateFromToolCall,
-					cancellationTokens, toolIndex);
+					cancellationTokens, toolIndex, cancellation, events);
 		}
 		else {
-			return executeSyncTool(toolCallback, request, toolContextMap, config);
+			return executeSyncTool(toolCallback, request, toolContextMap, config, events);
 		}
-	}
-
-	/**
-	 * Execute an async tool with timeout handling.
-	 *
-	 * <p>
-	 * Supports {@link CancellableAsyncToolCallback} for cooperative cancellation. When a
-	 * tool implements this interface, a real cancellation token is created and passed to
-	 * the tool. On timeout, the token is cancelled to allow the tool to stop gracefully.
-	 * </p>
-	 */
-	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall) {
-		return executeAsyncTool(callback, request, toolContextMap, config, extraStateFromToolCall, null, -1);
 	}
 
 	/**
@@ -698,7 +840,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 */
 	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, ToolCallRequest request,
 			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
-			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
+			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex, CancellationToken cancellation,
+			ToolEvents events) {
 
 		ToolContext context = new ToolContext(toolContextMap);
 
@@ -711,11 +854,17 @@ public class AgentToolNode implements NodeActionWithConfig {
 			// Route based on callback type - use real token for cancellable tools
 			if (callback instanceof CancellableAsyncToolCallback cancellable) {
 				cancellationToken = new DefaultCancellationToken();
+				cancellation.onCancel(cancellationToken::cancel);
 				// Store the token in the external map so outer timeout handler can cancel it
 				if (cancellationTokens != null && toolIndex >= 0) {
 					cancellationTokens.put(toolIndex, cancellationToken);
 				}
-				future = cancellable.callAsync(request.getArguments(), context, cancellationToken);
+				if (callback instanceof StreamingToolCallback streaming) {
+					future = streaming.callAsync(request.getArguments(), context, cancellationToken, events::delta);
+				}
+				else {
+					future = cancellable.callAsync(request.getArguments(), context, cancellationToken);
+				}
 			}
 			else {
 				future = callback.callAsync(request.getArguments(), context);
@@ -726,7 +875,9 @@ public class AgentToolNode implements NodeActionWithConfig {
 						"Async tool returned null future");
 			}
 
-			String result = future.orTimeout(callback.getTimeout().toMillis(), TimeUnit.MILLISECONDS).join();
+			cancellation.onCancel(() -> future.cancel(true));
+			var timeout = AgentTool.isAgentTool(callback) ? toolExecutionTimeout : callback.getTimeout();
+			String result = future.copy().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
 
 			if (enableActingLog) {
 				logger.info("[ThreadId {}] Agent {} acting, async tool {} finished",
@@ -740,6 +891,9 @@ public class AgentToolNode implements NodeActionWithConfig {
 		}
 		catch (CompletionException e) {
 			Throwable cause = e.getCause() != null ? e.getCause() : e;
+			if (cause instanceof AgentTool.Interrupted interrupted) {
+				throw interrupted;
+			}
 
 			// Clear state updates on timeout to prevent stale data from being merged
 			if (cause instanceof TimeoutException) {
@@ -752,6 +906,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 				return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), extractErrorMessage(cause));
 			}
 			else if (cause instanceof ToolExecutionException toolExecutionException) {
+				events.failed(toolExecutionException);
 				logger.error("Async tool {} execution failed, handling with processor: {}", request.getToolName(),
 						toolExecutionExceptionProcessor.getClass().getName(), toolExecutionException);
 				String result = toolExecutionExceptionProcessor.process(toolExecutionException);
@@ -766,6 +921,9 @@ public class AgentToolNode implements NodeActionWithConfig {
 			logger.warn("Async tool {} execution was cancelled", request.getToolName(), e);
 			return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), extractErrorMessage(e));
 		}
+		catch (AgentTool.Interrupted e) {
+			throw e;
+		}
 		catch (Exception e) {
 			logger.error("Async tool {} execution failed: {}", request.getToolName(), e.getMessage(), e);
 			return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), extractErrorMessage(e));
@@ -776,7 +934,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * Execute a sync tool with exception handling.
 	 */
 	private ToolCallResponse executeSyncTool(ToolCallback callback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config) {
+			Map<String, Object> toolContextMap, RunnableConfig config, ToolEvents events) {
 
 		ToolContext context = new ToolContext(toolContextMap);
 
@@ -786,14 +944,18 @@ public class AgentToolNode implements NodeActionWithConfig {
 			if (enableActingLog) {
 				logger.info("[ThreadId {}] Agent {} acting, tool {} finished",
 						config.threadId().orElse(THREAD_ID_DEFAULT), agentName, request.getToolName());
-				if (logger.isDebugEnabled()) {
+				if (logger.isDebugEnabled() && !(callback instanceof ContextSourceTool)) {
 					logger.debug("Tool {} returned: {}", request.getToolName(), result);
 				}
 			}
 
 			return ToolCallResponse.success(request.getToolCallId(), request.getToolName(), result);
 		}
+		catch (AgentTool.Interrupted e) {
+			throw e;
+		}
 		catch (ToolExecutionException e) {
+			events.failed(e);
 			logger.error("Tool {} execution failed, handling with processor: {}", request.getToolName(),
 					toolExecutionExceptionProcessor.getClass().getName(), e);
 			String result = toolExecutionExceptionProcessor.process(e);
@@ -838,14 +1000,31 @@ public class AgentToolNode implements NodeActionWithConfig {
 			.orElseGet(() -> ParallelNode.getExecutor(config, AGENT_TOOL_NAME));
 	}
 
-	private ToolCallback resolve(String toolName, RunnableConfig config) {
-		if (toolCallbacks != null) {
-			var fromNode = toolCallbacks.stream()
+	private ToolCallback resolve(AssistantMessage message, String toolName, RunnableConfig config) {
+		if (toolName == null) {
+			return null;
+		}
+		return RequestToolScope.isScoped(message)
+				? RequestToolScope.resolve(message, agentName, toolName, config, () -> resolveBound(toolName))
+				: resolve(toolName, config);
+	}
+
+	private ToolCallback resolveBound(String toolName) {
+		ToolCallback registered = resolveRegistered(toolName);
+		return registered == null && this.deferredToolCatalog != null
+				? this.deferredToolCatalog.resolve(toolName) : registered;
+	}
+
+	private ToolCallback resolveRegistered(String toolName) {
+		return toolCallbacks.stream()
 				.filter(callback -> callback.getToolDefinition().name().equals(toolName))
-				.findFirst();
-			if (fromNode.isPresent()) {
-				return fromNode.get();
-			}
+				.findFirst().orElse(null);
+	}
+
+	private ToolCallback resolve(String toolName, RunnableConfig config) {
+		ToolCallback registered = resolveRegistered(toolName);
+		if (registered != null) {
+			return registered;
 		}
 		// dynamic tool callbacks from config metadata (set by AgentLlmNode / ModelInterceptor)
 		ToolCallback fromDynamic = resolveFromConfigMetadata(toolName, config);
@@ -874,15 +1053,122 @@ public class AgentToolNode implements NodeActionWithConfig {
 		return new Builder();
 	}
 
+	private record ToolExecution(Function<String, ToolCallback> resolve, ToolCallBudget budget,
+			AgentToolContinuations continuations, CancellationToken cancellation) {
+	}
+
+	private static final class ToolEvents {
+
+		private final RunEventContext scope;
+		private final ToolCallRequest request;
+		private final int index;
+		private RunEvent.Failure failure;
+
+		private ToolEvents(RunEventContext scope, ToolCallRequest request, int index) {
+			this.scope = scope;
+			this.request = request;
+			this.index = index;
+		}
+
+		private void emit(RunEvent.Type type, Object value) {
+			if (scope != null) {
+				scope.emit(type, payload(value));
+			}
+		}
+
+		private Mono<Void> delta(Object value) {
+			return scope == null ? Mono.empty() : scope.emitReactive(RunEvent.Type.TOOL_DELTA, payload(value));
+		}
+
+		private void failed(Throwable cause) {
+			failure = RunEventContext.failure(cause);
+		}
+
+		private RunEvent.Tool payload(Object value) {
+			return new RunEvent.Tool(request.getToolCallId(), index, request.getToolName(), value);
+		}
+	}
+
+	private record ToolDispatch(String key, AssistantMessage.ToolCall call, int index) {
+	}
+
+	private record ToolOutcome(ToolCallResponse response, AgentToolContinuations.PausedCall pause) {
+
+		static ToolOutcome completed(ToolCallResponse response) {
+			return new ToolOutcome(response, null);
+		}
+
+	}
+
+	private record ToolBatch(Map<String, ToolOutcome> outcomes, Map<String, Object> updates) {
+	}
+
+	/** Counts calls that reached dispatch, independently of the model's message history. */
+	private final class ToolCallBudget {
+
+		private final String executionId;
+		private final Map<String, Integer> counts = new HashMap<>();
+		private int total;
+		private boolean closed;
+
+		ToolCallBudget(OverAllState state) {
+			executionId = state.<String>value(GraphLifecycleListener.EXECUTION_ID_KEY).orElse("");
+			var saved = state.<Map<?, ?>>value(budgetStateKey).orElse(Map.of());
+			if (executionId.equals(saved.get("executionId")) && saved.get("counts") instanceof Map<?, ?> previous) {
+				previous.forEach((name, count) -> {
+					if (name instanceof String toolName && count instanceof Number number) {
+						counts.put(toolName, number.intValue());
+					}
+				});
+			}
+			total = counts.values().stream().mapToInt(Integer::intValue).sum();
+		}
+
+		synchronized String reserve(String name, ToolCallback callback) {
+			if (closed) {
+				return "Tool execution batch has already completed";
+			}
+			int count = counts.getOrDefault(name, 0);
+			int limit = callback instanceof ContextSourceTool source
+					? Math.min(maxCallsPerTool, source.maxCallsPerTurn()) : maxCallsPerTool;
+			if (count >= limit) {
+				return "Tool call limit (%d) exceeded for tool '%s' in this turn".formatted(limit, name);
+			}
+			if (total >= maxTotalToolCalls) {
+				return "Total tool call limit (%d) exceeded in this turn".formatted(maxTotalToolCalls);
+			}
+			counts.put(name, count + 1);
+			total++;
+			return null;
+		}
+
+		synchronized Map<String, Object> finish(Map<String, Object> updates) {
+			closed = true;
+			if (counts.isEmpty()) {
+				return updates;
+			}
+			Map<String, Object> withBudget = new HashMap<>(updates);
+			withBudget.put(budgetStateKey, Map.of("executionId", executionId, "counts", Map.copyOf(counts)));
+			return withBudget;
+		}
+	}
+
 	public static class Builder {
 
 		private String agentName;
+
+		private ToolResultArchive toolResultArchive;
+
+		private DeferredToolCatalog deferredToolCatalog;
 
 		private boolean enableActingLog;
 
 		private boolean parallelToolExecution = false;
 
 		private int maxParallelTools = 5;
+
+		private int maxCallsPerTool = DEFAULT_MAX_CALLS_PER_TOOL;
+		private int maxTotalToolCalls = DEFAULT_MAX_TOTAL_TOOL_CALLS;
 
 		private Duration toolExecutionTimeout = Duration.ofMinutes(5);
 
@@ -896,11 +1182,28 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		private ToolExecutionExceptionProcessor toolExecutionExceptionProcessor;
 
+		private ToolPermissionPolicy toolPermissionPolicy;
+
 		private Builder() {
 		}
 
 		public Builder agentName(String agentName) {
 			this.agentName = agentName;
+			return this;
+		}
+
+		public Builder toolPermissionPolicy(ToolPermissionPolicy policy) {
+			this.toolPermissionPolicy = policy;
+			return this;
+		}
+
+		public Builder toolResultArchive(ToolResultArchive toolResultArchive) {
+			this.toolResultArchive = toolResultArchive;
+			return this;
+		}
+
+		public Builder deferredToolCatalog(DeferredToolCatalog deferredToolCatalog) {
+			this.deferredToolCatalog = deferredToolCatalog;
 			return this;
 		}
 
@@ -940,6 +1243,15 @@ public class AgentToolNode implements NodeActionWithConfig {
 		 * @param timeout the timeout duration (default: 5 minutes)
 		 * @return this builder
 		 */
+		public Builder toolCallLimits(int maxCallsPerTool, int maxTotalToolCalls) {
+			if (maxCallsPerTool <= 0 || maxTotalToolCalls <= 0) {
+				throw new IllegalArgumentException("Tool call limits must be greater than zero");
+			}
+			this.maxCallsPerTool = maxCallsPerTool;
+			this.maxTotalToolCalls = maxTotalToolCalls;
+			return this;
+		}
+
 		public Builder toolExecutionTimeout(Duration timeout) {
 			this.toolExecutionTimeout = timeout;
 			return this;

@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.interceptor;
 
+import com.alibaba.cloud.ai.graph.agent.model.ModelTarget;
+
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
@@ -34,8 +36,9 @@ public class ModelRequest {
 	private final Map<String, Object> context;
 	private final List<Message> messages;
 	private final ToolCallingChatOptions options;
-	// tools working for current request, leave it to empty if all default in options should be used.
+	private final ModelTarget modelTarget;
 	private final List<String> tools;
+	private final boolean toolSelectionSpecified;
 	// dynamic tool callbacks for current request.
 	private final List<ToolCallback> dynamicToolCallbacks;
 
@@ -45,10 +48,18 @@ public class ModelRequest {
 	public ModelRequest(SystemMessage systemMessage, List<Message> messages, ToolCallingChatOptions options,
 			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
 			Map<String, Object> context) {
+		this(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions, context, tools != null, null);
+	}
+
+	private ModelRequest(SystemMessage systemMessage, List<Message> messages, ToolCallingChatOptions options,
+			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
+			Map<String, Object> context, boolean toolSelectionSpecified, ModelTarget modelTarget) {
 		this.systemMessage = systemMessage;
 		this.messages = messages;
 		this.options = options;
-		this.tools = tools;
+		this.modelTarget = modelTarget;
+		this.tools = tools != null ? tools : List.of();
+		this.toolSelectionSpecified = toolSelectionSpecified;
 		this.dynamicToolCallbacks = dynamicToolCallbacks;
 		this.toolDescriptions = toolDescriptions;
 		this.context = context;
@@ -59,14 +70,17 @@ public class ModelRequest {
 	}
 
 	public static Builder builder(ModelRequest request) {
-		return new Builder()
+		Builder builder = new Builder()
 				.systemMessage(request.systemMessage)
 				.messages(request.messages)
 				.options(request.options)
-				.tools(request.tools)
+				.modelTarget(request.modelTarget)
+				.availableTools(request.tools)
 				.dynamicToolCallbacks(request.dynamicToolCallbacks)
 				.toolDescriptions(request.toolDescriptions)
 				.context(request.context);
+		builder.toolSelectionSpecified = request.toolSelectionSpecified;
+		return builder;
 	}
 
 	public List<Message> getMessages() {
@@ -81,8 +95,16 @@ public class ModelRequest {
 		return options;
 	}
 
+	public ModelTarget getModelTarget() {
+		return this.modelTarget;
+	}
+
 	public List<String> getTools() {
 		return tools;
+	}
+
+	public boolean hasToolSelection() {
+		return toolSelectionSpecified;
 	}
 
 	public List<ToolCallback> getDynamicToolCallbacks() {
@@ -101,7 +123,9 @@ public class ModelRequest {
 		private SystemMessage systemMessage;
 		private List<Message> messages;
 		private ToolCallingChatOptions options;
+		private ModelTarget modelTarget;
 		private List<String> tools = List.of();
+		private boolean toolSelectionSpecified;
 		private List<ToolCallback> dynamicToolCallbacks = List.of();
 
 		private Map<String, String> toolDescriptions = new HashMap<>();
@@ -123,10 +147,28 @@ public class ModelRequest {
 			return this;
 		}
 
+		public Builder modelTarget(ModelTarget modelTarget) {
+			this.modelTarget = modelTarget;
+			return this;
+		}
+
+		/**
+		 * Select the tools for the request. An empty selection disables tools.
+		 */
 		public Builder tools(List<String> tools) {
 			if (tools != null) {
-				this.tools = new ArrayList<>(tools);
+				availableTools(tools);
+				this.toolSelectionSpecified = true;
 			}
+			return this;
+		}
+
+		/**
+		 * Provide the default tool names for model interceptors before any selection.
+		 */
+		public Builder availableTools(List<String> tools) {
+			this.tools = new ArrayList<>(tools);
+			this.toolSelectionSpecified = false;
 			return this;
 		}
 
@@ -153,7 +195,7 @@ public class ModelRequest {
 
 		public ModelRequest build() {
 			return new ModelRequest(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions,
-					context);
+					context, toolSelectionSpecified, modelTarget);
 		}
 	}
 }

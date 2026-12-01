@@ -15,6 +15,11 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools;
 
+import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.NodeOutput;
+import com.alibaba.cloud.ai.graph.streaming.StreamWriter;
+import reactor.core.publisher.Mono;
+
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import org.springframework.ai.chat.model.ToolContext;
@@ -79,8 +84,20 @@ public final class ToolContextHelper {
 		return getMetadata(toolContext, ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY, RunnableConfig.class);
 	}
 
+	/** Obtains a writer scoped to the current tool invocation. */
+	public static StreamWriter streamWriter(@Nullable ToolContext toolContext) {
+		return getConfig(toolContext).map(RunnableConfig::streamWriter).orElse(StreamWriter.DISABLED);
+	}
+
+	/** Runs a graph underneath the current tool invocation. */
+	public static Mono<NodeOutput> runChild(@Nullable ToolContext toolContext, CompiledGraph child,
+			Map<String, Object> input) {
+		return getConfig(toolContext).orElseGet(() -> RunnableConfig.builder().build()).runChild(child, input);
+	}
+
 	/**
-	 * Get the agent state (OverAllState) from ToolContext.
+	 * Get the state visible to this tool call. Treat it as read-only and submit changes
+	 * using {@link #getStateForUpdate(ToolContext)}.
 	 *
 	 * <p>This is a convenience method equivalent to:
 	 * {@code toolContext.getContext().get(ToolContextConstants.AGENT_STATE_CONTEXT_KEY)}</p>
@@ -97,7 +114,8 @@ public final class ToolContextHelper {
 
 	/**
 	 * Get the state map for update from ToolContext.
-	 * This is used when the tool needs to modify state.
+	 * Put changes to the thread state in this map. The tool node collects updates and
+	 * the graph applies the configured key strategies when committing state.
 	 *
 	 * <p>This is a convenience method equivalent to:
 	 * {@code toolContext.getContext().get(ToolContextConstants.AGENT_STATE_FOR_UPDATE_CONTEXT_KEY)}</p>

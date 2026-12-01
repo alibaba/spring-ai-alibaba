@@ -17,6 +17,10 @@ package com.alibaba.cloud.ai.graph.plain_text;
 
 import com.alibaba.cloud.ai.dashscope.spec.DashScopeApiSpec;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.serializer.Serializer;
+import com.alibaba.cloud.ai.graph.serializer.std.MessageSerializer;
+import com.alibaba.cloud.ai.graph.serializer.std.SpringAIStateSerializer;
+import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.state.AgentStateFactory;
 
@@ -49,6 +53,15 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.chat.messages.part.MediaPart;
+import org.springframework.ai.chat.messages.part.OpaquePayload;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
+import org.springframework.ai.chat.messages.part.TextPart;
+import org.springframework.ai.chat.messages.part.ToolCallPart;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
+import org.springframework.ai.chat.messages.part.UnknownPart;
+import org.springframework.ai.content.Media;
+import org.springframework.util.MimeTypeUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -57,6 +70,7 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +95,126 @@ class SpringAIJacksonStateSerializerTest {
 	void setUp() {
 		AgentStateFactory<OverAllState> stateFactory = OverAllState::new;
 		serializer = new SpringAIJacksonStateSerializer(stateFactory);
+	}
+
+	@Test
+	void readsMessageHistoriesWrittenByReleasedJsonAndBinarySerializers() throws Exception {
+		for (String release : List.of("2.0.3.0", "2.1.0.0")) {
+			verifyReleasedHistory(release, "json", serializer);
+			verifyReleasedHistory(release, "binary", new SpringAIStateSerializer());
+		}
+	}
+
+	private void verifyReleasedHistory(String release, String format, StateSerializer codec) throws Exception {
+		var resource = "/checkpoint-compatibility/" + release + "-" + format + ".b64";
+		try (var input = getClass().getResourceAsStream(resource)) {
+			assertNotNull(input, resource);
+			var state = codec.dataFromBytes(Base64.getMimeDecoder().decode(input.readAllBytes()));
+			assertEquals(release, state.get("revision"));
+			var messages = assertInstanceOf(List.class, state.get("messages"));
+			assertEquals(4, messages.size());
+			assertEquals("policy", assertInstanceOf(SystemMessage.class, messages.get(0)).getText());
+			var user = assertInstanceOf(UserMessage.class, messages.get(1));
+			assertEquals("user-1", user.getMetadata().get("messageId"));
+			assertEquals("look up", user.getText());
+			var assistant = assertInstanceOf(AssistantMessage.class, messages.get(2));
+			assertEquals("assistant-1", assistant.getMetadata().get("messageId"));
+			var call = assistant.getToolCalls().get(0);
+			assertEquals("{\"q\":\"café\"}", call.arguments());
+			var tool = assertInstanceOf(ToolResponseMessage.class, messages.get(3));
+			assertEquals("tool-1", tool.getMetadata().get("messageId"));
+			var response = tool.getResponses().get(0);
+			assertEquals("call-7", call.id());
+			assertEquals(call.id(), response.id());
+			assertEquals("找到", response.responseData());
+		}
+	}
+
+	@Test
+	void preservesOrderedMessagePartsInJsonAndBinaryCheckpoints() throws Exception {
+		var media = MediaPart.of(Media.builder().id("image").mimeType(MimeTypeUtils.IMAGE_PNG)
+				.data(new byte[] { 1, 2, 3 }).build());
+		var user = UserMessage.builder().part(TextPart.of("before")).part(media).part(TextPart.of("after")).build();
+		var signature = new OpaquePayload("fixture", "signature", "encoded");
+		var reasoning = new ReasoningPart("thinking", "summary", signature, Map.of());
+		var toolCall = new ToolCallPart(new AssistantMessage.ToolCall("call", "function", "lookup", "{}"),
+				signature, Map.of("itemId", "fixture"));
+		var unknown = new UnknownPart("fixture", "unknown", "{}", null, Map.of());
+		var assistant = AssistantMessage.builder().parts(List.of(reasoning, toolCall, TextPart.of("done"), unknown)).build();
+		var failed = new ToolResultPart("call", "lookup", List.of(TextPart.of("denied"), media), true,
+				null, Map.of("source", "test"));
+		var tool = ToolResponseMessage.builder().result(failed).build();
+
+		for (var codec : List.of(serializer, new SpringAIStateSerializer(OverAllState::new))) {
+			var state = codec.cloneObject(Map.of("messages", List.of(user, assistant, tool)));
+			var restored = state.<List<?>>value("messages").orElseThrow();
+			var userParts = assertInstanceOf(UserMessage.class, restored.get(0)).getParts();
+			assertEquals(TextPart.of("before"), userParts.get(0));
+			assertEquals(TextPart.of("after"), userParts.get(2));
+			assertArrayEquals(new byte[] { 1, 2, 3 }, assertInstanceOf(MediaPart.class, userParts.get(1))
+					.media().getDataAsByteArray());
+			assertEquals(assistant.getParts(), assertInstanceOf(AssistantMessage.class, restored.get(1)).getParts());
+			var result = assertInstanceOf(ToolResponseMessage.class, restored.get(2)).getResults().get(0);
+			assertTrue(result.isError());
+			assertEquals("call", result.id());
+			assertEquals(failed.attributes(), result.attributes());
+			assertArrayEquals(new byte[] { 1, 2, 3 }, assertInstanceOf(MediaPart.class, result.content().get(1))
+					.media().getDataAsByteArray());
+		}
+	}
+
+	@Test
+	void writesPlainBinaryMessagesWithTheLegacyTypeDiscriminator() throws Exception {
+		var messages = List.of(new SystemMessage("instruction"), new UserMessage("plain"),
+				new AssistantMessage("reply"));
+		for (var original : messages) {
+			var bytes = new ByteArrayOutputStream();
+			try (var out = new ObjectOutputStream(bytes)) {
+				new MessageSerializer().write(original, out);
+			}
+			try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+				assertEquals(original.getMessageType(), in.readObject());
+			}
+			try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+				assertEquals(original, new MessageSerializer().read(in));
+			}
+		}
+	}
+
+	@Test
+	void allowsLegacyBinaryWritesDuringARollingUpgradeWhileReadingNewSystemMetadata() throws Exception {
+		var system = SystemMessage.builder().text("policy").metadata(Map.of("source", "rules")).build();
+		var legacy = new SpringAIStateSerializer(OverAllState::new, false);
+		var current = new SpringAIStateSerializer();
+		var input = Map.<String, Object>of("messages", List.of(system));
+		var baseline = Map.<String, Object>of("messages", List.of(new SystemMessage("policy")));
+		assertArrayEquals(current.dataToBytes(baseline), legacy.dataToBytes(input));
+		assertEquals(List.of(system), legacy.dataFromBytes(current.dataToBytes(input)).get("messages"));
+	}
+
+	@Test
+	void preservesSystemMessageMetadataInBinaryCheckpoints() throws Exception {
+		var original = SystemMessage.builder().text("instruction")
+				.metadata(Map.of("source", "fixture", "labels", List.of("first", "second")))
+				.build();
+		var codec = new SpringAIStateSerializer();
+		var data = codec.dataFromBytes(codec.dataToBytes(Map.of("messages", List.of(original))));
+		assertEquals(List.of(original), data.get("messages"));
+	}
+
+	@Test
+	void readsTheLegacyBinaryUserMessageFormat() throws Exception {
+		var bytes = new ByteArrayOutputStream();
+		try (var out = new ObjectOutputStream(bytes)) {
+			out.writeObject(MessageType.USER);
+			Serializer.writeUTF("legacy", out);
+			out.writeObject(Map.of("source", "legacy"));
+		}
+		try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+			var message = assertInstanceOf(UserMessage.class, new MessageSerializer().read(in));
+			assertEquals("legacy", message.getText());
+			assertEquals("legacy", message.getMetadata().get("source"));
+		}
 	}
 
 	@Test

@@ -147,7 +147,7 @@ class HumanInTheLoopHookTest {
 		ToolResponseMessage rejection = assertInstanceOf(ToolResponseMessage.class, messages.get(2));
 		assertEquals(1, rejection.getResponses().size());
 		assertEquals("rejected", rejection.getResponses().get(0).id());
-		assertTrue(rejection.getResponses().get(0).responseData().contains("rejected by human"));
+		assertTrue(rejection.getResponses().get(0).responseData().contains("rejected by a human"));
 	}
 
 	@Test
@@ -219,7 +219,7 @@ class HumanInTheLoopHookTest {
 		assertEquals(3, resumedPrompt.size());
 		AssistantMessage toolRequest = assertInstanceOf(AssistantMessage.class, resumedPrompt.get(1));
 		assertEquals(List.of(toolCall("booking", arguments)), toolRequest.getToolCalls());
-		if (streaming) {
+		if (streaming && decision == FeedbackResult.EDITED) {
 			NodeOutput hookOutput = outputs.stream()
 				.filter(output -> (Hook.getFullHookName(hook) + ".afterModel").equals(output.node()))
 				.findFirst()
@@ -252,11 +252,13 @@ class HumanInTheLoopHookTest {
 		return ToolFeedback.builder().id(id).name("bookHotelTool").arguments(arguments).result(result).build();
 	}
 
-	private static RunnableConfig feedbackConfig(OverAllState state, ToolFeedback... feedbacks) {
-		return RunnableConfig.builder()
+	private RunnableConfig feedbackConfig(OverAllState state, ToolFeedback... feedbacks) {
+		RunnableConfig config = RunnableConfig.builder()
 			.addMetadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY,
 					InterruptionMetadata.builder("HITL", state).toolFeedbacks(List.of(feedbacks)).build())
 			.build();
+		assertTrue(hook.interrupt("HITL", state, config).isEmpty());
+		return config;
 	}
 
 	private static OverAllState state(List<Message> messages) {
