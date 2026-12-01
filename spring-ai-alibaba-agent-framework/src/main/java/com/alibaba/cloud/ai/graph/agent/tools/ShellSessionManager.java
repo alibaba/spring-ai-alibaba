@@ -65,6 +65,13 @@ public class ShellSessionManager {
 	private static final String SESSION_PATH_CONTEXT_KEY = "_SHELL_PATH_";
 
 	/**
+	 * Registry key the session in the context belongs to. {@code RunnableConfig} copies
+	 * the context when a new run is derived with a different thread id, so the context
+	 * alone cannot tell whether a session still belongs to the current run.
+	 */
+	private static final String SESSION_OWNER_CONTEXT_KEY = "_SHELL_SESSION_OWNER_";
+
+	/**
 	 * Global registry of shell sessions, keyed by threadId.
 	 * This enables session recovery after HITL interrupts where the original
 	 * RunnableConfig.context is lost but the threadId is preserved.
@@ -72,10 +79,20 @@ public class ShellSessionManager {
 	private static final ConcurrentHashMap<String, SessionEntry> SESSION_REGISTRY = new ConcurrentHashMap<>();
 
 	/**
-	 * One lock per registry key, so two concurrent {@code initialize} calls for the same
-	 * thread and shell configuration cannot both start a shell and overwrite each other.
+	 * Striped locks, one per {@code floorMod(hash(key), LOCK_STRIPES)}. A map keyed by
+	 * registry key would grow without bound in a long-running service that sees many
+	 * thread ids, because neither cleanup nor {@link #clearSessionRegistry()} could
+	 * safely release a lock another thread might be waiting on.
 	 */
-	private static final ConcurrentHashMap<String, Object> REGISTRY_LOCKS = new ConcurrentHashMap<>();
+	private static final int LOCK_STRIPES = 64;
+
+	private static final Object[] REGISTRY_LOCKS = new Object[LOCK_STRIPES];
+
+	static {
+		for (int i = 0; i < LOCK_STRIPES; i++) {
+			REGISTRY_LOCKS[i] = new Object();
+		}
+	}
 
 	/**
 	 * Entry in the session registry, holding both the session and its workspace path.
@@ -145,7 +162,7 @@ public class ShellSessionManager {
 	}
 
 	private static Object registryLock(String key) {
-		return REGISTRY_LOCKS.computeIfAbsent(key, ignored -> new Object());
+		return REGISTRY_LOCKS[Math.floorMod(key.hashCode(), LOCK_STRIPES)];
 	}
 
 	public static Builder builder() {
@@ -257,12 +274,17 @@ public class ShellSessionManager {
 	}
 
 	private void doCleanup(RunnableConfig config) {
-		// Try to get session from context first
-		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
-		Path tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
+		String key = registryKey(config);
+		// Only trust the context when it is still owned by this registry key: a config
+		// derived from another thread id carries that thread's session in its context.
+		ShellSession session = null;
+		Path tempDir = null;
+		if (Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+			session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+			tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
+		}
 
 		// If not in context, try to get from registry (HITL resume scenario)
-		String key = registryKey(config);
 		SessionEntry registryEntry = null;
 		if (session == null && key != null) {
 			registryEntry = SESSION_REGISTRY.remove(key);
@@ -279,6 +301,7 @@ public class ShellSessionManager {
 		if (session != null) {
 			session.stop(terminationTimeout);
 			config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
+			config.context().remove(SESSION_OWNER_CONTEXT_KEY);
 		}
 
 		if (tempDir != null && useTemporaryWorkspace) {
@@ -332,7 +355,10 @@ public class ShellSessionManager {
 	 */
 	private ShellSession existingSession(RunnableConfig config) {
 		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
-		return session != null ? session : getSessionFromRegistry(config);
+		if (session != null && Objects.equals(registryKey(config), config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+			return session;
+		}
+		return getSessionFromRegistry(config);
 	}
 
 	/**
@@ -340,11 +366,13 @@ public class ShellSessionManager {
 	 * when neither the context nor the registry knows about one.
 	 */
 	private Path existingWorkspace(RunnableConfig config) {
-		Path workspace = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
-		if (workspace != null) {
-			return workspace;
-		}
 		String key = registryKey(config);
+		if (Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+			Path workspace = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
+			if (workspace != null) {
+				return workspace;
+			}
+		}
 		SessionEntry entry = key == null ? null : SESSION_REGISTRY.get(key);
 		return entry == null ? null : entry.workspacePath();
 	}
@@ -354,11 +382,14 @@ public class ShellSessionManager {
 	 * stay consistent whether the session was created or reused.
 	 */
 	private void bind(RunnableConfig config, ShellSession session, Path workspace) {
+		String key = registryKey(config);
 		config.context().put(SESSION_INSTANCE_CONTEXT_KEY, session);
+		if (key != null) {
+			config.context().put(SESSION_OWNER_CONTEXT_KEY, key);
+		}
 		if (workspace != null) {
 			config.context().put(SESSION_PATH_CONTEXT_KEY, workspace);
 		}
-		String key = registryKey(config);
 		if (key != null) {
 			SESSION_REGISTRY.put(key, new SessionEntry(session, workspace));
 			log.debug("Registered shell session in global registry with key: {}", key);

@@ -147,6 +147,40 @@ class ShellSessionManagerReuseTest {
 		manager.cleanup(config);
 	}
 
+	@Test
+	void contextSessionFromAnotherThreadIsNotReused() throws Exception {
+		ShellSessionManager manager = ShellSessionManager.builder().build();
+		RunnableConfig firstThread = RunnableConfig.builder().threadId("thread-a").build();
+		manager.initialize(firstThread);
+		Object sessionA = registeredSession("thread-a");
+
+		// RunnableConfig.builder(config) shallow-copies the context, so the second run
+		// carries the first thread's session unless ownership is checked.
+		RunnableConfig secondThread = RunnableConfig.builder(firstThread).threadId("thread-b").build();
+		manager.initialize(secondThread);
+		Object sessionB = registeredSession("thread-b");
+
+		assertNotSame(sessionA, sessionB, "a session owned by another thread must not be reused");
+		assertTrue(isAlive(sessionB));
+		assertEquals(2, registry().size());
+
+		manager.cleanup(firstThread);
+		assertFalse(isAlive(sessionA), "cleaning up the first thread stops its own session");
+		assertTrue(isAlive(sessionB), "the second thread's session must stay alive");
+
+		manager.cleanup(secondThread);
+	}
+
+	@Test
+	void lockRegistryStaysBounded() throws Exception {
+		Field field = ShellSessionManager.class.getDeclaredField("REGISTRY_LOCKS");
+		field.setAccessible(true);
+		Object locks = field.get(null);
+
+		assertTrue(locks instanceof Object[] array && array.length == 64,
+				"lock stripes must be a fixed-size array, not a map keyed by thread id");
+	}
+
 	// --- reflection helpers: the registry and the session are private by design ---
 
 	@SuppressWarnings("unchecked")
