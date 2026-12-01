@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -138,19 +139,35 @@ public class ShellSessionManager {
 	}
 
 	private String computeScope() {
-		String signature = String.join("\u0000",
-				Objects.toString(this.workspaceRoot, "<temporary-workspace>"),
-				String.join("\u0001", this.shellCommand),
-				String.join("\u0001", this.startupCommands),
-				new TreeMap<>(this.environment).toString());
 		try {
-			var digest = MessageDigest.getInstance("SHA-256")
-					.digest(signature.getBytes(StandardCharsets.UTF_8));
-			return HexFormat.of().formatHex(digest, 0, 8);
+			var digest = MessageDigest.getInstance("SHA-256");
+			// Length-prefix every field. Joining values with a separator is ambiguous:
+			// {A="1, B=2"} and {A="1", B="2"} otherwise serialize to the same string.
+			updateDigest(digest, Objects.toString(this.workspaceRoot, "<temporary-workspace>"));
+			updateDigest(digest, this.shellCommand);
+			updateDigest(digest, this.startupCommands);
+			var environment = new TreeMap<>(this.environment);
+			digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(environment.size()).array());
+			environment.forEach((name, value) -> {
+				updateDigest(digest, name);
+				updateDigest(digest, value);
+			});
+			return HexFormat.of().formatHex(digest.digest(), 0, 8);
 		}
 		catch (NoSuchAlgorithmException ex) {
 			throw new IllegalStateException("SHA-256 is unavailable", ex);
 		}
+	}
+
+	private static void updateDigest(MessageDigest digest, List<String> values) {
+		digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(values.size()).array());
+		values.forEach(value -> updateDigest(digest, value));
+	}
+
+	private static void updateDigest(MessageDigest digest, String value) {
+		byte[] bytes = Objects.toString(value, "").getBytes(StandardCharsets.UTF_8);
+		digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+		digest.update(bytes);
 	}
 
 	/**
@@ -215,6 +232,14 @@ public class ShellSessionManager {
 				Files.createDirectories(workspace);
 			}
 
+			// Claim the workspace before launching the process: when start() fails, the
+			// catch block's cleanup must still recognise the temporary directory as ours
+			// and delete it.
+			String key = registryKey(config);
+			if (key != null) {
+				config.context().put(SESSION_OWNER_CONTEXT_KEY, key);
+			}
+
 			ShellSession session = new ShellSession(workspace, shellCommand, environment, terminationTimeout);
 			session.start();
 			bind(config, session, workspace);
@@ -277,9 +302,10 @@ public class ShellSessionManager {
 		String key = registryKey(config);
 		// Only trust the context when it is still owned by this registry key: a config
 		// derived from another thread id carries that thread's session in its context.
+		boolean ownsContext = Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY));
 		ShellSession session = null;
 		Path tempDir = null;
-		if (Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+		if (ownsContext) {
 			session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
 			tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
 		}
@@ -301,7 +327,6 @@ public class ShellSessionManager {
 		if (session != null) {
 			session.stop(terminationTimeout);
 			config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
-			config.context().remove(SESSION_OWNER_CONTEXT_KEY);
 		}
 
 		if (tempDir != null && useTemporaryWorkspace) {
@@ -311,6 +336,10 @@ public class ShellSessionManager {
 				log.warn("Failed to delete temporary directory: {}", tempDir, e);
 			}
 			config.context().remove(SESSION_PATH_CONTEXT_KEY);
+		}
+
+		if (ownsContext) {
+			config.context().remove(SESSION_OWNER_CONTEXT_KEY);
 		}
 	}
 

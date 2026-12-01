@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -179,6 +180,43 @@ class ShellSessionManagerReuseTest {
 
 		assertTrue(locks instanceof Object[] array && array.length == 64,
 				"lock stripes must be a fixed-size array, not a map keyed by thread id");
+	}
+
+	@Test
+	void environmentScopesAreUnambiguous(@TempDir Path workspace) throws Exception {
+		// Both environments stringify to {A=1, B=2}; only length-prefixed encoding keeps
+		// them apart.
+		ShellSessionManager managerA = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.environment(Map.of("A", "1, B=2"))
+				.build();
+		ShellSessionManager managerB = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.environment(Map.of("A", "1", "B", "2"))
+				.build();
+		RunnableConfig configA = RunnableConfig.builder().threadId("env-scope").build();
+		RunnableConfig configB = RunnableConfig.builder().threadId("env-scope").build();
+
+		managerA.initialize(configA);
+		managerB.initialize(configB);
+
+		assertEquals(2, registry().size(),
+				"environments that differ only by entry boundaries must not share a scope");
+
+		managerA.cleanup(configA);
+		managerB.cleanup(configB);
+	}
+
+	@Test
+	void failedLaunchDoesNotLeakTheTemporaryWorkspace() throws Exception {
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.shellCommand(List.of("definitely-not-a-real-shell-binary-xyz"))
+				.build();
+		RunnableConfig config = RunnableConfig.builder().threadId("failed-launch").build();
+
+		assertThrows(RuntimeException.class, () -> manager.initialize(config));
+		assertTrue(config.context().isEmpty(), "the context must not keep the temporary workspace");
+		assertEquals(0, registry().size());
 	}
 
 	// --- reflection helpers: the registry and the session are private by design ---
