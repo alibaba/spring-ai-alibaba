@@ -30,7 +30,76 @@ import java.util.stream.Stream;
 
 public class AppendStrategy implements KeyStrategy {
 
+	private static final ThreadLocal<RemovalObserver> ACTIVE_OBSERVER = new ThreadLocal<>();
+
 	private boolean allowDuplicate = true;
+
+	public interface ObservationScope extends AutoCloseable {
+
+		@Override
+		void close();
+
+	}
+
+	public interface RemovalObserver {
+
+		void onEnterApply(Object oldValue);
+
+		void onExitApply(Object result);
+
+		void onRemoveIdentifierEvaluated();
+
+		void onElementRemoved(Object element, int atIndex);
+
+		void onMessageIdEvaluated();
+
+		void onMessageIdRemoved(Object element);
+
+		void onDistinctApplied();
+
+		default void onReplaceApplied() {
+		}
+
+	}
+
+	static RemovalObserver activeObserver() {
+		return ACTIVE_OBSERVER.get();
+	}
+
+	public static ObservationScope observeRemovals(RemovalObserver observer) {
+		RemovalObserver previous = ACTIVE_OBSERVER.get();
+		if (observer == null) {
+			ACTIVE_OBSERVER.remove();
+		}
+		else {
+			ACTIVE_OBSERVER.set(observer);
+		}
+		return () -> {
+			if (previous == null) {
+				ACTIVE_OBSERVER.remove();
+			}
+			else {
+				ACTIVE_OBSERVER.set(previous);
+			}
+		};
+	}
+
+	static void notifyMessageIdEvaluated() {
+		RemovalObserver observer = ACTIVE_OBSERVER.get();
+		if (observer != null) {
+			observer.onMessageIdEvaluated();
+		}
+	}
+
+	static void notifyMessageIdRemoved(Object element) {
+		if (element == null) {
+			return;
+		}
+		RemovalObserver observer = ACTIVE_OBSERVER.get();
+		if (observer != null) {
+			observer.onMessageIdRemoved(element);
+		}
+	}
 
 	public AppendStrategy() {
 	}
@@ -45,11 +114,31 @@ public class AppendStrategy implements KeyStrategy {
 
 	@Override
 	public Object apply(Object oldValue, Object newValue) {
+		RemovalObserver observer = ACTIVE_OBSERVER.get();
+		if (observer == null) {
+			return applyInternal(oldValue, newValue);
+		}
+		observer.onEnterApply(oldValue);
+		Object result = null;
+		try {
+			result = applyInternal(oldValue, newValue);
+			return result;
+		}
+		finally {
+			observer.onExitApply(result);
+		}
+	}
+
+	private Object applyInternal(Object oldValue, Object newValue) {
 		if (newValue == null) {
 			return oldValue;
 		}
 
-		if( newValue instanceof ReplaceAllWith<?> replaceAll ) {
+		if (newValue instanceof ReplaceAllWith<?> replaceAll) {
+			RemovalObserver observer = ACTIVE_OBSERVER.get();
+			if (observer != null) {
+				observer.onReplaceApplied();
+			}
 			return new ArrayList<>(replaceAll.newValues());
 		}
 
@@ -92,6 +181,10 @@ public class AppendStrategy implements KeyStrategy {
 										.stream())
 								.collect(Collectors.toList());
 					} else {
+						RemovalObserver observer = ACTIVE_OBSERVER.get();
+						if (observer != null) {
+							observer.onDistinctApplied();
+						}
 						return Stream.concat(result.oldValues().stream(), result.newValues()
 										.stream())
 								.distinct()
@@ -121,9 +214,16 @@ public class AppendStrategy implements KeyStrategy {
 	}
 
 	private static void removeFromList(List<Object> result, AppenderChannel.RemoveIdentifier<Object> removeIdentifier) {
+		RemovalObserver observer = ACTIVE_OBSERVER.get();
+		if (observer != null) {
+			observer.onRemoveIdentifierEvaluated();
+		}
 		for (int i = 0; i < result.size(); i++) {
 			if (removeIdentifier.compareTo(result.get(i), i) == 0) {
-				result.remove(i);
+				Object removed = result.remove(i);
+				if (observer != null) {
+					observer.onElementRemoved(removed, i);
+				}
 				break;
 			}
 		}

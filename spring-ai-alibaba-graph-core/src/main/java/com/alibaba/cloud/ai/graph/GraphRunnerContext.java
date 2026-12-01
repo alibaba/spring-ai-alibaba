@@ -31,7 +31,11 @@ import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
 import com.alibaba.cloud.ai.graph.internal.ParallelBranchPath;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
+import com.alibaba.cloud.ai.graph.state.SequentialUpdates;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
@@ -47,12 +51,13 @@ import org.springframework.util.CollectionUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -119,6 +124,12 @@ public class GraphRunnerContext {
 	String nextNodeId;
 
 	Usage tokenUsage;
+
+	private final Map<Map<String, Object>, Optional<Message>> committedUpdateStateMessages = new IdentityHashMap<>();
+
+	private SequentialUpdates lastNodeSequentialBatch;
+
+	private Optional<Message> lastNodeSequentialMessage;
 
 	String resumeFrom;
 
@@ -346,7 +357,7 @@ public class GraphRunnerContext {
 							sink.error(RunnableErrors.missingNodeInEdgeMapping.exception(command.gotoNode(), nodeId));
 						}
 						else {
-							mergeIntoCurrentState(command.update());
+							mergeIntoCurrentState(command.update(), false);
 							sink.next(new Command(target, state));
 						}
 					});
@@ -630,6 +641,7 @@ public class GraphRunnerContext {
 
 	public NodeOutput buildOutput(String nodeId, Optional<Checkpoint> checkpoint) throws Exception {
 		if (checkpoint.isPresent() && config.streamMode() == CompiledGraph.StreamMode.SNAPSHOTS) {
+			clearSequentialMessageTrackers();
 			return StateSnapshot.of(getKeyStrategyMap(), checkpoint.get(), config,
 					compiledGraph.stateGraph.getStateSerializer().stateFactory());
 		}
@@ -657,6 +669,7 @@ public class GraphRunnerContext {
 	// Normal NodeOutput builders for nodes with normal message output.
 
 	public NodeOutput buildNodeOutput(String nodeId) throws Exception {
+		clearSequentialMessageTrackers();
 		return NodeOutput.of(
 				nodeId,
 				(String) config.metadata("_AGENT_").orElse(""),
@@ -719,11 +732,28 @@ public class GraphRunnerContext {
 	 * @param updateState the state updates to apply
 	 */
 	public void mergeIntoCurrentState(Map<String, Object> updateState) {
+		mergeIntoCurrentState(updateState, true);
+	}
+
+	private void mergeIntoCurrentState(Map<String, Object> updateState, boolean recordNodeOutput) {
 		// Create a new map and filter out ChatResponse entries
 		Map<String, Object> filteredState = findTokenUsageInDeltaState(updateState);
+		SequentialUpdates sequentialMessages = !CheckpointStateValues.isDeferred(filteredState, "messages")
+				&& filteredState.get("messages") instanceof SequentialUpdates seq ? seq : null;
+		boolean shouldTrackSequential = sequentialMessages != null && recordNodeOutput;
 		var write = captureWrites && !filteredState.isEmpty()
 				? CheckpointWrite.encode(compiledGraph.runtimeUntrackedValues(filteredState)) : null;
-		this.overallState.updateState(filteredState);
+		if (shouldTrackSequential) {
+			Optional<Message> recorded = Optional.ofNullable(
+					this.overallState.updateStateTrackingSequentialMessage(filteredState));
+			this.committedUpdateStateMessages.clear();
+			this.committedUpdateStateMessages.put(updateState, recorded);
+			this.lastNodeSequentialBatch = sequentialMessages;
+			this.lastNodeSequentialMessage = recorded;
+		}
+		else {
+			this.overallState.updateState(filteredState);
+		}
 		if (write != null) {
 			branchWrites.add(write);
 		}
@@ -839,6 +869,7 @@ public class GraphRunnerContext {
 	public NodeOutput buildOutput(String nodeId, Map<String, Object> updateStates, Optional<Checkpoint> checkpoint, boolean streaming)
 			throws Exception {
 		if (checkpoint.isPresent() && config.streamMode() == CompiledGraph.StreamMode.SNAPSHOTS) {
+			clearSequentialMessageTrackers();
 			return StateSnapshot.of(getKeyStrategyMap(), checkpoint.get(), config,
 					compiledGraph.stateGraph.getStateSerializer().stateFactory());
 		}
@@ -847,25 +878,35 @@ public class GraphRunnerContext {
 
 	public NodeOutput buildNodeOutput(String nodeId, Map<String, Object> updateStates, boolean streaming) throws Exception {
 		Message message = null;
+		Optional<Message> recordedForMap = updateStates != null
+				? this.committedUpdateStateMessages.remove(updateStates) : null;
+		SequentialUpdates fallbackBatch = this.lastNodeSequentialBatch;
+		Optional<Message> fallbackRecorded = this.lastNodeSequentialMessage;
+		clearSequentialMessageTrackers();
 
 		// Check if updateStates is not empty
 		if (updateStates != null && !updateStates.isEmpty()) {
-			// Check if "messages" key exists and is a List
 			Object messagesObj = updateStates.get("messages");
-			if (messagesObj instanceof List<?> messagesList && !messagesList.isEmpty()) {
-				// Iterate backwards to find the last Message, skipping non-Message
-				// markers such as RemoveByHash that may be appended after the actual
-				// message (e.g. in HITL partial tool-response handling).
-				for (int i = messagesList.size() - 1; i >= 0; i--) {
-					Object element = messagesList.get(i);
-					if (element instanceof Message msg) {
-						message = msg;
-						break;
+			if (messagesObj instanceof SequentialUpdates sequential) {
+				if (recordedForMap != null) {
+					message = recordedForMap.orElse(null);
+				}
+				else if (fallbackBatch == sequential && fallbackRecorded != null) {
+					message = fallbackRecorded.orElse(null);
+				}
+				else {
+					Map<String, KeyStrategy> activeStrategies = overallState != null
+							? overallState.keyStrategies() : getKeyStrategyMap();
+					KeyStrategy messageStrategy = activeStrategies != null
+							? activeStrategies.getOrDefault("messages", KeyStrategy.REPLACE) : KeyStrategy.REPLACE;
+					if (isBuiltInPureMessageStrategy(messageStrategy)) {
+						message = OverAllState.applySequentialUpdates(null, sequential, messageStrategy)
+								.lastEmittedMessage();
 					}
 				}
-			} else if (messagesObj instanceof Message singleMessage) {
-				// If it's a single Message instance
-				message = singleMessage;
+			}
+			else {
+				message = findLastMessage(messagesObj);
 			}
 		}
 
@@ -878,6 +919,41 @@ public class GraphRunnerContext {
 			return new StreamingOutput<>(nodeId, (String) config.metadata("_AGENT_").orElse(""),
 					nodeOutputState(), tokenUsage, outputType);
 		}
+	}
+
+	private static Message findLastMessage(Object messagesObj) {
+		if (messagesObj == null || messagesObj == OverAllState.MARK_FOR_REMOVAL) {
+			return null;
+		}
+		if (messagesObj instanceof Message singleMessage) {
+			return singleMessage;
+		}
+		if (messagesObj instanceof List<?> messagesList && !messagesList.isEmpty()) {
+			// Iterate backwards to find the last Message, skipping non-Message
+			// markers such as RemoveByHash that may be appended after the actual
+			// message (e.g. in HITL partial tool-response handling).
+			for (int i = messagesList.size() - 1; i >= 0; i--) {
+				Message nested = findLastMessage(messagesList.get(i));
+				if (nested != null) {
+					return nested;
+				}
+			}
+		}
+		return null;
+	}
+
+	private void clearSequentialMessageTrackers() {
+		this.committedUpdateStateMessages.clear();
+		this.lastNodeSequentialBatch = null;
+		this.lastNodeSequentialMessage = null;
+	}
+
+	private static boolean isBuiltInPureMessageStrategy(KeyStrategy strategy) {
+		if (strategy == KeyStrategy.REPLACE) {
+			return true;
+		}
+		Class<?> type = strategy.getClass();
+		return type == ReplaceStrategy.class || type == AppendStrategy.class || type == MessageIdStrategy.class;
 	}
 
 }

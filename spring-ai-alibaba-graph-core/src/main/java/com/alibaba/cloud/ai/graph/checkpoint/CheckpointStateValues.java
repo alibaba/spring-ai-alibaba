@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.checkpoint;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDelta.Pending;
 
 import java.io.Serializable;
@@ -148,6 +149,10 @@ public final class CheckpointStateValues extends AbstractMap<String, Object> imp
 			return false;
 		}
 		var value = strategy.apply(previous.get(), update);
+		if (value == OverAllState.MARK_FOR_REMOVAL) {
+			state.entries.put(key, value);
+			return true;
+		}
 		state.entries.put(key, value == null ? null : previous.withDelta(value, pending));
 		return true;
 	}

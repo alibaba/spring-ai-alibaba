@@ -16,13 +16,30 @@
 package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.state.AppenderChannel;
+import com.alibaba.cloud.ai.graph.state.RemoveByHash;
+import com.alibaba.cloud.ai.graph.state.RemoveByValue;
+import com.alibaba.cloud.ai.graph.state.RemoveMessage;
+import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
+import com.alibaba.cloud.ai.graph.state.SequentialUpdates;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.store.Store;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.util.JsonHelper;
 import org.springframework.util.CollectionUtils;
 
 import java.io.Serializable;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +107,8 @@ public final class OverAllState implements Serializable {
 	 * go through this map.
 	 */
 	private final Map<String, Object> data;
+
+	private transient Message lastSequentialMessage;
 
 	/**
 	 * Mapping of keys to their respective update strategies. Determines how values for
@@ -280,6 +299,16 @@ public final class OverAllState implements Serializable {
 	 * @return the map
 	 */
 	public Map<String, Object> updateState(Map<String, Object> partialState) {
+		return updateStateInternal(partialState, false);
+	}
+
+	Message updateStateTrackingSequentialMessage(Map<String, Object> partialState) {
+		this.lastSequentialMessage = null;
+		updateStateInternal(partialState, true);
+		return consumeLastSequentialMessage();
+	}
+
+	private Map<String, Object> updateStateInternal(Map<String, Object> partialState, boolean trackSequentialMessages) {
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
 		partialState.keySet().forEach(key -> {
 			KeyStrategy strategy = keyStrategies != null ? keyStrategies.get(key) : null;
@@ -287,7 +316,13 @@ public final class OverAllState implements Serializable {
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
 			}
-			applyUpdate(data, key, partialState, strategy, true);
+			if (trackSequentialMessages && "messages".equals(key)
+					&& partialState.get(key) instanceof SequentialUpdates sequential) {
+				this.lastSequentialMessage = applySequentialSteps(data, key, sequential, strategy, true);
+			}
+			else {
+				applyUpdate(data, key, partialState, strategy, true);
+			}
 		});
 		return data();
 	}
@@ -325,9 +360,23 @@ public final class OverAllState implements Serializable {
 		if (removeMarkedValue && value == MARK_FOR_REMOVAL) {
 			CheckpointStateValues.removeWithoutReading(data, key);
 		}
-		else if (!CheckpointStateValues.applyDelta(data, key, strategy, value)) {
+		else if (value instanceof SequentialUpdates sequential) {
+			applySequentialSteps(data, key, sequential, strategy, false);
+		}
+		else if (CheckpointStateValues.applyDelta(data, key, strategy, value)) {
+			if (removeMarkedValue && CheckpointStateValues.reducerValue(data, key) == MARK_FOR_REMOVAL) {
+				CheckpointStateValues.removeWithoutReading(data, key);
+			}
+		}
+		else {
 			Object oldValue = replace ? null : CheckpointStateValues.reducerValue(data, key);
-			CheckpointStateValues.putWithoutReading(data, key, strategy.apply(oldValue, value));
+			Object updated = strategy.apply(oldValue, value);
+			if (removeMarkedValue && updated == MARK_FOR_REMOVAL) {
+				CheckpointStateValues.removeWithoutReading(data, key);
+			}
+			else {
+				CheckpointStateValues.putWithoutReading(data, key, updated);
+			}
 		}
 	}
 
@@ -463,21 +512,1590 @@ public final class OverAllState implements Serializable {
 			return partialState;
 		}
 
-		return partialState.entrySet().stream().map(entry -> {
-			if (entry.getValue() == MARK_FOR_REMOVAL) {
-				return entryOf(entry.getKey(), null);
-			}
-			KeyStrategy channel = keyStrategies != null ? keyStrategies.get(entry.getKey()) : null;
+		return partialState.entrySet().stream()
+			.filter(entry -> !(entry.getValue() instanceof SequentialUpdates sequential
+					&& sequential.updates().isEmpty()))
+			.map(entry -> {
+				if (entry.getValue() == MARK_FOR_REMOVAL) {
+					return entryOf(entry.getKey(), null);
+				}
+				KeyStrategy channel = keyStrategies != null ? keyStrategies.get(entry.getKey()) : null;
 
-			// If no specific strategy is found, use the default REPLACE strategy
-			if (channel == null) {
-				channel = KeyStrategy.REPLACE;
+				// If no specific strategy is found, use the default REPLACE strategy
+				if (channel == null) {
+					channel = KeyStrategy.REPLACE;
+				}
+
+				Object oldValue = channel.getClass() == ReplaceStrategy.class ? null : state.get(entry.getKey());
+				Object newValue = applyPartialValue(oldValue, entry.getValue(), channel);
+				return entryOf(entry.getKey(), newValue == MARK_FOR_REMOVAL ? null : newValue);
+			})
+			.collect(toMapAllowingNulls(Map.Entry::getKey, Map.Entry::getValue));
+	}
+
+	Message consumeLastSequentialMessage() {
+		Message result = this.lastSequentialMessage;
+		this.lastSequentialMessage = null;
+		return result;
+	}
+
+	record SequentialResult(Object value, Message lastEmittedMessage) {
+	}
+
+	private static final class OrderEntry {
+
+		private final Message message;
+
+		private final int emitOrder;
+
+		private OrderEntry(Message message, int emitOrder) {
+			this.message = message;
+			this.emitOrder = emitOrder;
+		}
+
+		private Message message() {
+			return this.message;
+		}
+
+		private int emitOrder() {
+			return this.emitOrder;
+		}
+
+	}
+
+	private static final class ObservedRemovals implements AppendStrategy.RemovalObserver {
+
+		private static final class CallFrame {
+
+			private final Set<OrderEntry> entries = Collections.newSetFromMap(new IdentityHashMap<>());
+
+			private final List<Object> shadowElements;
+
+			private final List<OrderEntry> shadowSlots;
+
+			private boolean removeIdentifierEvaluated;
+
+			private boolean messageIdEvaluated;
+
+			private boolean distinctApplied;
+
+			private boolean replaceApplied;
+
+			private List<Object> resultSnapshot;
+
+			private CallFrame(List<Object> shadowElements, List<OrderEntry> shadowSlots) {
+				this.shadowElements = shadowElements;
+				this.shadowSlots = shadowSlots;
 			}
 
-			Object oldValue = channel.getClass() == ReplaceStrategy.class ? null : state.get(entry.getKey());
-			Object newValue = channel.apply(oldValue, entry.getValue());
-			return entryOf(entry.getKey(), newValue);
-		}).collect(toMapAllowingNulls(Map.Entry::getKey, Map.Entry::getValue));
+			private CallFrame branch() {
+				CallFrame copy = new CallFrame(
+						this.shadowElements != null ? new ArrayList<>(this.shadowElements) : null,
+						this.shadowSlots != null ? new ArrayList<>(this.shadowSlots) : null);
+				copy.entries.addAll(this.entries);
+				copy.removeIdentifierEvaluated = this.removeIdentifierEvaluated;
+				copy.messageIdEvaluated = this.messageIdEvaluated;
+				copy.distinctApplied = this.distinctApplied;
+				copy.replaceApplied = this.replaceApplied;
+				return copy;
+			}
+
+			private CallFrame branchFor(List<?> actualOldList) {
+				if (actualOldList == null || this.shadowElements == null) {
+					return branch();
+				}
+				List<Object> alignedElements = new ArrayList<>(actualOldList.size());
+				List<OrderEntry> alignedSlots = new ArrayList<>(actualOldList.size());
+				Map<Object, Deque<OrderEntry>> survivingByIdentity = new IdentityHashMap<>();
+				for (int i = 0; i < this.shadowElements.size(); i++) {
+					OrderEntry slot = this.shadowSlots.get(i);
+					if (slot != null) {
+						survivingByIdentity.computeIfAbsent(this.shadowElements.get(i), k -> new ArrayDeque<>())
+							.addLast(slot);
+					}
+				}
+				for (Object item : actualOldList) {
+					alignedElements.add(item);
+					Deque<OrderEntry> q = survivingByIdentity.get(item);
+					alignedSlots.add(q != null && !q.isEmpty() ? q.pollFirst() : null);
+				}
+				CallFrame copy = new CallFrame(alignedElements, alignedSlots);
+				copy.entries.addAll(this.entries);
+				copy.removeIdentifierEvaluated = this.removeIdentifierEvaluated;
+				copy.messageIdEvaluated = this.messageIdEvaluated;
+				copy.distinctApplied = this.distinctApplied;
+				copy.replaceApplied = this.replaceApplied;
+				return copy;
+			}
+
+			private void mergeFromNested(CallFrame nested) {
+				this.entries.addAll(nested.entries);
+				this.removeIdentifierEvaluated |= nested.removeIdentifierEvaluated;
+				this.messageIdEvaluated |= nested.messageIdEvaluated;
+				this.distinctApplied |= nested.distinctApplied;
+				this.replaceApplied |= nested.replaceApplied;
+			}
+
+			private boolean isEmpty() {
+				return this.entries.isEmpty() && !this.removeIdentifierEvaluated && !this.messageIdEvaluated
+						&& !this.distinctApplied && !this.replaceApplied;
+			}
+
+			private void recordElementRemoved(Object element, int atIndex) {
+				if (this.shadowElements == null) {
+					return;
+				}
+				if (atIndex >= 0 && atIndex < this.shadowElements.size()
+						&& this.shadowElements.get(atIndex) == element) {
+					this.shadowElements.remove(atIndex);
+					OrderEntry slot = this.shadowSlots.remove(atIndex);
+					if (slot != null) {
+						this.entries.add(slot);
+					}
+					return;
+				}
+				removeFirstMatchingMessageSlot(element);
+			}
+
+			private void removeFirstMatchingMessageSlot(Object element) {
+				if (this.shadowSlots == null || !(element instanceof Message msg)) {
+					return;
+				}
+				for (int i = 0; i < this.shadowSlots.size(); i++) {
+					OrderEntry slot = this.shadowSlots.get(i);
+					if (slot != null && slot.message() == msg) {
+						this.shadowElements.remove(i);
+						this.shadowSlots.remove(i);
+						this.entries.add(slot);
+						return;
+					}
+				}
+			}
+
+		}
+
+		private final Object initialOldValue;
+
+		private final List<OrderEntry> currentEntries;
+
+		private final List<Object> initialShadowElements;
+
+		private final List<OrderEntry> initialShadowSlots;
+
+		private final Deque<CallFrame> callStack = new ArrayDeque<>();
+
+		private final Map<Object, CallFrame> recordsByResult = new IdentityHashMap<>();
+
+		private final List<CallFrame> completedFrames = new ArrayList<>();
+
+		private ObservedRemovals(Object oldValue, List<OrderEntry> currentEntries) {
+			this.initialOldValue = unwrapOptional(oldValue);
+			this.currentEntries = currentEntries;
+			if (this.initialOldValue instanceof List<?> oldList) {
+				this.initialShadowElements = new ArrayList<>(oldList.size());
+				this.initialShadowSlots = new ArrayList<>(oldList.size());
+				int entryIdx = 0;
+				for (Object item : oldList) {
+					this.initialShadowElements.add(item);
+					if (item instanceof Message && entryIdx < currentEntries.size()
+							&& currentEntries.get(entryIdx).message() == item) {
+						this.initialShadowSlots.add(currentEntries.get(entryIdx++));
+					}
+					else {
+						this.initialShadowSlots.add(null);
+						entryIdx += extractMessages(item).size();
+					}
+				}
+			}
+			else {
+				this.initialShadowElements = null;
+				this.initialShadowSlots = null;
+			}
+		}
+
+		private static Object unwrapOptional(Object value) {
+			Object current = value;
+			while (current instanceof Optional<?> opt) {
+				current = opt.orElse(null);
+			}
+			return current;
+		}
+
+		@Override
+		public void onEnterApply(Object oldValue) {
+			CallFrame parent = this.callStack.peekLast();
+			if (parent != null) {
+				this.callStack.addLast(new CallFrame(parent.shadowElements, parent.shadowSlots));
+				return;
+			}
+			Object unwrapped = unwrapOptional(oldValue);
+			CallFrame prior = committedFor(unwrapped);
+			if (prior != null) {
+				this.callStack
+					.addLast(unwrapped instanceof List<?> oldList ? prior.branchFor(oldList) : prior.branch());
+				return;
+			}
+			if (unwrapped == this.initialOldValue && this.initialShadowElements != null) {
+				this.callStack.addLast(new CallFrame(new ArrayList<>(this.initialShadowElements),
+						new ArrayList<>(this.initialShadowSlots)));
+				return;
+			}
+			if (unwrapped instanceof List<?> oldList) {
+				List<Object> elements = new ArrayList<>(oldList.size());
+				List<OrderEntry> slots = new ArrayList<>(oldList.size());
+				Map<Message, Deque<OrderEntry>> availableByIdentity = new IdentityHashMap<>();
+				for (OrderEntry entry : this.currentEntries) {
+					availableByIdentity.computeIfAbsent(entry.message(), k -> new ArrayDeque<>()).addLast(entry);
+				}
+				for (Object item : oldList) {
+					elements.add(item);
+					OrderEntry matched = null;
+					if (item instanceof Message msg) {
+						Deque<OrderEntry> q = availableByIdentity.get(msg);
+						if (q != null && !q.isEmpty()) {
+							matched = q.pollFirst();
+						}
+					}
+					slots.add(matched);
+				}
+				this.callStack.addLast(new CallFrame(elements, slots));
+				return;
+			}
+			this.callStack.addLast(new CallFrame(null, null));
+		}
+
+		@Override
+		public void onExitApply(Object result) {
+			CallFrame frame = this.callStack.pollLast();
+			if (frame == null || result == null) {
+				return;
+			}
+			CallFrame parent = this.callStack.peekLast();
+			if (parent != null) {
+				parent.mergeFromNested(frame);
+			}
+			else if (!frame.isEmpty() || result != this.initialOldValue) {
+				if (result instanceof List<?> resultList) {
+					frame.resultSnapshot = new ArrayList<>(resultList);
+				}
+				this.recordsByResult.put(result, frame);
+				this.completedFrames.add(frame);
+			}
+		}
+
+		@Override
+		public void onRemoveIdentifierEvaluated() {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.removeIdentifierEvaluated = true;
+			}
+		}
+
+		@Override
+		public void onElementRemoved(Object element, int atIndex) {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.recordElementRemoved(element, atIndex);
+			}
+		}
+
+		@Override
+		public void onMessageIdEvaluated() {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.messageIdEvaluated = true;
+			}
+		}
+
+		@Override
+		public void onMessageIdRemoved(Object element) {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.removeFirstMatchingMessageSlot(element);
+			}
+		}
+
+		@Override
+		public void onDistinctApplied() {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.distinctApplied = true;
+			}
+		}
+
+		@Override
+		public void onReplaceApplied() {
+			CallFrame frame = this.callStack.peekLast();
+			if (frame != null) {
+				frame.replaceApplied = true;
+			}
+		}
+
+		private CallFrame committedFor(Object result) {
+			Object unwrapped = unwrapOptional(result);
+			if (unwrapped == null) {
+				return null;
+			}
+			CallFrame exact = this.recordsByResult.get(unwrapped);
+			if (exact != null || unwrapped == this.initialOldValue || !(unwrapped instanceof List<?> resultList)) {
+				return exact;
+			}
+			for (int i = this.completedFrames.size() - 1; i >= 0; i--) {
+				CallFrame candidate = this.completedFrames.get(i);
+				if (candidate.resultSnapshot != null && sameObjectSequence(resultList, candidate.resultSnapshot)) {
+					return candidate;
+				}
+			}
+			if (this.initialShadowElements != null && sameObjectSequence(resultList, this.initialShadowElements)) {
+				return null;
+			}
+			for (int i = this.completedFrames.size() - 1; i >= 0; i--) {
+				CallFrame candidate = this.completedFrames.get(i);
+				if (matchesSupersetTransform(resultList, candidate, true)) {
+					return candidate;
+				}
+			}
+			for (int i = this.completedFrames.size() - 1; i >= 0; i--) {
+				CallFrame candidate = this.completedFrames.get(i);
+				if (matchesSupersetTransform(resultList, candidate, false)) {
+					return candidate;
+				}
+			}
+			for (int i = this.completedFrames.size() - 1; i >= 0; i--) {
+				CallFrame candidate = this.completedFrames.get(i);
+				if (matchesWindowedTransform(resultList, candidate, true)) {
+					return candidate;
+				}
+			}
+			for (int i = this.completedFrames.size() - 1; i >= 0; i--) {
+				CallFrame candidate = this.completedFrames.get(i);
+				if (matchesWindowedTransform(resultList, candidate, false)) {
+					return candidate;
+				}
+			}
+			return null;
+		}
+
+		private boolean matchesSupersetTransform(List<?> resultList, CallFrame candidate, boolean requireOrder) {
+			List<Object> snapshot = candidate.resultSnapshot;
+			if (snapshot == null || snapshot.size() > resultList.size()
+					|| (snapshot.isEmpty() && candidate.isEmpty())) {
+				return false;
+			}
+			if (contradictsObservations(resultList, candidate, snapshot)) {
+				return false;
+			}
+			if (requireOrder) {
+				return isOrderedIdentitySubsequence(snapshot, resultList);
+			}
+			return isIdentityMultisetSubset(countObjectsByIdentity(snapshot), countObjectsByIdentity(resultList));
+		}
+
+		private boolean matchesWindowedTransform(List<?> resultList, CallFrame candidate, boolean requireOrder) {
+			List<Object> snapshot = candidate.resultSnapshot;
+			if (snapshot == null || snapshot.isEmpty() || resultList.isEmpty()) {
+				return false;
+			}
+			if (contradictsObservations(resultList, candidate, snapshot)) {
+				return false;
+			}
+			Map<Object, Integer> snapshotCounts = countObjectsByIdentity(snapshot);
+			Map<Object, Integer> resultCounts = countObjectsByIdentity(resultList);
+			if (requireOrder) {
+				Map<Object, Integer> remainingInSnapshot = new IdentityHashMap<>(snapshotCounts);
+				List<Object> projection = new ArrayList<>();
+				for (Object item : resultList) {
+					int left = remainingInSnapshot.getOrDefault(item, 0);
+					if (left > 0) {
+						remainingInSnapshot.put(item, left - 1);
+						projection.add(item);
+					}
+				}
+				if (projection.isEmpty() || !isOrderedIdentitySubsequence(projection, snapshot)) {
+					return false;
+				}
+			}
+			else if (!hasAnySharedIdentity(snapshotCounts, resultCounts)) {
+				return false;
+			}
+			Map<Object, Integer> initialCounts = this.initialShadowElements != null
+					? countObjectsByIdentity(this.initialShadowElements) : Map.of();
+			boolean snapshotAddedAny = false;
+			boolean resultCarriesAdded = false;
+			for (Map.Entry<Object, Integer> entry : snapshotCounts.entrySet()) {
+				int initCount = initialCounts.getOrDefault(entry.getKey(), 0);
+				if (entry.getValue() > initCount) {
+					snapshotAddedAny = true;
+					if (resultCounts.getOrDefault(entry.getKey(), 0) > initCount) {
+						resultCarriesAdded = true;
+						break;
+					}
+				}
+			}
+			if (snapshotAddedAny) {
+				return resultCarriesAdded;
+			}
+			return !candidate.entries.isEmpty() || candidate.distinctApplied || candidate.replaceApplied;
+		}
+
+		private boolean contradictsObservations(List<?> resultList, CallFrame candidate, List<Object> snapshot) {
+			if (candidate.entries.isEmpty() && !candidate.distinctApplied && !candidate.replaceApplied) {
+				return false;
+			}
+			Map<Object, Integer> snapshotCounts = countObjectsByIdentity(snapshot);
+			Map<Object, Integer> resultCounts = countObjectsByIdentity(resultList);
+			for (OrderEntry removed : candidate.entries) {
+				Message msg = removed.message();
+				if (resultCounts.getOrDefault(msg, 0) > snapshotCounts.getOrDefault(msg, 0)) {
+					return true;
+				}
+			}
+			if (candidate.replaceApplied && this.initialShadowElements != null) {
+				Map<Object, Integer> initialCounts = countObjectsByIdentity(this.initialShadowElements);
+				for (Map.Entry<Object, Integer> entry : initialCounts.entrySet()) {
+					int snapCount = snapshotCounts.getOrDefault(entry.getKey(), 0);
+					if (entry.getValue() > snapCount && resultCounts.getOrDefault(entry.getKey(), 0) > snapCount) {
+						return true;
+					}
+				}
+			}
+			if (candidate.distinctApplied) {
+				for (Map.Entry<Object, Integer> entry : snapshotCounts.entrySet()) {
+					if (resultCounts.getOrDefault(entry.getKey(), 0) > entry.getValue()) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		private static boolean isIdentityMultisetSubset(Map<Object, Integer> needleCounts,
+				Map<Object, Integer> haystackCounts) {
+			for (Map.Entry<Object, Integer> entry : needleCounts.entrySet()) {
+				if (haystackCounts.getOrDefault(entry.getKey(), 0) < entry.getValue()) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		private static boolean hasAnySharedIdentity(Map<Object, Integer> leftCounts, Map<Object, Integer> rightCounts) {
+			for (Object key : leftCounts.keySet()) {
+				if (rightCounts.getOrDefault(key, 0) > 0) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private static Map<Object, Integer> countObjectsByIdentity(List<?> list) {
+			Map<Object, Integer> counts = new IdentityHashMap<>();
+			for (Object item : list) {
+				counts.put(item, counts.getOrDefault(item, 0) + 1);
+			}
+			return counts;
+		}
+
+		private static boolean isOrderedIdentitySubsequence(List<?> needle, List<?> haystack) {
+			if (needle.size() > haystack.size()) {
+				return false;
+			}
+			int needleIdx = 0;
+			for (Object item : haystack) {
+				if (needleIdx < needle.size() && item == needle.get(needleIdx)) {
+					needleIdx++;
+				}
+			}
+			return needleIdx == needle.size();
+		}
+
+		private static boolean sameObjectSequence(List<?> left, List<?> right) {
+			if (left.size() != right.size()) {
+				return false;
+			}
+			Iterator<?> leftIt = left.iterator();
+			Iterator<?> rightIt = right.iterator();
+			while (leftIt.hasNext()) {
+				if (leftIt.next() != rightIt.next()) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+	}
+
+	static Object applyPartialValue(Object currentValue, Object partialValue, KeyStrategy strategy) {
+		if (partialValue instanceof SequentialUpdates sequential) {
+			Object acc = currentValue;
+			boolean removed = false;
+			for (Object step : sequential.updates()) {
+				if (step == MARK_FOR_REMOVAL) {
+					acc = null;
+					removed = true;
+				}
+				else {
+					acc = strategy.apply(acc, step);
+					if (acc == MARK_FOR_REMOVAL) {
+						acc = null;
+						removed = true;
+					}
+					else {
+						removed = false;
+					}
+				}
+			}
+			return removed ? MARK_FOR_REMOVAL : acc;
+		}
+		return strategy.apply(currentValue, partialValue);
+	}
+
+	private static Message applySequentialSteps(Map<String, Object> data, String key, SequentialUpdates sequential,
+			KeyStrategy strategy, boolean trackMessages) {
+		boolean replace = isBuiltInReplaceStrategy(strategy);
+		boolean firstSurvivingCandidate = trackMessages && isFirstSurvivingCandidateStrategy(strategy);
+		boolean builtInAppendFamily = trackMessages && isBuiltInAppendFamily(strategy);
+		List<OrderEntry> provenance = null;
+		int nextOrder = 1;
+		Object prevAcc = null;
+		List<Message> beforeMessages = List.of();
+		boolean provenanceInitialized = false;
+
+		for (Object step : sequential.updates()) {
+			if (trackMessages && !provenanceInitialized) {
+				provenance = new ArrayList<>();
+				if (step != MARK_FOR_REMOVAL) {
+					prevAcc = CheckpointStateValues.reducerValue(data, key);
+					beforeMessages = extractMessages(prevAcc);
+					for (Message initial : beforeMessages) {
+						provenance.add(new OrderEntry(initial, 0));
+					}
+				}
+				provenanceInitialized = true;
+			}
+			Object acc;
+			boolean removed = false;
+			ObservedRemovals observedRemovals = null;
+			if (step == MARK_FOR_REMOVAL) {
+				CheckpointStateValues.removeWithoutReading(data, key);
+				acc = null;
+				removed = true;
+			}
+			else {
+				if (trackMessages) {
+					observedRemovals = new ObservedRemovals(prevAcc, provenance);
+				}
+				try (AppendStrategy.ObservationScope ignored = trackMessages
+						? AppendStrategy.observeRemovals(observedRemovals) : null) {
+					if (CheckpointStateValues.applyDelta(data, key, strategy, step)) {
+						acc = CheckpointStateValues.reducerValue(data, key);
+						if (acc == MARK_FOR_REMOVAL) {
+							CheckpointStateValues.removeWithoutReading(data, key);
+							acc = null;
+							removed = true;
+						}
+					}
+					else {
+						Object oldValue = trackMessages ? prevAcc
+								: (replace ? null : CheckpointStateValues.reducerValue(data, key));
+						Object updated = strategy.apply(oldValue, step);
+						if (updated == MARK_FOR_REMOVAL) {
+							CheckpointStateValues.removeWithoutReading(data, key);
+							acc = null;
+							removed = true;
+						}
+						else {
+							CheckpointStateValues.putWithoutReading(data, key, updated);
+							acc = updated;
+						}
+					}
+				}
+			}
+			if (trackMessages) {
+				List<Message> afterMessages = removed ? List.of() : extractMessages(acc);
+				ObservedRemovals.CallFrame committedObservation = (!removed && observedRemovals != null)
+						? observedRemovals.committedFor(acc)
+						: null;
+				boolean directReplaceStep = !removed && (replace || (acc != prevAcc && (acc == step
+						|| (step instanceof ReplaceAllWith<?> replaceStep && acc == replaceStep.newValues()))));
+				nextOrder = updateProvenance(provenance, beforeMessages, afterMessages, step, acc != prevAcc,
+						firstSurvivingCandidate, builtInAppendFamily, committedObservation, directReplaceStep,
+						nextOrder);
+				prevAcc = acc;
+				beforeMessages = afterMessages;
+			}
+		}
+
+		if (!trackMessages || provenance == null) {
+			return null;
+		}
+		return latestEmittedMessage(provenance);
+	}
+
+	private static boolean isFirstSurvivingCandidateStrategy(KeyStrategy strategy) {
+		return strategy instanceof AppendStrategy append && !(strategy instanceof MessageIdStrategy)
+				&& !append.allowsDuplicates();
+	}
+
+	private static boolean isBuiltInReplaceStrategy(KeyStrategy strategy) {
+		return strategy != null && (strategy == KeyStrategy.REPLACE || strategy.getClass() == ReplaceStrategy.class);
+	}
+
+	private static boolean isBuiltInAppendFamily(KeyStrategy strategy) {
+		return strategy != null
+				&& (strategy.getClass() == AppendStrategy.class || strategy.getClass() == MessageIdStrategy.class);
+	}
+
+	private static Message latestEmittedMessage(List<OrderEntry> provenance) {
+		Message lastMessage = null;
+		int bestOrder = 0;
+		for (OrderEntry entry : provenance) {
+			if (entry.emitOrder() >= bestOrder && entry.emitOrder() > 0) {
+				bestOrder = entry.emitOrder();
+				lastMessage = entry.message();
+			}
+		}
+		return lastMessage;
+	}
+
+	static SequentialResult applySequentialUpdates(Object currentValue, SequentialUpdates sequential,
+			KeyStrategy strategy) {
+		Object acc = currentValue;
+		boolean removed = false;
+		List<OrderEntry> provenance = new ArrayList<>();
+		for (Message initial : extractMessages(acc)) {
+			provenance.add(new OrderEntry(initial, 0));
+		}
+		int nextOrder = 1;
+		boolean builtInReplaceStrategy = isBuiltInReplaceStrategy(strategy);
+		boolean firstSurvivingCandidate = isFirstSurvivingCandidateStrategy(strategy);
+		boolean builtInAppendFamily = isBuiltInAppendFamily(strategy);
+		for (Object step : sequential.updates()) {
+			Object prevAcc = acc;
+			List<Message> beforeMessages = extractMessages(acc);
+			ObservedRemovals observedRemovals = null;
+			if (step == MARK_FOR_REMOVAL) {
+				acc = null;
+				removed = true;
+			}
+			else {
+				observedRemovals = new ObservedRemovals(prevAcc, provenance);
+				try (AppendStrategy.ObservationScope ignored = AppendStrategy.observeRemovals(observedRemovals)) {
+					acc = strategy.apply(acc, step);
+				}
+				if (acc == MARK_FOR_REMOVAL) {
+					acc = null;
+					removed = true;
+				}
+				else {
+					removed = false;
+				}
+			}
+			List<Message> afterMessages = removed ? List.of() : extractMessages(acc);
+			ObservedRemovals.CallFrame committedObservation = (!removed && observedRemovals != null)
+					? observedRemovals.committedFor(acc)
+					: null;
+			boolean directReplaceStep = !removed && (builtInReplaceStrategy || (acc != prevAcc && (acc == step
+					|| (step instanceof ReplaceAllWith<?> replaceStep && acc == replaceStep.newValues()))));
+			nextOrder = updateProvenance(provenance, beforeMessages, afterMessages, step, acc != prevAcc,
+					firstSurvivingCandidate, builtInAppendFamily, committedObservation, directReplaceStep, nextOrder);
+		}
+		return new SequentialResult(removed ? MARK_FOR_REMOVAL : acc, latestEmittedMessage(provenance));
+	}
+
+	private static int updateProvenance(List<OrderEntry> currentEntries, List<Message> before, List<Message> after,
+			Object step, boolean stateReferenceChanged, boolean firstSurvivingCandidate,
+			boolean authoritativeObservation, ObservedRemovals.CallFrame committedObservation,
+			boolean directReplaceStep, int nextOrder) {
+		if (after.isEmpty() || step == MARK_FOR_REMOVAL) {
+			currentEntries.clear();
+			return nextOrder;
+		}
+		Map<Message, Integer> beforeCounts = countMessages(before);
+		Map<Message, Integer> afterCounts = countMessages(after);
+		boolean acceptedReplacement = directReplaceStep
+				|| (committedObservation != null && committedObservation.replaceApplied);
+		if (step instanceof ReplaceAllWith<?> || acceptedReplacement) {
+			List<Message> stepMessages = step instanceof ReplaceAllWith<?> replace
+					? extractMessages(replace.newValues())
+					: extractMessages(step);
+			if (after.equals(before) && sameIdentityOrder(before, after) && !acceptedReplacement) {
+				return nextOrder;
+			}
+			OrderEntry[] untouchedAfter = null;
+			boolean[] activeAfter = new boolean[after.size()];
+			if (acceptedReplacement) {
+				Arrays.fill(activeAfter, true);
+			}
+			else {
+				untouchedAfter = new OrderEntry[after.size()];
+				Map<Message, Deque<OrderEntry>> beforeEntriesByIdentity = new IdentityHashMap<>();
+				for (OrderEntry entry : currentEntries) {
+					beforeEntriesByIdentity.computeIfAbsent(entry.message(), k -> new ArrayDeque<>()).addLast(entry);
+				}
+				for (int j = 0; j < after.size(); j++) {
+					Deque<OrderEntry> entries = beforeEntriesByIdentity.get(after.get(j));
+					if (entries != null && !entries.isEmpty()) {
+						untouchedAfter[j] = entries.pollFirst();
+					}
+					else {
+						activeAfter[j] = true;
+					}
+				}
+			}
+			boolean strictSubsetOfBefore = afterCounts.entrySet().stream()
+				.allMatch(e -> e.getValue() <= beforeCounts.getOrDefault(e.getKey(), 0));
+			boolean distinctObserved = committedObservation != null && committedObservation.distinctApplied;
+			int[] matchedAfterIdxForStep = matchStepCandidates(stepMessages, after, activeAfter, null,
+					distinctObserved);
+			boolean[] isExactMatchedAfter = new boolean[after.size()];
+			int unmatchedStepSlots = 0;
+			for (int found : matchedAfterIdxForStep) {
+				if (found >= 0) {
+					isExactMatchedAfter[found] = true;
+				}
+				else {
+					unmatchedStepSlots++;
+				}
+			}
+			boolean[] isActiveResidual = new boolean[after.size()];
+			if (!acceptedReplacement) {
+				for (int j = 0; j < after.size(); j++) {
+					if (activeAfter[j] && !isExactMatchedAfter[j]) {
+						isActiveResidual[j] = true;
+					}
+				}
+			}
+			else {
+				Map<Message, Integer> remainingBeforeById = countByIdentity(before);
+				Map<Message, Integer> baseline = new HashMap<>(beforeCounts);
+				for (int j = 0; j < after.size(); j++) {
+					if (isExactMatchedAfter[j]) {
+						continue;
+					}
+					Message committed = after.get(j);
+					int refLeft = remainingBeforeById.getOrDefault(committed, 0);
+					if (refLeft > 0) {
+						remainingBeforeById.put(committed, refLeft - 1);
+					}
+					else {
+						isActiveResidual[j] = true;
+						baseline.put(committed, baseline.getOrDefault(committed, 0) + 1);
+						if (unmatchedStepSlots > 0) {
+							unmatchedStepSlots--;
+						}
+						continue;
+					}
+					if (!strictSubsetOfBefore) {
+						int delta = afterCounts.getOrDefault(committed, 0) - baseline.getOrDefault(committed, 0);
+						if (delta > 0) {
+							isActiveResidual[j] = true;
+							baseline.put(committed, baseline.getOrDefault(committed, 0) + 1);
+							if (unmatchedStepSlots > 0) {
+								unmatchedStepSlots--;
+							}
+						}
+						else if (unmatchedStepSlots > 0 && stepMessages.size() == after.size()) {
+							isActiveResidual[j] = true;
+							unmatchedStepSlots--;
+						}
+					}
+				}
+			}
+			return assignStepAndResidualOrders(currentEntries, untouchedAfter, stepMessages, after,
+					matchedAfterIdxForStep, isActiveResidual, nextOrder, true);
+		}
+
+		if (after.equals(before) && !stateReferenceChanged && sameIdentityOrder(before, after)) {
+			return nextOrder;
+		}
+
+		Map<Message, Deque<OrderEntry>> provenance = new HashMap<>();
+		for (OrderEntry entry : currentEntries) {
+			provenance.computeIfAbsent(entry.message(), k -> new ArrayDeque<>()).addLast(entry);
+		}
+
+		List<Message> stepMessages = extractMessages(step);
+		boolean stepHasRemoval = containsRemovalDirective(step);
+
+		// 0. Evict exact entries observed removed by the committed AppendStrategy / MessageIdStrategy call
+		Map<Message, Integer> observedEvictedByValue = committedObservation != null
+				? evictObservedEntries(provenance, committedObservation.entries)
+				: Map.of();
+		Map<Message, Integer> removedFromBefore;
+		if (authoritativeObservation) {
+			removedFromBefore = Map.of();
+		}
+		else {
+			boolean removeIdentifierObserved = committedObservation != null
+					&& committedObservation.removeIdentifierEvaluated;
+			boolean messageIdObserved = committedObservation != null && committedObservation.messageIdEvaluated;
+			removedFromBefore = stepHasRemoval
+					? resolveCustomRemovedFromBefore(step, before, after, stepMessages, beforeCounts, afterCounts,
+							!removeIdentifierObserved, !messageIdObserved)
+					: new HashMap<>();
+		}
+
+		// 1. Evict removed/dead occurrences while preserving surviving references and distinct-append winners
+		boolean effectiveFirstSurviving = firstSurvivingCandidate
+				|| (committedObservation != null && committedObservation.distinctApplied);
+		Map<Message, Integer> nonObservedEvictedByValue = new HashMap<>();
+		evictNonSurvivingIdentityEntries(provenance, after, removedFromBefore, effectiveFirstSurviving,
+				nonObservedEvictedByValue);
+
+		// 2. Attribute step candidates and non-reset residuals while preserving committed relative order
+		Map<Message, Integer> replacedRemovals = subtractEvictedRemovals(removedFromBefore, nonObservedEvictedByValue);
+		Map<Message, Integer> initialSurvivingByIdentity = !effectiveFirstSurviving
+				? collectSurvivingByIdentity(provenance, replacedRemovals, stepMessages)
+				: Map.of();
+
+		Map<Message, Integer> neededByValue = new HashMap<>();
+		for (Message candidate : stepMessages) {
+			int targetCount = afterCounts.getOrDefault(candidate, 0);
+			Deque<OrderEntry> queue = provenance.get(candidate);
+			int untouchedCount = queue == null ? 0 : queue.size();
+			int alreadyNeeded = neededByValue.getOrDefault(candidate, 0);
+			if (untouchedCount + alreadyNeeded < targetCount) {
+				neededByValue.put(candidate, alreadyNeeded + 1);
+			}
+			else if (targetCount > 0 && queue != null && !queue.isEmpty()) {
+				int rem = replacedRemovals.getOrDefault(candidate, 0);
+				boolean refreshByOrderChange = rem == 0 && !effectiveFirstSurviving && hasCandidateIdentityOrderChange(
+						candidate, before, after, queue, initialSurvivingByIdentity);
+				if (rem > 0 || refreshByOrderChange) {
+					pollMatchingOrFirst(queue, candidate);
+					if (queue.isEmpty()) {
+						provenance.remove(candidate);
+					}
+					if (rem > 0) {
+						replacedRemovals.put(candidate, rem - 1);
+					}
+					neededByValue.put(candidate, alreadyNeeded + 1);
+				}
+			}
+		}
+		if (after.equals(before) && observedEvictedByValue.isEmpty() && nonObservedEvictedByValue.isEmpty()
+				&& neededByValue.isEmpty() && sameIdentityOrder(before, after)) {
+			return nextOrder;
+		}
+
+		// 3. Mark untouched slots by exact OrderEntry and rebuild ordered provenance entries
+		OrderEntry[] untouchedAfter = markUntouchedAfter(currentEntries, provenance, after);
+		boolean[] isActiveAfter = new boolean[after.size()];
+		for (int j = 0; j < after.size(); j++) {
+			isActiveAfter[j] = untouchedAfter[j] == null;
+		}
+		int[] matchedAfterIdxForStep = matchStepCandidates(stepMessages, after, isActiveAfter, neededByValue,
+				effectiveFirstSurviving);
+		boolean[] isExactMatchedAfter = new boolean[after.size()];
+		for (int found : matchedAfterIdxForStep) {
+			if (found >= 0) {
+				isExactMatchedAfter[found] = true;
+			}
+		}
+		boolean[] isActiveResidual = new boolean[after.size()];
+		for (int j = 0; j < after.size(); j++) {
+			isActiveResidual[j] = untouchedAfter[j] == null && !isExactMatchedAfter[j];
+		}
+		return assignStepAndResidualOrders(currentEntries, untouchedAfter, stepMessages, after, matchedAfterIdxForStep,
+				isActiveResidual, nextOrder, false);
+	}
+
+	private static Map<Message, Integer> evictObservedEntries(Map<Message, Deque<OrderEntry>> provenance,
+			Set<OrderEntry> observedRemovedEntries) {
+		if (provenance.isEmpty() || observedRemovedEntries.isEmpty()) {
+			return new HashMap<>();
+		}
+		Map<Message, Integer> evictedByValue = new HashMap<>();
+		var iter = provenance.entrySet().iterator();
+		while (iter.hasNext()) {
+			var entry = iter.next();
+			Deque<OrderEntry> queue = entry.getValue();
+			int removedCount = 0;
+			var qIter = queue.iterator();
+			while (qIter.hasNext()) {
+				if (observedRemovedEntries.contains(qIter.next())) {
+					qIter.remove();
+					removedCount++;
+				}
+			}
+			if (removedCount > 0) {
+				evictedByValue.put(entry.getKey(), removedCount);
+			}
+			if (queue.isEmpty()) {
+				iter.remove();
+			}
+		}
+		return evictedByValue;
+	}
+
+	private static void pollMatchingOrFirst(Deque<OrderEntry> queue, Message candidate) {
+		if (queue.size() <= 1) {
+			queue.pollFirst();
+			return;
+		}
+		var iter = queue.iterator();
+		while (iter.hasNext()) {
+			if (iter.next().message() == candidate) {
+				iter.remove();
+				return;
+			}
+		}
+		queue.pollFirst();
+	}
+
+	private static boolean sameIdentityOrder(List<Message> before, List<Message> after) {
+		if (before.size() != after.size()) {
+			return false;
+		}
+		for (int i = 0; i < before.size(); i++) {
+			if (before.get(i) != after.get(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static void evictNonSurvivingIdentityEntries(Map<Message, Deque<OrderEntry>> provenance,
+			List<Message> after, Map<Message, Integer> removedFromBefore, boolean firstSurvivingCandidate,
+			Map<Message, Integer> evictedByValue) {
+		if (provenance.isEmpty()) {
+			return;
+		}
+		Map<Message, Integer> afterIdCounts = countByIdentity(after);
+		var iter = provenance.entrySet().iterator();
+		while (iter.hasNext()) {
+			var entry = iter.next();
+			Message valueKey = entry.getKey();
+			Deque<OrderEntry> queue = entry.getValue();
+			Map<Message, Integer> queueIdCounts = new IdentityHashMap<>();
+			for (OrderEntry item : queue) {
+				queueIdCounts.merge(item.message(), 1, Integer::sum);
+			}
+			int excessTotal = 0;
+			for (Map.Entry<Message, Integer> idEntry : queueIdCounts.entrySet()) {
+				int excess = idEntry.getValue() - afterIdCounts.getOrDefault(idEntry.getKey(), 0);
+				if (excess > 0) {
+					excessTotal += excess;
+				}
+			}
+			if (excessTotal == 0) {
+				continue;
+			}
+			evictedByValue.merge(valueKey, excessTotal, Integer::sum);
+			List<OrderEntry> entries = new ArrayList<>(queue);
+			boolean[] evicted = new boolean[entries.size()];
+			int frontBudget = Math.min(excessTotal, removedFromBefore.getOrDefault(valueKey, 0));
+			for (int i = 0; i < entries.size() && frontBudget > 0; i++) {
+				Message ref = entries.get(i).message();
+				int remaining = queueIdCounts.getOrDefault(ref, 0);
+				if (remaining > afterIdCounts.getOrDefault(ref, 0)) {
+					evicted[i] = true;
+					queueIdCounts.put(ref, remaining - 1);
+					frontBudget--;
+				}
+			}
+			int start = firstSurvivingCandidate ? entries.size() - 1 : 0;
+			int end = firstSurvivingCandidate ? -1 : entries.size();
+			int delta = firstSurvivingCandidate ? -1 : 1;
+			for (int i = start; i != end; i += delta) {
+				if (evicted[i]) {
+					continue;
+				}
+				Message ref = entries.get(i).message();
+				int remaining = queueIdCounts.getOrDefault(ref, 0);
+				if (remaining > afterIdCounts.getOrDefault(ref, 0)) {
+					evicted[i] = true;
+					queueIdCounts.put(ref, remaining - 1);
+				}
+			}
+			queue.clear();
+			for (int i = 0; i < entries.size(); i++) {
+				if (!evicted[i]) {
+					queue.addLast(entries.get(i));
+				}
+			}
+			if (queue.isEmpty()) {
+				iter.remove();
+			}
+		}
+	}
+
+	private static OrderEntry[] markUntouchedAfter(List<OrderEntry> currentEntries,
+			Map<Message, Deque<OrderEntry>> provenance, List<Message> after) {
+		OrderEntry[] untouchedAfter = new OrderEntry[after.size()];
+		if (provenance.isEmpty() || after.isEmpty()) {
+			return untouchedAfter;
+		}
+		Set<OrderEntry> surviving = Collections.newSetFromMap(new IdentityHashMap<>());
+		for (Deque<OrderEntry> queue : provenance.values()) {
+			surviving.addAll(queue);
+		}
+		Map<Message, Deque<OrderEntry>> untouchedByIdentity = new IdentityHashMap<>();
+		for (OrderEntry entry : currentEntries) {
+			if (surviving.contains(entry)) {
+				untouchedByIdentity.computeIfAbsent(entry.message(), k -> new ArrayDeque<>()).addLast(entry);
+			}
+		}
+		for (int j = 0; j < after.size(); j++) {
+			Deque<OrderEntry> entries = untouchedByIdentity.get(after.get(j));
+			if (entries != null && !entries.isEmpty()) {
+				untouchedAfter[j] = entries.pollFirst();
+			}
+		}
+		return untouchedAfter;
+	}
+
+	private static int[] matchStepCandidates(List<Message> stepMessages, List<Message> after, boolean[] isActiveAfter,
+			Map<Message, Integer> neededByValue, boolean firstSurvivingCandidate) {
+		int[] matchedAfterIdxForStep = new int[stepMessages.size()];
+		Arrays.fill(matchedAfterIdxForStep, -1);
+		if (stepMessages.isEmpty() || after.isEmpty()) {
+			return matchedAfterIdxForStep;
+		}
+		Map<Message, Integer> remainingBudget = neededByValue == null ? null : new HashMap<>(neededByValue);
+		Map<Message, Deque<Integer>> activeByIdentity = new IdentityHashMap<>();
+		for (int j = 0; j < after.size(); j++) {
+			if (isActiveAfter[j]) {
+				activeByIdentity.computeIfAbsent(after.get(j), k -> new ArrayDeque<>()).addLast(j);
+			}
+		}
+		int start = firstSurvivingCandidate ? 0 : stepMessages.size() - 1;
+		int end = firstSurvivingCandidate ? stepMessages.size() : -1;
+		int delta = firstSurvivingCandidate ? 1 : -1;
+		boolean[] usedAfter = new boolean[after.size()];
+		for (int s = start; s != end; s += delta) {
+			Message candidate = stepMessages.get(s);
+			if (remainingBudget != null && remainingBudget.getOrDefault(candidate, 0) <= 0) {
+				continue;
+			}
+			Deque<Integer> slots = activeByIdentity.get(candidate);
+			if (slots != null && !slots.isEmpty()) {
+				int found = firstSurvivingCandidate ? slots.pollFirst() : slots.pollLast();
+				matchedAfterIdxForStep[s] = found;
+				usedAfter[found] = true;
+				if (remainingBudget != null) {
+					remainingBudget.put(candidate, remainingBudget.get(candidate) - 1);
+				}
+			}
+		}
+		Map<Message, Deque<Integer>> activeByValue = new HashMap<>();
+		for (int j = 0; j < after.size(); j++) {
+			if (isActiveAfter[j] && !usedAfter[j]) {
+				activeByValue.computeIfAbsent(after.get(j), k -> new ArrayDeque<>()).addLast(j);
+			}
+		}
+		for (int s = start; s != end; s += delta) {
+			if (matchedAfterIdxForStep[s] >= 0) {
+				continue;
+			}
+			Message candidate = stepMessages.get(s);
+			if (remainingBudget != null && remainingBudget.getOrDefault(candidate, 0) <= 0) {
+				continue;
+			}
+			Deque<Integer> slots = activeByValue.get(candidate);
+			if (slots != null && !slots.isEmpty()) {
+				int found = firstSurvivingCandidate ? slots.pollFirst() : slots.pollLast();
+				matchedAfterIdxForStep[s] = found;
+				usedAfter[found] = true;
+				if (remainingBudget != null) {
+					remainingBudget.put(candidate, remainingBudget.get(candidate) - 1);
+				}
+			}
+		}
+		return matchedAfterIdxForStep;
+	}
+
+	private static int assignStepAndResidualOrders(List<OrderEntry> currentEntries, OrderEntry[] untouchedAfter,
+			List<Message> stepMessages, List<Message> after, int[] matchedAfterIdxForStep, boolean[] isActiveResidual,
+			int nextOrder, boolean includeZeroEntries) {
+		int[] assignedOrder = new int[after.size()];
+		int residualCursor = 0;
+		for (int s = 0; s < stepMessages.size(); s++) {
+			int targetIdx = matchedAfterIdxForStep[s];
+			if (targetIdx < 0) {
+				continue;
+			}
+			while (residualCursor < targetIdx) {
+				if (isActiveResidual[residualCursor] && assignedOrder[residualCursor] == 0) {
+					assignedOrder[residualCursor] = nextOrder++;
+				}
+				residualCursor++;
+			}
+			assignedOrder[targetIdx] = nextOrder++;
+		}
+		while (residualCursor < after.size()) {
+			if (isActiveResidual[residualCursor] && assignedOrder[residualCursor] == 0) {
+				assignedOrder[residualCursor] = nextOrder++;
+			}
+			residualCursor++;
+		}
+		currentEntries.clear();
+		for (int j = 0; j < after.size(); j++) {
+			if (untouchedAfter != null && untouchedAfter[j] != null) {
+				currentEntries.add(untouchedAfter[j]);
+			}
+			else if (assignedOrder[j] > 0) {
+				currentEntries.add(new OrderEntry(after.get(j), assignedOrder[j]));
+			}
+			else if (includeZeroEntries) {
+				currentEntries.add(new OrderEntry(after.get(j), 0));
+			}
+		}
+		return nextOrder;
+	}
+
+	private static Map<Message, Integer> computeReplacedRemovals(Map<Message, Integer> beforeCounts,
+			Map<Message, Integer> afterCounts, Map<Message, Integer> removedFromBefore) {
+		if (removedFromBefore.isEmpty()) {
+			return new HashMap<>();
+		}
+		Map<Message, Integer> replaced = new HashMap<>();
+		for (Map.Entry<Message, Integer> entry : removedFromBefore.entrySet()) {
+			Message msg = entry.getKey();
+			int netEvicted = Math.max(0, beforeCounts.getOrDefault(msg, 0) - afterCounts.getOrDefault(msg, 0));
+			int rep = Math.max(0, entry.getValue() - netEvicted);
+			if (rep > 0) {
+				replaced.put(msg, rep);
+			}
+		}
+		return replaced;
+	}
+
+	private static Map<Message, Integer> subtractEvictedRemovals(Map<Message, Integer> removedFromBefore,
+			Map<Message, Integer> evictedByValue) {
+		if (removedFromBefore.isEmpty()) {
+			return new HashMap<>();
+		}
+		Map<Message, Integer> remaining = new HashMap<>();
+		for (Map.Entry<Message, Integer> entry : removedFromBefore.entrySet()) {
+			int rem = entry.getValue() - evictedByValue.getOrDefault(entry.getKey(), 0);
+			if (rem > 0) {
+				remaining.put(entry.getKey(), rem);
+			}
+		}
+		return remaining;
+	}
+
+	private static List<Message> stripRemovedFromBefore(List<Message> before, Map<Message, Integer> beforeCounts,
+			Map<Message, Integer> afterCounts, Map<Message, Integer> replacedRemovals) {
+		Map<Message, Integer> toDrop = new HashMap<>();
+		for (Map.Entry<Message, Integer> entry : beforeCounts.entrySet()) {
+			Message msg = entry.getKey();
+			int drop = Math.max(0, entry.getValue() - afterCounts.getOrDefault(msg, 0))
+					+ replacedRemovals.getOrDefault(msg, 0);
+			if (drop > 0) {
+				toDrop.put(msg, Math.min(entry.getValue(), drop));
+			}
+		}
+		if (toDrop.isEmpty()) {
+			return before;
+		}
+		List<Message> retained = new ArrayList<>(before.size());
+		for (Message msg : before) {
+			int drop = toDrop.getOrDefault(msg, 0);
+			if (drop > 0) {
+				toDrop.put(msg, drop - 1);
+			}
+			else {
+				retained.add(msg);
+			}
+		}
+		return retained;
+	}
+
+	private static Map<Message, Integer> collectSurvivingByIdentity(Map<Message, Deque<OrderEntry>> provenance,
+			Map<Message, Integer> replacedRemovals, List<Message> stepMessages) {
+		if (provenance.isEmpty()) {
+			return Map.of();
+		}
+		Map<Message, Integer> stepCounts = countMessages(stepMessages);
+		Map<Message, Integer> survivingByIdentity = new IdentityHashMap<>();
+		for (Map.Entry<Message, Deque<OrderEntry>> entry : provenance.entrySet()) {
+			int toSkip = Math.min(replacedRemovals.getOrDefault(entry.getKey(), 0),
+					stepCounts.getOrDefault(entry.getKey(), 0));
+			for (OrderEntry item : entry.getValue()) {
+				if (toSkip > 0) {
+					toSkip--;
+					continue;
+				}
+				survivingByIdentity.merge(item.message(), 1, Integer::sum);
+			}
+		}
+		return survivingByIdentity;
+	}
+
+	private static boolean hasCandidateIdentityOrderChange(Message candidate, List<Message> before, List<Message> after,
+			Deque<OrderEntry> candidateQueue, Map<Message, Integer> initialSurvivingByIdentity) {
+		int requiredCandidate = 0;
+		for (OrderEntry entry : candidateQueue) {
+			if (entry.message() == candidate) {
+				requiredCandidate++;
+			}
+		}
+		if (requiredCandidate == 0 || initialSurvivingByIdentity.isEmpty()
+				|| (initialSurvivingByIdentity.size() == 1 && initialSurvivingByIdentity.containsKey(candidate))) {
+			return false;
+		}
+		int bCandCount = 0;
+		for (Message msg : before) {
+			if (msg == candidate) {
+				bCandCount++;
+			}
+		}
+		int aCandCount = 0;
+		for (Message msg : after) {
+			if (msg == candidate) {
+				aCandCount++;
+			}
+		}
+		if (bCandCount < requiredCandidate || aCandCount < requiredCandidate) {
+			return false;
+		}
+		int beforeGapLen = bCandCount + 1;
+		Map<Message, int[]> beforeGaps = new IdentityHashMap<>();
+		int bSlot = 0;
+		for (Message msg : before) {
+			if (msg == candidate) {
+				bSlot++;
+			}
+			else if (initialSurvivingByIdentity.containsKey(msg)) {
+				beforeGaps.computeIfAbsent(msg, k -> new int[beforeGapLen])[bSlot]++;
+			}
+		}
+		int afterGapLen = aCandCount + 1;
+		Map<Message, int[]> afterGaps = new IdentityHashMap<>();
+		int aSlot = 0;
+		for (Message msg : after) {
+			if (msg == candidate) {
+				aSlot++;
+			}
+			else if (initialSurvivingByIdentity.containsKey(msg)) {
+				afterGaps.computeIfAbsent(msg, k -> new int[afterGapLen])[aSlot]++;
+			}
+		}
+		for (Map.Entry<Message, Integer> otherEntry : initialSurvivingByIdentity.entrySet()) {
+			Message other = otherEntry.getKey();
+			if (other == candidate) {
+				continue;
+			}
+			int[] bGap = beforeGaps.get(other);
+			int[] aGap = afterGaps.get(other);
+			if (bGap == null || aGap == null) {
+				continue;
+			}
+			if (!hasCommonPairSubsequence(bGap, aGap, requiredCandidate, otherEntry.getValue())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasCommonPairSubsequence(int[] bGap, int[] aGap, int requiredCandidate, int requiredOther) {
+		int bCand = bGap.length - 1;
+		int aCand = aGap.length - 1;
+		if (bCand == requiredCandidate && aCand == requiredCandidate) {
+			int matchedOther = 0;
+			for (int i = 0; i <= requiredCandidate; i++) {
+				matchedOther += Math.min(bGap[i], aGap[i]);
+				if (matchedOther >= requiredOther) {
+					return true;
+				}
+			}
+			return false;
+		}
+		int[] bPref = new int[bCand + 1];
+		int bTotal = 0;
+		for (int i = 0; i <= bCand; i++) {
+			bTotal += bGap[i];
+			bPref[i] = bTotal;
+		}
+		int[] aPref = new int[aCand + 1];
+		int aTotal = 0;
+		for (int i = 0; i <= aCand; i++) {
+			aTotal += aGap[i];
+			aPref[i] = aTotal;
+		}
+		int bSlack = bCand - requiredCandidate;
+		int aSlack = aCand - requiredCandidate;
+		int[][] dp = new int[bSlack + 1][aSlack + 1];
+		for (int du = 0; du <= bSlack; du++) {
+			for (int dv = 0; dv <= aSlack; dv++) {
+				dp[du][dv] = Math.min(bPref[du], aPref[dv]);
+			}
+		}
+		int[][] next = new int[bSlack + 1][aSlack + 1];
+		for (int k = 1; k < requiredCandidate; k++) {
+			for (int du = 0; du <= bSlack; du++) {
+				int u = k + du;
+				for (int dv = 0; dv <= aSlack; dv++) {
+					int v = k + dv;
+					int best = 0;
+					for (int pdu = 0; pdu <= du; pdu++) {
+						int bDelta = bPref[u] - bPref[(k - 1) + pdu];
+						for (int pdv = 0; pdv <= dv; pdv++) {
+							int score = dp[pdu][pdv] + Math.min(bDelta, aPref[v] - aPref[(k - 1) + pdv]);
+							if (score > best) {
+								best = score;
+							}
+						}
+					}
+					next[du][dv] = best;
+				}
+			}
+			int[][] swap = dp;
+			dp = next;
+			next = swap;
+		}
+		int lastK = requiredCandidate - 1;
+		for (int du = 0; du <= bSlack; du++) {
+			int bSuffix = bTotal - bPref[lastK + du];
+			for (int dv = 0; dv <= aSlack; dv++) {
+				if (dp[du][dv] + Math.min(bSuffix, aTotal - aPref[lastK + dv]) >= requiredOther) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean containsRemovalDirective(Object value) {
+		if (value instanceof AppenderChannel.RemoveIdentifier<?> || value instanceof RemoveMessage) {
+			return true;
+		}
+		if (value instanceof Object[] items) {
+			return Arrays.stream(items).anyMatch(OverAllState::containsRemovalDirective);
+		}
+		if (value instanceof Collection<?> items) {
+			return items.stream().anyMatch(OverAllState::containsRemovalDirective);
+		}
+		return false;
+	}
+
+	private static boolean hasCustomRemoveIdentifier(Object value) {
+		if (value instanceof AppenderChannel.RemoveIdentifier<?>
+				&& !(value instanceof RemoveByValue<?>) && !(value instanceof RemoveByHash<?>)) {
+			return true;
+		}
+		if (value instanceof Object[] items) {
+			return Arrays.stream(items).anyMatch(OverAllState::hasCustomRemoveIdentifier);
+		}
+		if (value instanceof Collection<?> items) {
+			return items.stream().anyMatch(OverAllState::hasCustomRemoveIdentifier);
+		}
+		return false;
+	}
+
+	private static Map<Message, Integer> resolveCustomRemovedFromBefore(Object step, List<Message> before,
+			List<Message> after, List<Message> stepMessages, Map<Message, Integer> beforeCounts,
+			Map<Message, Integer> afterCounts, boolean includeRemoveIdentifiers, boolean includeRemoveMessages) {
+		Map<Message, Integer> removed = new HashMap<>(
+				collectPureRemovedFromBeforeCounts(step, before, includeRemoveIdentifiers, includeRemoveMessages));
+		if (includeRemoveIdentifiers && hasCustomRemoveIdentifier(step)) {
+			inferCustomRemovedFromBefore(before, after, stepMessages, beforeCounts, afterCounts, removed);
+		}
+		return removed;
+	}
+
+	private static void inferCustomRemovedFromBefore(List<Message> before, List<Message> after,
+			List<Message> stepMessages, Map<Message, Integer> beforeCounts, Map<Message, Integer> afterCounts,
+			Map<Message, Integer> removedFromBefore) {
+		if (before.isEmpty()) {
+			return;
+		}
+		Map<Message, Integer> stepCounts = countMessages(stepMessages);
+		Map<Message, Integer> beforeIdCounts = countByIdentity(before);
+		Map<Message, Integer> afterIdCounts = countByIdentity(after);
+		Map<Message, Integer> stepIdCounts = countByIdentity(stepMessages);
+
+		// 1. Identity drops: references in before not supplied by step whose reference count decreased
+		Map<Message, Integer> identityRemovedByValue = new HashMap<>();
+		for (Map.Entry<Message, Integer> entry : beforeIdCounts.entrySet()) {
+			Message ref = entry.getKey();
+			if (stepIdCounts.containsKey(ref)) {
+				continue;
+			}
+			int drop = entry.getValue() - afterIdCounts.getOrDefault(ref, 0);
+			if (drop > 0) {
+				identityRemovedByValue.merge(ref, drop, Integer::sum);
+			}
+		}
+		for (Map.Entry<Message, Integer> entry : identityRemovedByValue.entrySet()) {
+			Message value = entry.getKey();
+			if (!stepCounts.containsKey(value)) {
+				continue;
+			}
+			int capped = Math.min(beforeCounts.getOrDefault(value, 0),
+					Math.max(removedFromBefore.getOrDefault(value, 0), entry.getValue()));
+			removedFromBefore.put(value, capped);
+		}
+
+		// 2. Prefix-subsequence shift: displaced prefix entries appearing in both stepMessages and committed tail
+		if (!after.equals(before)) {
+			Map<Message, Integer> replacedSoFar = computeReplacedRemovals(beforeCounts, afterCounts, removedFromBefore);
+			List<Message> expectedUntouchedBefore = stripRemovedFromBefore(before, beforeCounts, afterCounts,
+					replacedSoFar);
+			int bi = 0;
+			int prefixLen = 0;
+			Map<Message, Integer> matchedPrefixCounts = new HashMap<>();
+			while (prefixLen < after.size()) {
+				Message target = after.get(prefixLen);
+				while (bi < expectedUntouchedBefore.size() && !expectedUntouchedBefore.get(bi).equals(target)) {
+					bi++;
+				}
+				if (bi >= expectedUntouchedBefore.size()) {
+					break;
+				}
+				matchedPrefixCounts.merge(target, 1, Integer::sum);
+				bi++;
+				prefixLen++;
+			}
+			Map<Message, Integer> remainingBeforeCounts = countMessages(expectedUntouchedBefore);
+			Map<Message, Integer> tailCounts = new HashMap<>();
+			for (int j = prefixLen; j < after.size(); j++) {
+				tailCounts.merge(after.get(j), 1, Integer::sum);
+			}
+			for (Map.Entry<Message, Integer> entry : remainingBeforeCounts.entrySet()) {
+				Message msg = entry.getKey();
+				int displaced = entry.getValue() - matchedPrefixCounts.getOrDefault(msg, 0);
+				int inTail = tailCounts.getOrDefault(msg, 0);
+				int inStep = stepCounts.getOrDefault(msg, 0);
+				int add = Math.min(displaced, Math.min(inTail, inStep));
+				if (add > 0) {
+					int capped = Math.min(beforeCounts.getOrDefault(msg, 0),
+							removedFromBefore.getOrDefault(msg, 0) + add);
+					removedFromBefore.put(msg, capped);
+				}
+			}
+		}
+	}
+
+	private static Map<Message, Integer> countByIdentity(List<Message> messages) {
+		Map<Message, Integer> counts = new IdentityHashMap<>();
+		for (Message msg : messages) {
+			counts.merge(msg, 1, Integer::sum);
+		}
+		return counts;
+	}
+
+	private static Map<Message, Integer> collectPureRemovedFromBeforeCounts(Object step, List<Message> before,
+			boolean includeRemoveIdentifiers, boolean includeRemoveMessages) {
+		if (before.isEmpty() || (!includeRemoveIdentifiers && !includeRemoveMessages)) {
+			return Map.of();
+		}
+		Map<Message, Integer> availableByValue = countMessages(before);
+		Map<Integer, Deque<Message>> availableByHash = new HashMap<>();
+		Map<Object, Deque<Message>> availableById = new HashMap<>();
+		for (Message msg : before) {
+			availableByHash.computeIfAbsent(Objects.hashCode(msg), k -> new ArrayDeque<>()).addLast(msg);
+			Object id = msg.getMetadata().get("messageId");
+			if (id != null) {
+				availableById.computeIfAbsent(id, k -> new ArrayDeque<>()).addLast(msg);
+			}
+		}
+		Map<Message, Integer> removed = new HashMap<>();
+		collectPureRemovedRecursive(step, availableByValue, availableByHash, availableById, removed,
+				includeRemoveIdentifiers, includeRemoveMessages);
+		return removed;
+	}
+
+	private static void collectPureRemovedRecursive(Object node, Map<Message, Integer> availableByValue,
+			Map<Integer, Deque<Message>> availableByHash, Map<Object, Deque<Message>> availableById,
+			Map<Message, Integer> removed, boolean includeRemoveIdentifiers, boolean includeRemoveMessages) {
+		if (node instanceof RemoveByValue<?> byValue) {
+			if (includeRemoveIdentifiers && byValue.value() instanceof Message msg) {
+				int rem = availableByValue.getOrDefault(msg, 0);
+				if (rem > 0) {
+					availableByValue.put(msg, rem - 1);
+					removed.merge(msg, 1, Integer::sum);
+				}
+			}
+			return;
+		}
+		if (node instanceof RemoveByHash<?> byHash) {
+			if (!includeRemoveIdentifiers) {
+				return;
+			}
+			Deque<Message> bucket = availableByHash.get(Objects.hashCode(byHash.value()));
+			while (bucket != null && !bucket.isEmpty()) {
+				Message candidate = bucket.pollFirst();
+				int rem = availableByValue.getOrDefault(candidate, 0);
+				if (rem > 0) {
+					availableByValue.put(candidate, rem - 1);
+					removed.merge(candidate, 1, Integer::sum);
+					return;
+				}
+			}
+			return;
+		}
+		if (node instanceof RemoveMessage byId) {
+			if (!includeRemoveMessages) {
+				return;
+			}
+			Deque<Message> bucket = availableById.get(byId.id());
+			while (bucket != null && !bucket.isEmpty()) {
+				Message candidate = bucket.pollFirst();
+				int rem = availableByValue.getOrDefault(candidate, 0);
+				if (rem > 0) {
+					availableByValue.put(candidate, rem - 1);
+					removed.merge(candidate, 1, Integer::sum);
+				}
+			}
+			return;
+		}
+		if (node instanceof Object[] items) {
+			for (Object item : items) {
+				collectPureRemovedRecursive(item, availableByValue, availableByHash, availableById, removed,
+						includeRemoveIdentifiers, includeRemoveMessages);
+			}
+		}
+		else if (node instanceof Collection<?> items) {
+			for (Object item : items) {
+				collectPureRemovedRecursive(item, availableByValue, availableByHash, availableById, removed,
+						includeRemoveIdentifiers, includeRemoveMessages);
+			}
+		}
+	}
+
+	private static List<Message> extractMessages(Object source) {
+		if (source == null || source == MARK_FOR_REMOVAL) {
+			return List.of();
+		}
+		List<Message> result = new ArrayList<>();
+		collectMessages(source, result);
+		return result;
+	}
+
+	private static void collectMessages(Object source, Collection<Message> target) {
+		if (source instanceof Optional<?> opt) {
+			collectMessages(opt.orElse(null), target);
+		}
+		else if (source instanceof Message msg) {
+			target.add(msg);
+		}
+		else if (source instanceof SequentialUpdates nested) {
+			for (Object item : nested.updates()) {
+				collectMessages(item, target);
+			}
+		}
+		else if (source instanceof Object[] items) {
+			for (Object item : items) {
+				collectMessages(item, target);
+			}
+		}
+		else if (source instanceof Collection<?> items) {
+			for (Object item : items) {
+				collectMessages(item, target);
+			}
+		}
+	}
+
+	private static Map<Message, Integer> countMessages(List<Message> messages) {
+		Map<Message, Integer> counts = new HashMap<>();
+		for (Message msg : messages) {
+			counts.merge(msg, 1, Integer::sum);
+		}
+		return counts;
 	}
 
 	private static <T, K, U> Collector<T, ?, Map<K, U>> toMapRemovingNulls(Function<? super T, ? extends K> keyMapper,
