@@ -121,12 +121,18 @@ public class ModelCallLimitHook extends ModelHook {
 						runLimit
 				);
 
+				AssistantMessage answer = new AssistantMessage(message);
 				List<Message> messages = new ArrayList<>();
-				messages.add(new AssistantMessage(message));
+				messages.add(answer);
 
 				Map<String, Object> updates = new HashMap<>();
 				updates.put("messages", messages);
 				updates.put("jump_to", JumpTo.end);
+				// Mirror ToolCallLimitHook: callers read the answer from the agent output
+				// key, so leaving it untouched returns the previous turn's answer.
+				if (getAgent() != null && getAgent().getOutputKey() != null && !getAgent().getOutputKey().isEmpty()) {
+					updates.put(getAgent().getOutputKey(), answer);
+				}
 				return CompletableFuture.completedFuture(updates);
 			}
 		}

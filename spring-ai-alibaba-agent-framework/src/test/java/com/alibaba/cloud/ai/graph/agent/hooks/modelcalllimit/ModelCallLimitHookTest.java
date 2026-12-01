@@ -30,7 +30,9 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link ModelCallLimitHook} that do not require a live model.
@@ -113,6 +115,32 @@ class ModelCallLimitHookTest {
 		assertEquals(0, error.getRunCount());
 		assertEquals(3, error.getThreadLimit());
 		assertEquals(1, error.getRunLimit());
+	}
+
+	@Test
+	void endBehaviorPublishesTheLimitMessageOnTheOutputKey() throws Exception {
+		ModelCallLimitHook hook = ModelCallLimitHook.builder()
+				.threadLimit(1)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.END)
+				.build();
+		ReactAgent agent = ReactAgent.builder()
+				.name(THREAD_ID)
+				.model(oneModelCall())
+				.hooks(List.of(hook))
+				.saver(new MemorySaver())
+				.outputKey("answer")
+				.build();
+
+		assertDoesNotThrow(() -> agent.call("first turn", newTurn()));
+
+		var output = agent.invokeAndGetOutput("second turn", newTurn()).orElseThrow();
+		Object answer = output.state().value("answer").orElse(null);
+
+		assertNotNull(answer, "the limit message must be published under the agent output key");
+		assertTrue(answer instanceof AssistantMessage,
+				"the output key must carry an assistant message, but was: " + answer);
+		assertTrue(((AssistantMessage) answer).getText().contains("Model call limits exceeded"),
+				"the output key must carry the limit message, but was: " + answer);
 	}
 
 }
