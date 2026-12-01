@@ -73,6 +73,14 @@ public class ShellSessionManager {
 	private static final String SESSION_OWNER_CONTEXT_KEY = "_SHELL_SESSION_OWNER_";
 
 	/**
+	 * Ownership token for a session that has no registry key. Registry keys are
+	 * {@code scope:threadId} and never empty, so an empty token cannot collide with one.
+	 * Without it, a config derived with {@code threadId(null)} would keep the previous
+	 * thread's token and could never clean up the session it just created.
+	 */
+	private static final String UNSCOPED_OWNER = "";
+
+	/**
 	 * Global registry of shell sessions, keyed by threadId.
 	 * This enables session recovery after HITL interrupts where the original
 	 * RunnableConfig.context is lost but the threadId is preserved.
@@ -139,16 +147,29 @@ public class ShellSessionManager {
 	}
 
 	private String computeScope() {
+		return computeScope(this.workspaceRoot == null ? null : this.workspaceRoot.toString(), this.shellCommand,
+				this.startupCommands, this.environment);
+	}
+
+	/**
+	 * Fingerprint of the shell configuration. Package-private so the encoding can be
+	 * pinned by tests without having to build platform-specific paths.
+	 */
+	static String computeScope(String workspaceRoot, List<String> shellCommand, List<String> startupCommands,
+			Map<String, String> environment) {
 		try {
 			var digest = MessageDigest.getInstance("SHA-256");
 			// Length-prefix every field. Joining values with a separator is ambiguous:
 			// {A="1, B=2"} and {A="1", B="2"} otherwise serialize to the same string.
-			updateDigest(digest, Objects.toString(this.workspaceRoot, "<temporary-workspace>"));
-			updateDigest(digest, this.shellCommand);
-			updateDigest(digest, this.startupCommands);
-			var environment = new TreeMap<>(this.environment);
-			digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(environment.size()).array());
-			environment.forEach((name, value) -> {
+			// Tag the presence of the workspace as well: a sentinel path would collide
+			// with a real directory that happens to carry the same name.
+			digest.update((byte) (workspaceRoot == null ? 0 : 1));
+			updateDigest(digest, workspaceRoot);
+			updateDigest(digest, shellCommand);
+			updateDigest(digest, startupCommands);
+			var sortedEnvironment = new TreeMap<>(environment);
+			digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(sortedEnvironment.size()).array());
+			sortedEnvironment.forEach((name, value) -> {
 				updateDigest(digest, name);
 				updateDigest(digest, value);
 			});
@@ -176,6 +197,22 @@ public class ShellSessionManager {
 	 */
 	private String registryKey(RunnableConfig config) {
 		return config.threadId().map(threadId -> this.sessionScope + ":" + threadId).orElse(null);
+	}
+
+	/**
+	 * Token recorded in the context to mark which run owns the bound session.
+	 */
+	private static String ownerToken(String registryKey) {
+		return registryKey == null ? UNSCOPED_OWNER : registryKey;
+	}
+
+	/**
+	 * Whether the session currently in the context belongs to this run. A config derived
+	 * with {@code RunnableConfig.builder(other)} copies the context, so the session may
+	 * still belong to another thread id - or to none, after {@code threadId(null)}.
+	 */
+	private boolean ownsContextSession(RunnableConfig config) {
+		return Objects.equals(ownerToken(registryKey(config)), config.context().get(SESSION_OWNER_CONTEXT_KEY));
 	}
 
 	private static Object registryLock(String key) {
@@ -235,10 +272,7 @@ public class ShellSessionManager {
 			// Claim the workspace before launching the process: when start() fails, the
 			// catch block's cleanup must still recognise the temporary directory as ours
 			// and delete it.
-			String key = registryKey(config);
-			if (key != null) {
-				config.context().put(SESSION_OWNER_CONTEXT_KEY, key);
-			}
+			config.context().put(SESSION_OWNER_CONTEXT_KEY, ownerToken(registryKey(config)));
 
 			ShellSession session = new ShellSession(workspace, shellCommand, environment, terminationTimeout);
 			session.start();
@@ -300,12 +334,13 @@ public class ShellSessionManager {
 
 	private void doCleanup(RunnableConfig config) {
 		String key = registryKey(config);
-		// Only trust the context when it is still owned by this registry key: a config
-		// derived from another thread id carries that thread's session in its context.
-		boolean ownsContext = Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY));
+		// Only trust the context when it is still owned by this run: a config derived
+		// from another thread id - or with the thread id removed - carries the previous
+		// session in its context.
+		boolean owns = ownsContextSession(config);
 		ShellSession session = null;
 		Path tempDir = null;
-		if (ownsContext) {
+		if (owns) {
 			session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
 			tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
 		}
@@ -338,7 +373,7 @@ public class ShellSessionManager {
 			config.context().remove(SESSION_PATH_CONTEXT_KEY);
 		}
 
-		if (ownsContext) {
+		if (owns) {
 			config.context().remove(SESSION_OWNER_CONTEXT_KEY);
 		}
 	}
@@ -363,6 +398,7 @@ public class ShellSessionManager {
 				"Shell state (working directory, environment) is preserved.", key);
 		// Put back into context for subsequent calls
 		config.context().put(SESSION_INSTANCE_CONTEXT_KEY, entry.session());
+		config.context().put(SESSION_OWNER_CONTEXT_KEY, ownerToken(key));
 		if (entry.workspacePath() != null) {
 			config.context().put(SESSION_PATH_CONTEXT_KEY, entry.workspacePath());
 		}
@@ -384,7 +420,7 @@ public class ShellSessionManager {
 	 */
 	private ShellSession existingSession(RunnableConfig config) {
 		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
-		if (session != null && Objects.equals(registryKey(config), config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+		if (session != null && ownsContextSession(config)) {
 			return session;
 		}
 		return getSessionFromRegistry(config);
@@ -396,7 +432,7 @@ public class ShellSessionManager {
 	 */
 	private Path existingWorkspace(RunnableConfig config) {
 		String key = registryKey(config);
-		if (Objects.equals(key, config.context().get(SESSION_OWNER_CONTEXT_KEY))) {
+		if (ownsContextSession(config)) {
 			Path workspace = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
 			if (workspace != null) {
 				return workspace;
@@ -413,9 +449,9 @@ public class ShellSessionManager {
 	private void bind(RunnableConfig config, ShellSession session, Path workspace) {
 		String key = registryKey(config);
 		config.context().put(SESSION_INSTANCE_CONTEXT_KEY, session);
-		if (key != null) {
-			config.context().put(SESSION_OWNER_CONTEXT_KEY, key);
-		}
+		// Always stamp the owner, including the unthreaded case: the context may have
+		// been copied from a threaded config and must not keep that stale token.
+		config.context().put(SESSION_OWNER_CONTEXT_KEY, ownerToken(key));
 		if (workspace != null) {
 			config.context().put(SESSION_PATH_CONTEXT_KEY, workspace);
 		}

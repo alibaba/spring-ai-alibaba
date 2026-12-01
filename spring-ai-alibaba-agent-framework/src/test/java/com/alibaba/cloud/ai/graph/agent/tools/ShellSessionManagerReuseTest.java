@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -219,7 +220,46 @@ class ShellSessionManagerReuseTest {
 		assertEquals(0, registry().size());
 	}
 
+	@Test
+	void unthreadedRunOwnsTheSessionItCreates() throws Exception {
+		ShellSessionManager manager = ShellSessionManager.builder().build();
+		RunnableConfig threaded = RunnableConfig.builder().threadId("threaded-owner").build();
+		manager.initialize(threaded);
+		Object threadedSession = contextSession(threaded);
+
+		// The derived config copies the context, ownership token included, but has no
+		// thread id of its own to look the session up again.
+		RunnableConfig unthreaded = RunnableConfig.builder(threaded).threadId(null).build();
+		manager.initialize(unthreaded);
+
+		Object unthreadedSession = contextSession(unthreaded);
+		assertNotSame(threadedSession, unthreadedSession,
+				"a run without a thread id must not adopt the threaded session");
+
+		manager.cleanup(unthreaded);
+		assertFalse(isAlive(unthreadedSession), "cleanup must stop the session it created");
+		assertTrue(isAlive(threadedSession), "the threaded session must stay alive");
+
+		manager.cleanup(threaded);
+	}
+
+	@Test
+	void temporaryWorkspaceDoesNotShareTheScopeOfAnExplicitPathOfThatName() {
+		// On Unix a directory may legitimately be named <temporary-workspace>, which is
+		// exactly the sentinel the scope used to substitute for an absent workspace root.
+		String temporary = ShellSessionManager.computeScope(null, List.of("/bin/sh"), List.of(), Map.of());
+		String explicit = ShellSessionManager.computeScope("<temporary-workspace>", List.of("/bin/sh"), List.of(),
+				Map.of());
+
+		assertNotEquals(temporary, explicit,
+				"an absent workspace root must not hash like a real path of the same name");
+	}
+
 	// --- reflection helpers: the registry and the session are private by design ---
+
+	private static Object contextSession(RunnableConfig config) {
+		return config.context().get("_SHELL_SESSION_");
+	}
 
 	@SuppressWarnings("unchecked")
 	private static Map<String, Object> registry() throws Exception {
