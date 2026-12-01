@@ -26,14 +26,20 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +72,12 @@ public class ShellSessionManager {
 	private static final ConcurrentHashMap<String, SessionEntry> SESSION_REGISTRY = new ConcurrentHashMap<>();
 
 	/**
+	 * One lock per registry key, so two concurrent {@code initialize} calls for the same
+	 * thread and shell configuration cannot both start a shell and overwrite each other.
+	 */
+	private static final ConcurrentHashMap<String, Object> REGISTRY_LOCKS = new ConcurrentHashMap<>();
+
+	/**
 	 * Entry in the session registry, holding both the session and its workspace path.
 	 */
 	private record SessionEntry(ShellSession session, Path workspacePath) {
@@ -84,6 +96,14 @@ public class ShellSessionManager {
 	private final Map<String, String> environment;
 	private final List<RedactionRule> redactionRules;
 
+	/**
+	 * Fingerprint of the shell configuration (workspace, shell command, startup
+	 * commands, environment). Sessions with the same thread id but a different
+	 * configuration belong to different shell tools and must not be reused across them,
+	 * which is why the registry key is scoped by this value.
+	 */
+	private final String sessionScope;
+
 	private ShellSessionManager(Builder builder) {
 		this.workspaceRoot = builder.workspaceRoot;
 		this.useTemporaryWorkspace = builder.workspaceRoot == null;
@@ -97,6 +117,35 @@ public class ShellSessionManager {
 		this.shellCommand = new ArrayList<>(builder.shellCommand);
 		this.environment = new HashMap<>(builder.environment);
 		this.redactionRules = new ArrayList<>(builder.redactionRules);
+		this.sessionScope = computeScope();
+	}
+
+	private String computeScope() {
+		String signature = String.join("\u0000",
+				Objects.toString(this.workspaceRoot, "<temporary-workspace>"),
+				String.join("\u0001", this.shellCommand),
+				String.join("\u0001", this.startupCommands),
+				new TreeMap<>(this.environment).toString());
+		try {
+			var digest = MessageDigest.getInstance("SHA-256")
+					.digest(signature.getBytes(StandardCharsets.UTF_8));
+			return HexFormat.of().formatHex(digest, 0, 8);
+		}
+		catch (NoSuchAlgorithmException ex) {
+			throw new IllegalStateException("SHA-256 is unavailable", ex);
+		}
+	}
+
+	/**
+	 * Registry key for the given run, or {@code null} when the run has no thread id and
+	 * therefore cannot be recovered after an interrupt.
+	 */
+	private String registryKey(RunnableConfig config) {
+		return config.threadId().map(threadId -> this.sessionScope + ":" + threadId).orElse(null);
+	}
+
+	private static Object registryLock(String key) {
+		return REGISTRY_LOCKS.computeIfAbsent(key, ignored -> new Object());
 	}
 
 	public static Builder builder() {
@@ -109,6 +158,19 @@ public class ShellSessionManager {
 	 * enabling recovery after HITL interrupts.
 	 */
 	public void initialize(RunnableConfig config) {
+		String key = registryKey(config);
+		if (key == null) {
+			doInitialize(config);
+			return;
+		}
+		// Serialize creation per registry key: two concurrent runs for the same thread
+		// and shell configuration must not both start a shell and overwrite each other.
+		synchronized (registryLock(key)) {
+			doInitialize(config);
+		}
+	}
+
+	private void doInitialize(RunnableConfig config) {
 		// Reuse the session already bound to this thread. When a run pauses for a
 		// Human-in-the-Loop review, is cancelled, or fails, the afterAgent cleanup never
 		// runs and the registry still holds a live shell whose working directory and
@@ -160,6 +222,19 @@ public class ShellSessionManager {
 	 * This removes the session from both the context and the global registry.
 	 */
 	public void cleanup(RunnableConfig config) {
+		String key = registryKey(config);
+		if (key == null) {
+			runCleanup(config);
+			return;
+		}
+		// Hold the same lock as initialize: a cleanup must not stop a shell while another
+		// run is still deciding whether that shell can be reused.
+		synchronized (registryLock(key)) {
+			runCleanup(config);
+		}
+	}
+
+	private void runCleanup(RunnableConfig config) {
 		try {
 			// Try to get session from context first, then from registry
 			ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
@@ -187,17 +262,18 @@ public class ShellSessionManager {
 		Path tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
 
 		// If not in context, try to get from registry (HITL resume scenario)
+		String key = registryKey(config);
 		SessionEntry registryEntry = null;
-		if (session == null && config.threadId().isPresent()) {
-			registryEntry = SESSION_REGISTRY.remove(config.threadId().get());
+		if (session == null && key != null) {
+			registryEntry = SESSION_REGISTRY.remove(key);
 			if (registryEntry != null) {
 				session = registryEntry.session();
 				tempDir = registryEntry.workspacePath();
-				log.debug("Removed shell session from global registry for threadId: {}", config.threadId().get());
+				log.debug("Removed shell session from global registry for key: {}", key);
 			}
-		} else if (session != null && config.threadId().isPresent()) {
+		} else if (session != null && key != null) {
 			// Also remove from registry if we found it in context
-			SESSION_REGISTRY.remove(config.threadId().get());
+			SESSION_REGISTRY.remove(key);
 		}
 
 		if (session != null) {
@@ -223,30 +299,31 @@ public class ShellSessionManager {
 	 * @return the recovered session, or null if not found
 	 */
 	private ShellSession recoverSessionFromRegistry(RunnableConfig config) {
-		return config.threadId().map(threadId -> {
-			SessionEntry entry = SESSION_REGISTRY.get(threadId);
-			if (entry != null) {
-				log.info("Recovered shell session from global registry for threadId: {}. " +
-						"Shell state (working directory, environment) is preserved.", threadId);
-				// Put back into context for subsequent calls
-				config.context().put(SESSION_INSTANCE_CONTEXT_KEY, entry.session());
-				if (entry.workspacePath() != null) {
-					config.context().put(SESSION_PATH_CONTEXT_KEY, entry.workspacePath());
-				}
-				return entry.session();
-			}
+		String key = registryKey(config);
+		if (key == null) {
 			return null;
-		}).orElse(null);
+		}
+		SessionEntry entry = SESSION_REGISTRY.get(key);
+		if (entry == null) {
+			return null;
+		}
+		log.info("Recovered shell session from global registry for key: {}. " +
+				"Shell state (working directory, environment) is preserved.", key);
+		// Put back into context for subsequent calls
+		config.context().put(SESSION_INSTANCE_CONTEXT_KEY, entry.session());
+		if (entry.workspacePath() != null) {
+			config.context().put(SESSION_PATH_CONTEXT_KEY, entry.workspacePath());
+		}
+		return entry.session();
 	}
 
 	/**
 	 * Get session from registry without removing it.
 	 */
 	private ShellSession getSessionFromRegistry(RunnableConfig config) {
-		return config.threadId()
-				.map(threadId -> SESSION_REGISTRY.get(threadId))
-				.map(SessionEntry::session)
-				.orElse(null);
+		String key = registryKey(config);
+		SessionEntry entry = key == null ? null : SESSION_REGISTRY.get(key);
+		return entry == null ? null : entry.session();
 	}
 
 	/**
@@ -267,10 +344,9 @@ public class ShellSessionManager {
 		if (workspace != null) {
 			return workspace;
 		}
-		return config.threadId()
-				.map(SESSION_REGISTRY::get)
-				.map(SessionEntry::workspacePath)
-				.orElse(null);
+		String key = registryKey(config);
+		SessionEntry entry = key == null ? null : SESSION_REGISTRY.get(key);
+		return entry == null ? null : entry.workspacePath();
 	}
 
 	/**
@@ -282,10 +358,11 @@ public class ShellSessionManager {
 		if (workspace != null) {
 			config.context().put(SESSION_PATH_CONTEXT_KEY, workspace);
 		}
-		config.threadId().ifPresent(threadId -> {
-			SESSION_REGISTRY.put(threadId, new SessionEntry(session, workspace));
-			log.debug("Registered shell session in global registry with threadId: {}", threadId);
-		});
+		String key = registryKey(config);
+		if (key != null) {
+			SESSION_REGISTRY.put(key, new SessionEntry(session, workspace));
+			log.debug("Registered shell session in global registry with key: {}", key);
+		}
 	}
 
 	/**
@@ -383,7 +460,8 @@ public class ShellSessionManager {
 	 * Check if a session is registered for the given threadId. Package-private for testing.
 	 */
 	static boolean isSessionInRegistry(String threadId) {
-		return SESSION_REGISTRY.containsKey(threadId);
+		String suffix = ":" + threadId;
+		return SESSION_REGISTRY.keySet().stream().anyMatch(key -> key.endsWith(suffix));
 	}
 
 	public Long getMaxOutputBytes() {
