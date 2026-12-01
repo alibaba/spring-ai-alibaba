@@ -21,7 +21,18 @@ public class ReplaceStrategy implements KeyStrategy {
 
 	@Override
 	public Object apply(Object oldValue, Object newValue) {
-		return newValue;
+		AppendStrategy.RemovalObserver observer = AppendStrategy.activeObserver();
+		if (observer == null) {
+			return newValue;
+		}
+		observer.onEnterApply(oldValue);
+		try {
+			observer.onReplaceApplied();
+			return newValue;
+		}
+		finally {
+			observer.onExitApply(newValue);
+		}
 	}
 
 }
