@@ -27,6 +27,7 @@ import org.apache.rocketmq.client.apis.producer.SendReceipt;
 import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -155,7 +156,7 @@ public class MqProducerManager {
 		MessageBuilder msg = provider.newMessageBuilder()
 			.setTopic(message.getTopic())
 			.setKeys(message.getKeys() == null ? null : message.getKeys().toArray(new String[] {}))
-			.setBody(message.getBody().getBytes())
+			.setBody(message.getBody().getBytes(StandardCharsets.UTF_8))
 			.setTag(message.getTag());
 
 		if (message.getDeliveryTimestamp() != null) {
