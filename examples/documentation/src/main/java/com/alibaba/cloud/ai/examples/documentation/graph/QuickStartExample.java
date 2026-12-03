@@ -642,7 +642,7 @@ public class QuickStartExample {
 				.blockLast();
 
 		// 获取最终状态
-		var finalState = app.getState(updatedConfig);
+		var finalState = app.lastStateOf(updatedConfig).orElseThrow();
 		String status = (String) finalState.state().data().get("status");
 		log.info("Email sent successfully! Status: {}", status);
 	}
