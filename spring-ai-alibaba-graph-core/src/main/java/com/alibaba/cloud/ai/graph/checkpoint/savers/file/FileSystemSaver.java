@@ -575,7 +575,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return;
 		}
 
-		var versionPattern = Pattern.compile(format("%s-v(\\d+)\\%s$", getBaseName(config), EXTENSION));
+		var versionPattern = Pattern.compile(Pattern.quote(getBaseName(config)) + "-v(\\d+)" + Pattern.quote(EXTENSION) + "$");
 
 		int maxVersion = 0;
 		try (var stream = Files.list(targetFolder)) {
