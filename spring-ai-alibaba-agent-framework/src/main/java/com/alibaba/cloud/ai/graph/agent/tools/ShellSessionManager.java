@@ -73,12 +73,13 @@ public class ShellSessionManager {
 	private static final String SESSION_OWNER_CONTEXT_KEY = "_SHELL_SESSION_OWNER_";
 
 	/**
-	 * Ownership token for a session that has no registry key. Registry keys are
-	 * {@code scope:threadId} and never empty, so an empty token cannot collide with one.
-	 * Without it, a config derived with {@code threadId(null)} would keep the previous
-	 * thread's token and could never clean up the session it just created.
+	 * Prefix of the ownership token for a session that has no registry key. The token also
+	 * carries this manager's {@link #sessionScope}: a threadless config can be reused by a
+	 * different {@code ShellSessionManager}, and a shared token would let that manager
+	 * adopt - then stop, or recursively delete the workspace of - a session it does not
+	 * own.
 	 */
-	private static final String UNSCOPED_OWNER = "";
+	private static final String UNSCOPED_OWNER_PREFIX = "unscoped:";
 
 	/**
 	 * Global registry of shell sessions, keyed by threadId.
@@ -173,7 +174,7 @@ public class ShellSessionManager {
 				updateDigest(digest, name);
 				updateDigest(digest, value);
 			});
-			return HexFormat.of().formatHex(digest.digest(), 0, 8);
+			return HexFormat.of().formatHex(digest.digest(), 0, 16);
 		}
 		catch (NoSuchAlgorithmException ex) {
 			throw new IllegalStateException("SHA-256 is unavailable", ex);
@@ -202,8 +203,8 @@ public class ShellSessionManager {
 	/**
 	 * Token recorded in the context to mark which run owns the bound session.
 	 */
-	private static String ownerToken(String registryKey) {
-		return registryKey == null ? UNSCOPED_OWNER : registryKey;
+	private String ownerToken(String registryKey) {
+		return registryKey == null ? UNSCOPED_OWNER_PREFIX + this.sessionScope : registryKey;
 	}
 
 	/**
@@ -248,13 +249,14 @@ public class ShellSessionManager {
 		// environment have to be preserved. Creating a second session here would replace
 		// the registry entry and leak the previous process for the lifetime of the JVM.
 		ShellSession reusable = existingSession(config);
-		if (reusable != null && reusable.isAlive()) {
+		if (reusable != null && reusable.isReusable()) {
 			bind(config, reusable, existingWorkspace(config));
 			log.info("Reusing the live shell session for thread {}", config.threadId().orElse("<none>"));
 			return;
 		}
 		if (reusable != null) {
-			// The session died before cleanup ran; drop its leftovers before starting over.
+			// The session died or was interrupted mid-command; drop its leftovers before
+			// starting over so a cancelled command cannot bleed into the next turn.
 			doCleanup(config);
 		}
 
@@ -271,7 +273,12 @@ public class ShellSessionManager {
 
 			// Claim the workspace before launching the process: when start() fails, the
 			// catch block's cleanup must still recognise the temporary directory as ours
-			// and delete it.
+			// and delete it. Drop a session copied from another thread or manager first, so
+			// a failed launch cannot make cleanup stop a shell this run does not own.
+			if (!ownsContextSession(config)) {
+				config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
+				config.context().remove(SESSION_PATH_CONTEXT_KEY);
+			}
 			config.context().put(SESSION_OWNER_CONTEXT_KEY, ownerToken(registryKey(config)));
 
 			ShellSession session = new ShellSession(workspace, shellCommand, environment, terminationTimeout);
@@ -599,6 +606,12 @@ public class ShellSessionManager {
 		private BufferedWriter stdin;
 		private BlockingQueue<OutputLine> outputQueue;
 		private volatile boolean terminated;
+		/**
+		 * Set when a command could not run to completion because the calling thread was
+		 * interrupted. The process is still alive but may still be executing the cancelled
+		 * command, so its output must not be attributed to the next command.
+		 */
+		private volatile boolean interrupted;
 
 		ShellSession(Path workspace, List<String> command, Map<String, String> env, long terminationTimeout) {
 			this.workspace = workspace;
@@ -619,6 +632,7 @@ public class ShellSessionManager {
 			pb.redirectErrorStream(false); // Keep stderr separate for better error tracking
 
 			process = pb.start();
+			interrupted = false;
 			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
 
 			// Start stdout reader thread
@@ -652,6 +666,15 @@ public class ShellSessionManager {
 
 		boolean isAlive() {
 			return process != null && process.isAlive();
+		}
+
+		/**
+		 * Whether this session can serve another command. An interrupted session is still
+		 * alive, but the cancelled command may keep writing output into the queue, so it
+		 * has to be replaced instead of reused.
+		 */
+		boolean isReusable() {
+			return isAlive() && !interrupted;
 		}
 
 		void restart() {
@@ -828,6 +851,9 @@ public class ShellSessionManager {
 					}
 
 				} catch (InterruptedException e) {
+					// The command did not finish: the shell may still be running it, so the
+					// session cannot serve another command.
+					interrupted = true;
 					Thread.currentThread().interrupt();
 					break;
 				}

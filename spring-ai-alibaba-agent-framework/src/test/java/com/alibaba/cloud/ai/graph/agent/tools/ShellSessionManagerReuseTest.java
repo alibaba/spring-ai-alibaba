@@ -22,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,6 +45,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * registry entry, which would leak the previous process for the lifetime of the JVM.
  */
 class ShellSessionManagerReuseTest {
+
+	private static final String SLEEP_COMMAND = System.getProperty("os.name", "").toLowerCase().contains("win")
+			? "Start-Sleep -Seconds 2" : "sleep 2";
 
 	@AfterEach
 	void clearRegistry() {
@@ -113,13 +117,16 @@ class ShellSessionManagerReuseTest {
 	@Test
 	void concurrentInitializeCreatesOneSessionForTheSameKey() throws Exception {
 		ShellSessionManager manager = ShellSessionManager.builder().build();
-		RunnableConfig config = RunnableConfig.builder().threadId("concurrent-thread").build();
-		long childrenBefore = ProcessHandle.current().children().count();
 		int workers = 4;
 		CountDownLatch start = new CountDownLatch(1);
 		CountDownLatch done = new CountDownLatch(workers);
 		List<Thread> threads = new ArrayList<>();
+		// One config per worker, like separate runs of the same conversation: the
+		// contention has to come from the shared registry key, not from a shared context.
+		List<RunnableConfig> configs = new ArrayList<>();
 		for (int i = 0; i < workers; i++) {
+			RunnableConfig config = RunnableConfig.builder().threadId("concurrent-thread").build();
+			configs.add(config);
 			Thread thread = new Thread(() -> {
 				try {
 					start.await();
@@ -144,9 +151,16 @@ class ShellSessionManagerReuseTest {
 
 		assertEquals(1, registry().size(),
 				"concurrent initialize calls must not start more than one shell");
-		assertEquals(1, ProcessHandle.current().children().count() - childrenBefore,
-				"exactly one shell process must be running for the key");
-		manager.cleanup(config);
+		// Identity across all contexts proves a single shell was launched; counting child
+		// processes of the JVM would also see shells started by other tests.
+		Object session = contextSession(configs.get(0));
+		for (RunnableConfig config : configs) {
+			assertSame(session, contextSession(config),
+					"every run must end up bound to the same shell session");
+		}
+		for (RunnableConfig config : configs) {
+			manager.cleanup(config);
+		}
 	}
 
 	@Test
@@ -253,6 +267,70 @@ class ShellSessionManagerReuseTest {
 
 		assertNotEquals(temporary, explicit,
 				"an absent workspace root must not hash like a real path of the same name");
+	}
+
+	@Test
+	void interruptedCommandSessionIsReplacedInsteadOfReused() throws Exception {
+		ShellSessionManager manager = ShellSessionManager.builder().build();
+		RunnableConfig config = RunnableConfig.builder().threadId("interrupted").build();
+		manager.initialize(config);
+		Object first = contextSession(config);
+
+		Thread worker = new Thread(() -> manager.executeCommand(SLEEP_COMMAND, config));
+		worker.start();
+		Thread.sleep(300); // let the command reach the shell
+		worker.interrupt();
+		worker.join(10_000);
+
+		// The process is still alive but may still be running the cancelled command, so
+		// its output must not be attributed to the next command.
+		manager.initialize(config);
+		Object second = contextSession(config);
+
+		assertNotSame(first, second, "an interrupted shell must not be reused");
+		assertFalse(isAlive(first), "the interrupted shell must be stopped");
+		manager.cleanup(config);
+	}
+
+	@Test
+	void failedLaunchDoesNotStopTheSessionCopiedIntoTheContext() throws Exception {
+		ShellSessionManager healthy = ShellSessionManager.builder().build();
+		RunnableConfig foreign = RunnableConfig.builder().threadId("foreign").build();
+		healthy.initialize(foreign);
+		Object foreignSession = contextSession(foreign);
+
+		// RunnableConfig.builder(foreign) copies the context, so this run starts with the
+		// other thread's session before it creates its own.
+		ShellSessionManager broken = ShellSessionManager.builder()
+			.shellCommand(List.of("definitely-not-a-real-shell-binary-xyz"))
+			.build();
+		RunnableConfig derived = RunnableConfig.builder(foreign).threadId("broken").build();
+
+		assertThrows(RuntimeException.class, () -> broken.initialize(derived));
+		assertTrue(isAlive(foreignSession), "a failed launch must not stop another thread's shell");
+
+		healthy.cleanup(foreign);
+	}
+
+	@Test
+	void unscopedSessionsAreNotReusedAcrossShellConfigurations(@TempDir Path workspace) throws Exception {
+		Path explicit = Files.createDirectories(workspace.resolve("explicit"));
+		ShellSessionManager explicitManager = ShellSessionManager.builder().workspaceRoot(explicit).build();
+		ShellSessionManager temporaryManager = ShellSessionManager.builder().build();
+		RunnableConfig config = RunnableConfig.builder().build();
+
+		explicitManager.initialize(config);
+		Object explicitSession = contextSession(config);
+
+		temporaryManager.initialize(config);
+		assertNotSame(explicitSession, contextSession(config),
+				"a threadless config must not hand one manager's session to another");
+
+		temporaryManager.cleanup(config);
+		assertTrue(isAlive(explicitSession), "cleanup must not stop another shell tool's session");
+		assertTrue(Files.isDirectory(explicit), "cleanup must not delete another shell tool's workspace");
+
+		stopSession(explicitSession);
 	}
 
 	// --- reflection helpers: the registry and the session are private by design ---
