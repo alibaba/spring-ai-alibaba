@@ -560,7 +560,9 @@ public class ShellSessionManager {
 	}
 
 	/**
-	 * Check if a session is registered for the given threadId. Package-private for testing.
+	 * Check whether any configuration scope has a session registered for the given
+	 * threadId. Package-private and test-only: it scans the registry, because production
+	 * code always knows the full {@code scope:threadId} key and uses it directly.
 	 */
 	static boolean isSessionInRegistry(String threadId) {
 		String suffix = ":" + threadId;
