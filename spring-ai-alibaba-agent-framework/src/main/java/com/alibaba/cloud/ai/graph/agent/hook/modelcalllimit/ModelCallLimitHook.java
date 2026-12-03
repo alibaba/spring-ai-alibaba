@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -52,6 +53,14 @@ public class ModelCallLimitHook extends ModelHook {
 	private static final String EXECUTION_ID = "executionId";
 
 	private static final String COUNT = "count";
+
+	/**
+	 * Fallback run identity for entry points that do not install
+	 * {@link GraphLifecycleListener#EXECUTION_ID_KEY}, such as
+	 * {@code CompiledGraph#invoke(OverAllState, RunnableConfig)}. The config is rebuilt for
+	 * every invocation, so this value is run-scoped by construction.
+	 */
+	private static final String FALLBACK_EXECUTION_ID_CONTEXT_KEY = "__model_call_limit_execution_id__";
 
 	private final Integer threadLimit;
 
@@ -77,17 +86,19 @@ public class ModelCallLimitHook extends ModelHook {
 		return RUN_COUNT_KEY_PREFIX + getAgentName() + "_" + getName();
 	}
 
-	private String executionId(OverAllState state) {
-		return state.<String>value(GraphLifecycleListener.EXECUTION_ID_KEY).orElse("");
+	private String executionId(OverAllState state, RunnableConfig config) {
+		return state.<String>value(GraphLifecycleListener.EXECUTION_ID_KEY)
+			.orElseGet(() -> (String) config.context()
+				.computeIfAbsent(FALLBACK_EXECUTION_ID_CONTEXT_KEY, key -> UUID.randomUUID().toString()));
 	}
 
 	private long threadCount(OverAllState state) {
 		return state.<Number>value(getThreadCountKey()).map(Number::longValue).orElse(0L);
 	}
 
-	private long runCount(OverAllState state) {
+	private long runCount(OverAllState state, RunnableConfig config) {
 		Map<?, ?> counter = state.<Map<?, ?>>value(getRunCountKey()).orElse(Map.of());
-		if (executionId(state).equals(counter.get(EXECUTION_ID)) && counter.get(COUNT) instanceof Number count) {
+		if (executionId(state, config).equals(counter.get(EXECUTION_ID)) && counter.get(COUNT) instanceof Number count) {
 			return count.longValue();
 		}
 		return 0;
@@ -97,7 +108,7 @@ public class ModelCallLimitHook extends ModelHook {
 	public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
 		// Read current counts from state
 		long threadModelCallCount = threadCount(state);
-		long runModelCallCount = runCount(state);
+		long runModelCallCount = runCount(state, config);
 
 		// Check if limits are already exceeded (before making the call)
 		boolean threadLimitExceeded = threadLimit != null && threadModelCallCount >= threadLimit;
@@ -147,11 +158,11 @@ public class ModelCallLimitHook extends ModelHook {
 		// counter is stamped with the execution id so that it restarts on the next
 		// invocation.
 		long threadModelCallCount = threadCount(state) + 1;
-		long runModelCallCount = runCount(state) + 1;
+		long runModelCallCount = runCount(state, config) + 1;
 
 		return CompletableFuture.completedFuture(Map.of(
 				getThreadCountKey(), threadModelCallCount,
-				getRunCountKey(), Map.of(EXECUTION_ID, executionId(state), COUNT, runModelCallCount)));
+				getRunCountKey(), Map.of(EXECUTION_ID, executionId(state, config), COUNT, runModelCallCount)));
 	}
 
 	private String buildLimitExceededMessage(long threadCount, long runCount, Integer threadLimit, Integer runLimit) {

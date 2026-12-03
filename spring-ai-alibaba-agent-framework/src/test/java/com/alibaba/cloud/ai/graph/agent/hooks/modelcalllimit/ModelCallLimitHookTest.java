@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.hooks.modelcalllimit;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
@@ -141,6 +142,25 @@ class ModelCallLimitHookTest {
 				"the output key must carry an assistant message, but was: " + answer);
 		assertTrue(((AssistantMessage) answer).getText().contains("Model call limits exceeded"),
 				"the output key must carry the limit message, but was: " + answer);
+	}
+
+	@Test
+	void runBudgetRestartsWhenTheStateCarriesNoExecutionId() {
+		ModelCallLimitHook hook = ModelCallLimitHook.builder()
+				.runLimit(1)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR)
+				.build();
+		RunnableConfig firstRun = RunnableConfig.builder().build();
+		RunnableConfig secondRun = RunnableConfig.builder().build();
+
+		// CompiledGraph#invoke(OverAllState, config) does not install an execution id.
+		OverAllState state = new OverAllState(hook.afterModel(new OverAllState(), firstRun).join());
+
+		// Within one invocation the second model call exceeds the budget.
+		assertThrows(ModelCallLimitExceededException.class, () -> hook.beforeModel(state, firstRun));
+
+		// A new invocation must start its own budget instead of sharing the empty id.
+		assertDoesNotThrow(() -> hook.beforeModel(state, secondRun));
 	}
 
 }
