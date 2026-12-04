@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.store.StoreSearchRequest;
 import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -56,7 +57,7 @@ class FileSystemStoreTest {
 		// Given
 		List<String> namespace = List.of("users", "user123");
 		String key = "preferences";
-		Map<String, Object> value = Map.of("theme", "dark", "language", "en-US");
+		Map<String, Object> value = Map.of("theme", "dark", "language", "zh-CN", "city", "杭州");
 		StoreItem item = StoreItem.of(namespace, key, value);
 
 		// When
@@ -72,6 +73,7 @@ class FileSystemStoreTest {
 		// Verify file structure
 		Path expectedFile = tempDir.resolve("users").resolve("user123").resolve("preferences.json");
 		assertThat(Files.exists(expectedFile)).isTrue();
+		assertThat(Files.readString(expectedFile, StandardCharsets.UTF_8)).contains("杭州");
 	}
 
 	@Test
