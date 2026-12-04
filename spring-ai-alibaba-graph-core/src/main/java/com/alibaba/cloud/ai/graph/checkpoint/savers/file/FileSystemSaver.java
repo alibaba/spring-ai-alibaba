@@ -83,6 +83,10 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	public static final String EXTENSION = ".saver";
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileSystemSaver.class);
 	private static final Set<Path> EXECUTION_LOCK_PATHS = ConcurrentHashMap.newKeySet();
+	private static final int MAX_CUTOVER_BATCH_FILES = 64;
+
+	private static final long MAX_CUTOVER_BATCH_BYTES = 8 * 1024 * 1024;
+
 	private final Path targetFolder;
 
 	private final LocalCheckpointSupport managed;
@@ -375,19 +379,38 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	private void freezeLegacyHistory(FileCheckpointDatabase database, String snapshot) {
 		try (var files = Files.list(targetFolder)) {
 			var histories = files.filter(FileSystemSaver::isReleasedCheckpointFile).toList();
+			var batch = new LinkedHashMap<String, byte[]>();
+			long batchBytes = 0;
 			for (var history : histories) {
 				String name = history.getFileName().toString();
 				String thread = name.substring("thread-".length(), name.length() - EXTENSION.length());
 				byte[] data = Files.readAllBytes(history);
-				database.transaction(tx -> {
-					tx.put(CheckpointCutover.historyKey(snapshot, thread), data);
-					return null;
-				});
+				if (!batch.isEmpty() && batchBytes + data.length > MAX_CUTOVER_BATCH_BYTES) {
+					writeLegacyBatch(database, batch);
+					batchBytes = 0;
+				}
+				batch.put(CheckpointCutover.historyKey(snapshot, thread), data);
+				batchBytes += data.length;
+				if (batch.size() == MAX_CUTOVER_BATCH_FILES || batchBytes >= MAX_CUTOVER_BATCH_BYTES) {
+					writeLegacyBatch(database, batch);
+					batchBytes = 0;
+				}
+			}
+			if (!batch.isEmpty()) {
+				writeLegacyBatch(database, batch);
 			}
 		}
 		catch (IOException ex) {
 			throw new UncheckedIOException("Cannot freeze the legacy checkpoint directory", ex);
 		}
+	}
+
+	private static void writeLegacyBatch(FileCheckpointDatabase database, Map<String, byte[]> batch) {
+		database.transaction(tx -> {
+			batch.forEach(tx::put);
+			return null;
+		});
+		batch.clear();
 	}
 
 	private void requireCurrentCompatibilityMode() {
