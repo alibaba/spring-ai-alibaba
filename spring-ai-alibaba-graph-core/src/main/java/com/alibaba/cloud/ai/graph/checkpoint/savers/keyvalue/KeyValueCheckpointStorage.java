@@ -64,6 +64,8 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 
 	private static final String ARCHIVES = PREFIX + "archive:";
 
+	private static final int FILE_ARCHIVE_READ_BATCH_SIZE = 64;
+
 	public static String checkpointKey(String id) {
 		return PREFIX + "record:" + component(id);
 	}
@@ -607,10 +609,15 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		}
 		long cutoff = database.nowMillis() - retention.toMillis();
 		var archives = new ArrayList<Archive>();
-		for (String key : database.scan(ARCHIVES)) {
-			var archive = database.transaction(tx -> tx.get(key, Archive.class));
-			if (archive != null && archive.archivedAt() != null && archive.archivedAt() <= cutoff) {
-				archives.add(archive);
+		if (database instanceof FileCheckpointDatabase) {
+			collectFileArchives(archives, cutoff);
+		}
+		else {
+			for (String key : database.scan(ARCHIVES)) {
+				var archive = database.transaction(tx -> tx.get(key, Archive.class));
+				if (eligibleArchive(archive, cutoff)) {
+					archives.add(archive);
+				}
 			}
 		}
 		archives.sort(Comparator.comparing(Archive::archivedAt));
@@ -626,9 +633,30 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		return removed;
 	}
 
+	private void collectFileArchives(List<Archive> archives, long cutoff) {
+		// File transactions load the whole manifest. Bound the number of records
+		// read under each directory lock without reloading it for each record.
+		var keys = database.scan(ARCHIVES).iterator();
+		while (keys.hasNext()) {
+			var batch = new ArrayList<String>(FILE_ARCHIVE_READ_BATCH_SIZE);
+			while (batch.size() < FILE_ARCHIVE_READ_BATCH_SIZE && keys.hasNext()) {
+				batch.add(keys.next());
+			}
+			var eligible = database.transaction(tx -> batch.stream()
+				.map(key -> tx.get(key, Archive.class))
+				.filter(archive -> eligibleArchive(archive, cutoff))
+				.toList());
+			archives.addAll(eligible);
+		}
+	}
+
+	private static boolean eligibleArchive(Archive archive, long cutoff) {
+		return archive != null && archive.archivedAt() != null && archive.archivedAt() <= cutoff;
+	}
+
 	private static boolean pruneArchive(CheckpointKeyValueDatabase.Txn tx, String generation, long cutoff) {
 		var archive = tx.get(archiveKey(generation), Archive.class);
-		if (archive == null || archive.archivedAt() == null || archive.archivedAt() > cutoff) {
+		if (!eligibleArchive(archive, cutoff)) {
 			return false;
 		}
 		var entries = history(tx, generation).entries();
