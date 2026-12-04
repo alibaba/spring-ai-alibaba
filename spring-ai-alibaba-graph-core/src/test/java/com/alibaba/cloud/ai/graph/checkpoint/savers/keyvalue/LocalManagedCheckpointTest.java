@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs.Reference;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -224,6 +225,50 @@ class LocalManagedCheckpointTest {
 		parentStorage.commitFork(List.of(child, parent));
 		assertEquals("parent", second.get(parentThread).orElseThrow().getState().get("marker"));
 		assertArrayEquals(new byte[] { 1 }, bodyStore.get("child-body"));
+	}
+
+	@Test
+	void fileGcCountsAcrossBatchesAndRespectsBodyReferencesAndPins() throws Exception {
+		var saver = saver(true);
+		var blobs = blobs(saver);
+		var storage = (KeyValueCheckpointStorage) saver.checkpointStorage(blobs);
+		var database = storage.database();
+		for (int i = 0; i < 70; i++) {
+			blobs.putIfAbsent("orphan-" + i, new byte[] { 1 });
+		}
+		var run = thread("retained");
+		storage.commit(new CheckpointStorage.Write(run, externalCheckpoint("retained"),
+				Map.of("retained", new byte[] { 2 }), 1), null);
+		blobs.putIfAbsent("pinned", new byte[7]);
+		try (var lease = blobs.viewLease()) {
+			database.transaction(tx -> {
+				lease.pin(tx, List.of(new Reference(NAMESPACE, "pinned")));
+				return null;
+			});
+
+			var observed = blobs.collectGarbage(Duration.ZERO, 70);
+			assertFalse(observed.deletionEnabled());
+			assertEquals(70, observed.candidates());
+			assertEquals(70, observed.candidateBytes());
+			assertEquals(0, observed.deleted());
+
+			blobs.setDeletionEnabled(true);
+			var swept = blobs.collectGarbage(Duration.ZERO, 1);
+			assertEquals(70, swept.candidates());
+			assertEquals(1, swept.deleted());
+			assertEquals(1, swept.deletedBytes());
+			assertArrayEquals(new byte[] { 2 }, blobs.get("retained"));
+			assertArrayEquals(new byte[7], blobs.get("pinned"));
+
+			for (String key : database.scan(CheckpointKeyValueDatabase.PREFIX + "read-lease:")) {
+				database.releaseLease(key, database.transaction(tx -> tx.get(key)));
+			}
+			blobs.setDeletionEnabled(false);
+			var expired = blobs.collectGarbage(Duration.ZERO, 1);
+			assertEquals(70, expired.candidates());
+			assertEquals(76, expired.candidateBytes());
+			assertEquals(0, expired.deleted());
+		}
 	}
 
 	@ParameterizedTest
