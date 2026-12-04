@@ -60,6 +60,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,6 +108,42 @@ class LocalManagedCheckpointTest {
 		assertTrue(earlier.checkpoints().stream().anyMatch(checkpoint -> latest.equals(checkpoint.getId())));
 		assertArrayEquals(legacyBytes, Files.readAllBytes(file));
 		assertArrayEquals(legacyBytes, Files.readAllBytes(backup));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void historyCursorDoesNotCrossReleasedGenerations(boolean files) throws Exception {
+		var saver = saver(files);
+		var run = thread("reused");
+		var storage = saver.checkpointStorage(null);
+		for (String marker : List.of("a1", "a2", "a3")) {
+			storage.commit(new CheckpointStorage.Write(run, checkpoint(marker), Map.of(), 0), null);
+		}
+		var first = storage.readHistoryPage(run, null, 1);
+		assertEquals("a3", first.checkpoints().get(0).getState().get("marker"));
+		assertNotNull(first.nextBeforeSequence());
+
+		storage.commit(new CheckpointStorage.Write(run, checkpoint("a4"), Map.of(), 0), null);
+		var earlier = storage.readHistoryPage(run, first.nextBeforeSequence(), 10);
+		assertEquals(List.of("a2", "a1"),
+				earlier.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+
+		saver.release(run);
+		var reopened = files ? saver(true).checkpointStorage(null) : storage;
+		assertTrue(reopened.readHistoryPage(run, first.nextBeforeSequence(), 10).checkpoints().isEmpty());
+
+		for (String marker : List.of("b1", "b2")) {
+			reopened.commit(new CheckpointStorage.Write(run, checkpoint(marker), Map.of(), 0), null);
+		}
+		var newFirst = reopened.readHistoryPage(run, null, 1);
+		assertEquals("b2", newFirst.checkpoints().get(0).getState().get("marker"));
+		assertNotNull(newFirst.nextBeforeSequence());
+		var newEarlier = reopened.readHistoryPage(run, newFirst.nextBeforeSequence(), 10);
+		assertEquals(List.of("b1"), newEarlier.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+
+		var stale = reopened.readHistoryPage(run, first.nextBeforeSequence(), 10);
+		assertEquals(List.of(), stale.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+		assertNull(stale.nextBeforeSequence());
 	}
 
 	@Test
