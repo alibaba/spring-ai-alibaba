@@ -15,7 +15,6 @@
  */
 package com.alibaba.cloud.ai.graph.serializer.check_point;
 
-import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.std.NullableObjectSerializer;
@@ -26,6 +25,9 @@ import java.io.ObjectOutput;
 
 public class CheckPointSerializer implements NullableObjectSerializer<Checkpoint> {
 
+	// Published checkpoints use 0 or 1 for the nullable node ID.
+	private static final int VERSIONED_NODE_ID = 2;
+
 	final StateSerializer stateSerializer;
 
 	public CheckPointSerializer(StateSerializer stateSerializer) {
@@ -35,20 +37,34 @@ public class CheckPointSerializer implements NullableObjectSerializer<Checkpoint
 	@Override
 	public void write(Checkpoint object, ObjectOutput out) throws IOException {
 		out.writeUTF(object.getId());
-		writeNullableUTF(object.getNodeId(), out);
+		out.writeByte(VERSIONED_NODE_ID);
+		out.writeUTF(object.getNodeId());
 		writeNullableUTF(object.getNextNodeId(), out);
-		OverAllState state = stateSerializer.stateOf(object.stateForStorage());
-		stateSerializer.write(state, out);
+		stateSerializer.writeData(object.stateForStorage(), out);
+	}
+
+	/** Uses the exact checkpoint record layout read by the published saver. */
+	public void writeBare(Checkpoint checkpoint, ObjectOutput out) throws IOException {
+		var state = checkpoint.bareStateForStorage();
+		out.writeUTF(checkpoint.getId());
+		writeNullableUTF(checkpoint.getNodeId(), out);
+		writeNullableUTF(checkpoint.getNextNodeId(), out);
+		stateSerializer.writeData(state, out);
 	}
 
 	@Override
 	public Checkpoint read(ObjectInput in) throws IOException, ClassNotFoundException {
-		return Checkpoint.builder()
-			.id(in.readUTF())
-			.nodeId(readNullableUTF(in).orElse(null))
-			.nextNodeId(readNullableUTF(in).orElse(null))
-			.stateFromStorage(stateSerializer.read(in).data())
-			.build();
+		var id = in.readUTF();
+		int nodeTag = in.readUnsignedByte();
+		if (nodeTag > VERSIONED_NODE_ID) {
+			throw new IOException("Invalid checkpoint node tag: " + nodeTag);
+		}
+		var checkpoint = Checkpoint.builder()
+			.id(id)
+			.nodeId(nodeTag == 0 ? null : in.readUTF())
+			.nextNodeId(readNullableUTF(in).orElse(null));
+		var data = stateSerializer.readData(in);
+		return (nodeTag == VERSIONED_NODE_ID ? checkpoint.stateFromVersionedStorage(data) : checkpoint.state(data)).build();
 	}
 
 }

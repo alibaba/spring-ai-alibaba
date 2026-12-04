@@ -19,6 +19,9 @@ The positioning is simple: use `ReactAgent` for a single well-scoped loop, use
 FlowAgent patterns for common multi-agent topologies, and use `StateGraph` when
 the handoffs, state, and routing must be explicit.
 
+For external checkpoint values, rolling upgrades, and retention in PostgreSQL,
+see the [PostgreSQL checkpoint operations guide](postgres-checkpoint-operations.md).
+
 ## Concept Mapping
 
 | Graph Engineering concept | Spring AI Alibaba API | Where it fits |

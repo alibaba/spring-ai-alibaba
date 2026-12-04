@@ -18,7 +18,8 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.mysql;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
-import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.AbstractJdbcCheckpointSaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcCheckpointDialect;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.jdbc.JdbcManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
 import java.io.IOException;
@@ -31,7 +32,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
-import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
@@ -101,7 +101,7 @@ import static java.util.Objects.requireNonNull;
  * </pre>
  * </p>
  */
-public class MysqlSaver extends AbstractJdbcCheckpointSaver {
+public class MysqlSaver extends JdbcManagedCheckpointSaver {
 
 	private static final Logger log = LoggerFactory.getLogger(MysqlSaver.class);
 
@@ -114,7 +114,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 			   active_thread_name VARCHAR(255) GENERATED ALWAYS AS (
 			       CASE WHEN is_released = FALSE THEN thread_name ELSE NULL END
 			   ) STORED
-			)""";
+			) ENGINE=InnoDB""";
 
 	private static final String INDEX_THREAD_TABLE = """
 			CREATE UNIQUE INDEX IDX_GRAPH_THREAD_ACTIVE_NAME
@@ -135,7 +135,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 			       FOREIGN KEY(thread_id)
 			       REFERENCES GRAPH_THREAD(thread_id)
 			       ON DELETE CASCADE
-			)""";
+			) ENGINE=InnoDB""";
 
 	private static final String DROP_CHECKPOINT_TABLE = "DROP TABLE IF EXISTS GRAPH_CHECKPOINT";
 	private static final String DROP_THREAD_TABLE = "DROP TABLE IF EXISTS GRAPH_THREAD";
@@ -241,9 +241,9 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 			""";
 
 	// Configuration
-	private final DataSource dataSource;
 	private final CreateOption createOption;
 	private final StateSerializer stateSerializer;
+	private final Boolean requestedCheckpointMode;
 
 	/**
 	 * Private constructor used by the builder to create a new instance of
@@ -252,10 +252,10 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 	 * @param builder the builder
 	 */
 	private MysqlSaver(Builder builder) {
-		super(builder.maxCachedThreads);
-		this.dataSource = builder.dataSource;
+		super(builder.dataSource, builder.maxCachedThreads, Boolean.TRUE.equals(builder.managedCheckpoints), JdbcCheckpointDialect.MYSQL);
 		this.createOption = builder.createOption;
 		this.stateSerializer = builder.stateSerializer;
+		this.requestedCheckpointMode = builder.managedCheckpoints;
 		initTables();
 	}
 
@@ -315,45 +315,71 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		}
 	}
 
-	private String encodeState(Map<String, Object> data) throws IOException {
-		var binaryData = stateSerializer.dataToBytes(data);
-		var base64Data = Base64.getEncoder().encodeToString(binaryData);
-		return format("""
-				{"binaryPayload": "%s"}
-				""", base64Data);
+	private String encodeState(Checkpoint checkpoint) throws IOException {
+		var base64Data = Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(checkpoint.bareStateForStorage()));
+		return format("{\"binaryPayload\": \"%s\"}", base64Data);
 	}
 
-	private Map<String, Object> decodeState(byte[] binaryPayload) throws IOException, ClassNotFoundException {
-		byte[] bytes = Base64.getDecoder().decode(binaryPayload);
-		return stateSerializer.dataFromBytes(bytes);
+	@Override
+	protected StateSerializer checkpointSerializer() {
+		return stateSerializer;
 	}
+
+	@Override
+	protected Checkpoint readManagedCheckpoint(ResultSet resultSet)
+			throws SQLException, IOException, ClassNotFoundException {
+		return readCheckpoint(resultSet);
+	}
+
 
 	/**
 	 * Initializes the database according the create options.
 	 */
 	protected void initTables() {
-		try (Connection connection = dataSource.getConnection();
-			 Statement statement = connection.createStatement()) {
-			if (createOption == CreateOption.CREATE_OR_REPLACE) {
-				// Drop tables (indexes are automatically dropped with tables in MySQL)
-				statement.addBatch(DROP_CHECKPOINT_TABLE);
-				statement.addBatch(DROP_THREAD_TABLE);
-				statement.addBatch(DROP_EXECUTION_LEASE);
-				statement.executeBatch();
+		try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+			boolean lockSchema = createOption != CreateOption.CREATE_NONE;
+			if (lockSchema) {
+				MysqlCheckpointSchema.lockInstallation(statement);
 			}
-			if (createOption == CreateOption.CREATE_OR_REPLACE ||
-					createOption == CreateOption.CREATE_IF_NOT_EXISTS) {
-				statement.execute(CREATE_THREAD_TABLE);
-				statement.execute(CREATE_CHECKPOINT_TABLE);
-				statement.execute(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP(6)") + " ENGINE=InnoDB");
-				ensureActiveThreadNameColumn(connection);
-				ensureCheckpointSequenceColumn(connection);
-				replaceThreadIndex(statement);
-				createIndexIfAbsent(statement, INDEX_CHECKPOINT_THREAD_SEQUENCE);
+			try {
+				boolean fresh = createOption == CreateOption.CREATE_OR_REPLACE
+						|| createOption == CreateOption.CREATE_IF_NOT_EXISTS
+						&& !checkpointTableExists(connection, "GRAPH_CHECKPOINT");
+				initializeTables(connection, statement, fresh);
+				initializeCheckpointMode(connection, fresh, requestedCheckpointMode);
+			}
+			finally {
+				if (lockSchema) {
+					MysqlCheckpointSchema.unlockInstallation(statement);
+				}
 			}
 		}
 		catch (SQLException sqlException) {
-			throw new RuntimeException("Unable to create tables", sqlException);
+			throw new IllegalStateException("Unable to create MySQL checkpoint tables", sqlException);
+		}
+	}
+
+	private void initializeTables(Connection connection, Statement statement, boolean fresh) throws SQLException {
+		if (createOption == CreateOption.CREATE_OR_REPLACE) {
+			MysqlCheckpointSchema.drop(statement);
+			// Indexes are automatically dropped with tables in MySQL.
+			statement.addBatch(DROP_CHECKPOINT_TABLE);
+			statement.addBatch(DROP_THREAD_TABLE);
+			statement.addBatch(DROP_EXECUTION_LEASE);
+			statement.executeBatch();
+		}
+		if (createOption == CreateOption.CREATE_OR_REPLACE ||
+				createOption == CreateOption.CREATE_IF_NOT_EXISTS) {
+			statement.execute(CREATE_THREAD_TABLE);
+			statement.execute(CREATE_CHECKPOINT_TABLE);
+			statement.execute(CREATE_EXECUTION_LEASE.formatted("TIMESTAMP(6)") + " ENGINE=InnoDB");
+			ensureActiveThreadNameColumn(connection);
+			ensureCheckpointSequenceColumn(connection);
+			replaceThreadIndex(statement);
+			createIndexIfAbsent(statement, INDEX_CHECKPOINT_THREAD_SEQUENCE);
+			if (Boolean.TRUE.equals(requestedCheckpointMode) || fresh && requestedCheckpointMode == null) {
+				MysqlCheckpointSchema.install(connection, statement);
+			}
 		}
 	}
 
@@ -408,13 +434,13 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		}
 	}
 
-	private Checkpoint readCheckpoint(ResultSet resultSet)
+	Checkpoint readCheckpoint(ResultSet resultSet)
 			throws SQLException, IOException, ClassNotFoundException {
 		return Checkpoint.builder()
 				.id(resultSet.getString(1))
 				.nodeId(resultSet.getString(2))
 				.nextNodeId(resultSet.getString(3))
-				.stateFromStorage(decodeState(resultSet.getBytes(4)))
+				.stateFromBytes(stateSerializer, Base64.getDecoder().decode(resultSet.getBytes(4)))
 				.build();
 	}
 
@@ -479,6 +505,10 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 
 	@Override
 	protected void insertCheckpoint(String threadName, Checkpoint checkpoint) throws Exception {
+		if (managedCheckpointsEnabled()) {
+			writeManagedCheckpoint(threadName, null, checkpoint);
+			return;
+		}
 		Connection conn = null;
 		try (Connection ignored = conn = dataSource.getConnection()) {
 			beginCheckpointWrite(conn);
@@ -493,7 +523,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				insertCheckpointStatement.setString(1, checkpoint.getId());
 				insertCheckpointStatement.setString(2, checkpoint.getNodeId());
 				insertCheckpointStatement.setString(3, checkpoint.getNextNodeId());
-			insertCheckpointStatement.setString(4, encodeState(checkpoint.stateForStorage()));
+			insertCheckpointStatement.setString(4, encodeState(checkpoint));
 				insertCheckpointStatement.setString(5, threadName);
 				insertCheckpointStatement.execute();
 			}
@@ -510,6 +540,10 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 
 	@Override
 	protected void updateCheckpoint(String threadName, String checkpointId, Checkpoint checkpoint) throws Exception {
+		if (managedCheckpointsEnabled()) {
+			writeManagedCheckpoint(threadName, checkpointId, checkpoint);
+			return;
+		}
 		Connection conn = null;
 		try (Connection ignored = conn = dataSource.getConnection()) {
 			beginCheckpointWrite(conn);
@@ -518,7 +552,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				preparedStatement.setString(1, checkpoint.getId());
 				preparedStatement.setString(2, checkpoint.getNodeId());
 				preparedStatement.setString(3, checkpoint.getNextNodeId());
-				preparedStatement.setString(4, encodeState(checkpoint.stateForStorage()));
+				preparedStatement.setString(4, encodeState(checkpoint));
 				preparedStatement.setString(5, threadName);
 				preparedStatement.setString(6, checkpointId);
 				int rowsAffected = preparedStatement.executeUpdate();
@@ -543,10 +577,15 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		if (checkpointIds.isEmpty()) {
 			return;
 		}
+		if (managedCheckpointsEnabled()) {
+			pruneManagedCheckpoints(threadName, checkpointIds);
+			return;
+		}
 		try (Connection connection = dataSource.getConnection();
 				PreparedStatement preparedStatement = connection.prepareStatement(
 						DELETE_CHECKPOINTS.formatted(String.join(", ", Collections.nCopies(checkpointIds.size(), "?"))))) {
 			beginCheckpointWrite(connection);
+			requireCompatibilityWrite(connection);
 			preparedStatement.setString(1, threadName);
 			int index = 2;
 			for (String checkpointId : checkpointIds) {
@@ -561,10 +600,17 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 	}
 
 	@Override
+	protected LinkedList<Checkpoint> releaseAndReadCheckpoints(String threadName) throws Exception {
+		return managedCheckpointsEnabled() ? archiveManagedCheckpoints(threadName)
+				: super.releaseAndReadCheckpoints(threadName);
+	}
+
+	@Override
 	protected void releaseThread(String threadName) throws Exception {
 		Connection conn = null;
 		try (Connection ignored = conn = dataSource.getConnection()) {
 			beginCheckpointWrite(conn);
+			requireCompatibilityWrite(conn);
 
 			try (PreparedStatement preparedStatement = conn.prepareStatement(RELEASE_THREAD)) {
 				preparedStatement.setString(1, threadName);
@@ -591,11 +637,6 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 				"TIMESTAMPADD(SECOND, %d, CURRENT_TIMESTAMP(6))".formatted(EXECUTION_LEASE_SECONDS));
 	}
 
-	@Override
-	protected Connection openLeaseConnection() throws SQLException {
-		return dataSource.getConnection();
-	}
-
 	/**
 	 * A builder for MysqlSaver.
 	 */
@@ -604,6 +645,7 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		private CreateOption createOption = CreateOption.CREATE_IF_NOT_EXISTS;
 		private StateSerializer stateSerializer;
 		private int maxCachedThreads = 1024;
+		private Boolean managedCheckpoints;
 
 		/**
 		 * Sets the maximum number of latest checkpoints retained in memory.
@@ -649,6 +691,15 @@ public class MysqlSaver extends AbstractJdbcCheckpointSaver {
 		 */
 		public Builder createOption(CreateOption createOption) {
 			this.createOption = createOption;
+			return this;
+		}
+
+		/**
+		 * Enables transactional references, lazy reads and atomic forks. With
+		 * CREATE_NONE, provision the managed InnoDB schema before starting the saver.
+		 */
+		public Builder managedCheckpoints(boolean enabled) {
+			this.managedCheckpoints = enabled;
 			return this;
 		}
 

@@ -10,7 +10,7 @@ The Chatbot example starts a ReactAgent backend and serves the embedded Chat UI.
 
 ### Embedded mode
 
-Add Studio to your Spring Boot 4.2 application. The Spring AI Alibaba BOM manages this dependency at version 2.1.0.0. [Maven setup](../README.md#add-spring-ai-alibaba-to-your-project)
+Add Studio to your Spring Boot 4.2 application. The Spring AI Alibaba BOM manages this dependency at version 2.1.0.1. [Maven setup](../README.md#add-spring-ai-alibaba-to-your-project)
 
 ```xml
 <dependency>

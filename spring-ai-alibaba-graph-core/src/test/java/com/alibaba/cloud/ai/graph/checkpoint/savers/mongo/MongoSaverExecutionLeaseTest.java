@@ -27,10 +27,14 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.EnabledIfDockerAvailable;
 import org.testcontainers.utility.DockerImageName;
 
+import java.time.Duration;
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.mongo.MongoReplicaSetTestSupport.awaitPrimary;
+import static com.alibaba.cloud.ai.graph.checkpoint.savers.mongo.MongoReplicaSetTestSupport.replicaUri;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,11 +55,11 @@ class MongoSaverExecutionLeaseTest {
 			var init = mongo.execInContainer("mongosh", "--quiet", "--eval",
 					"rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]})");
 			assertEquals(0, init.getExitCode(), init.getStderr());
-			var url = "mongodb://" + mongo.getHost() + ":" + mongo.getMappedPort(27017)
-					+ "/?directConnection=true&replicaSet=rs0";
+			var url = replicaUri(mongo.getHost(), mongo.getMappedPort(27017));
 			try (var firstClient = MongoClients.create(url); var secondClient = MongoClients.create(url)) {
-				var first = MongoSaver.builder().client(firstClient).build();
-				var second = MongoSaver.builder().client(secondClient).build();
+				awaitPrimary(List.of(firstClient), null, Duration.ofSeconds(30));
+				var first = MongoSaver.builder().managedCheckpoints(false).client(firstClient).build();
+				var second = MongoSaver.builder().managedCheckpoints(false).client(secondClient).build();
 				var config = RunnableConfig.builder().threadId("mongo-lease-test").build();
 				try (var original = first.acquireExecutionLease(config)) {
 					var stale = original.configure(config);

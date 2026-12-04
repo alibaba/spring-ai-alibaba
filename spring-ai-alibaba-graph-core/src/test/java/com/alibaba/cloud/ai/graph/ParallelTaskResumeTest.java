@@ -138,7 +138,8 @@ class ParallelTaskResumeTest {
 		assertThrows(IllegalStateException.class,
 				() -> definition.compile(durableFileConfig()).stream(Map.of(), config).blockLast(Duration.ofSeconds(5)));
 		int loserCalls = losses.get();
-		var last = definition.compile(durableFileConfig()).stream(Map.of(), config.withResume())
+		var readOnly = CompileConfig.builder(durableFileConfig()).taskCheckpoints(false).build();
+		var last = definition.compile(readOnly).stream(Map.of(), config.withResume())
 				.blockLast(Duration.ofSeconds(5));
 		assertEquals("winner", last.state().value("result").orElseThrow());
 		assertEquals(1, wins.get());
@@ -149,6 +150,53 @@ class ParallelTaskResumeTest {
 		var saver = FileSystemSaver.builder().targetFolder(directory).build();
 		return CompileConfig.builder().saverConfig(SaverConfig.builder().register(saver).build())
 				.taskCheckpoints(true).build();
+	}
+
+	@Test
+	void discoversParallelApprovalAndPreservesProgressWhenEditingAndForking() throws Exception {
+		var completed = new AtomicInteger();
+		var definition = new StateGraph()
+				.addNode("wait", (state, run) -> {
+					if (state.value("pausedLocally").isEmpty()) {
+						return CompletableFuture.completedFuture(new NodePause(InterruptionMetadata.builder("wait", state)
+								.interruptionId("review-approval").build()).withUpdates(Map.of("pausedLocally", true)));
+					}
+					return CompletableFuture.completedFuture(Map.of("approved", true));
+				})
+				.addNode("completed", (state, run) -> {
+					completed.incrementAndGet();
+					return CompletableFuture.completedFuture(Map.of("done", true));
+				})
+				.addEdge(START, "wait").addEdge(START, "completed").addEdge("wait", END).addEdge("completed", END);
+		var thread = RunnableConfig.builder().threadId("edit-and-fork").build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				definition.compile(durableFileConfig()).stream(Map.of(), thread).blockLast(Duration.ofSeconds(5)));
+		var graph = definition.compile(CompileConfig.builder(durableFileConfig()).taskCheckpoints(false).build());
+		assertEquals(pause.interruptionId(), graph.getPendingInterruption(thread).orElseThrow().interruptionId());
+		assertThrows(IllegalStateException.class, () -> graph.invoke(Map.of(), thread));
+		var incorrect = InterruptionMetadata.builder("wait", new OverAllState()).interruptionId("wrong").build();
+		assertThrows(IllegalArgumentException.class,
+				() -> graph.invoke(Map.of(), RunnableConfig.builder(thread).addHumanFeedback(incorrect).build()));
+		assertEquals(1, completed.get());
+
+		var source = graph.getState(thread).config();
+		var edited = graph.updateState(source, Map.of("userEdit", true));
+		assertEquals(source.checkPointId(), edited.checkPointId());
+		var editedResult = graph.stream(Map.of(), RunnableConfig.builder(edited).addHumanFeedback(pause).build())
+				.blockLast(Duration.ofSeconds(5)).state();
+		assertEquals(true, editedResult.value("approved").orElseThrow());
+		assertEquals(true, editedResult.value("userEdit").orElseThrow());
+		assertEquals(true, editedResult.value("done").orElseThrow());
+		assertTrue(graph.getPendingInterruption(thread).isEmpty());
+
+		var fork = graph.forkState(edited, Map.of("forkEdit", true), null);
+		assertNotEquals(edited.checkPointId(), fork.checkPointId());
+		var forkedResult = graph.stream(Map.of(), fork.withResume())
+				.blockLast(Duration.ofSeconds(5)).state();
+		assertEquals(true, forkedResult.value("approved").orElseThrow());
+		assertEquals(true, forkedResult.value("forkEdit").orElseThrow());
+		assertEquals(true, forkedResult.value("done").orElseThrow());
+		assertEquals(1, completed.get());
 	}
 
 	@Test
@@ -180,8 +228,8 @@ class ParallelTaskResumeTest {
 
 	@Test
 	void fileSaverRefreshesCachedStateAtTheNextExecutionLease() throws Exception {
-		var first = FileSystemSaver.builder().targetFolder(directory).build();
-		var second = FileSystemSaver.builder().targetFolder(directory).build();
+		var first = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();
+		var second = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();
 		var run = RunnableConfig.builder().threadId("file-lease").build();
 		var initial = Checkpoint.builder().nodeId(START).nextNodeId(END).state(Map.of("revision", "first")).build();
 		var updated = Checkpoint.builder().nodeId(START).nextNodeId(END).state(Map.of("revision", "second")).build();

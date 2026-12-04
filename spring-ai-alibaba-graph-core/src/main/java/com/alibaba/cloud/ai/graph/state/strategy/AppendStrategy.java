@@ -39,6 +39,10 @@ public class AppendStrategy implements KeyStrategy {
 		this.allowDuplicate = allowDuplicate;
 	}
 
+	public boolean allowsDuplicates() {
+		return allowDuplicate;
+	}
+
 	@Override
 	public Object apply(Object oldValue, Object newValue) {
 		if (newValue == null) {

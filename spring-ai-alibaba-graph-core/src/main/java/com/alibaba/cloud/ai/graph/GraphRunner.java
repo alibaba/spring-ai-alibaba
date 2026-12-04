@@ -89,7 +89,7 @@ public class GraphRunner {
 	}
 
 	private Flux<GraphResponse<NodeOutput>> runConfigured(OverAllState initialState, RunnableConfig runConfig) {
-		if (compiledGraph.compileConfig.taskCheckpoints()) {
+		if (compiledGraph.requiresCheckpointExecutionLease(runConfig)) {
 			var saver = compiledGraph.compileConfig.checkpointSaver();
 			if (saver.isPresent()) {
 				return Flux.using(() -> claim(saver.get(), runConfig),
@@ -114,6 +114,19 @@ public class GraphRunner {
 	}
 
 	private Flux<GraphResponse<NodeOutput>> execute(OverAllState initialState, RunnableConfig runConfig) {
+		var storage = compiledGraph.checkpointStorage();
+		if (storage != null && storage.supportsExternalCheckpoints() && compiledGraph.blobRunLease(runConfig) == null) {
+			boolean resume = runConfig.checkPointId().isPresent()
+					|| runConfig.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY).isPresent();
+			return Flux.using(() -> storage.openReadLease(resume),
+					lease -> executeWithLease(initialState, RunnableConfig.builder(runConfig)
+						.addMetadata(CompiledGraph.CHECKPOINT_BLOB_RUN_LEASE, lease).build()),
+					lease -> lease.close());
+		}
+		return executeWithLease(initialState, runConfig);
+	}
+
+	private Flux<GraphResponse<NodeOutput>> executeWithLease(OverAllState initialState, RunnableConfig runConfig) {
 		return Flux.defer(() -> {
 			try {
 				GraphRunnerContext context = new GraphRunnerContext(initialState, runConfig, compiledGraph, branchPath,

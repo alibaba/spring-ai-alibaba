@@ -66,7 +66,8 @@ final class JdbcExecutionLease implements ExecutionLease {
 
 	private void claim() throws SQLException {
 		try (var conn = saver.openLeaseConnection()) {
-			conn.setAutoCommit(true);
+			conn.setAutoCommit(false);
+			saver.lockExecutionThread(conn, threadId);
 			try (var update = conn.prepareStatement("""
 					UPDATE graph_execution_lease SET owner_token = ?, expires_at = %s
 					WHERE thread_name = ? AND expires_at <= %s
@@ -74,6 +75,7 @@ final class JdbcExecutionLease implements ExecutionLease {
 				update.setString(1, token);
 				update.setString(2, threadId);
 				if (update.executeUpdate() == 1) {
+					conn.commit();
 					return;
 				}
 			}
@@ -83,6 +85,7 @@ final class JdbcExecutionLease implements ExecutionLease {
 				insert.setString(1, threadId);
 				insert.setString(2, token);
 				insert.executeUpdate();
+				conn.commit();
 			}
 			catch (SQLException ex) {
 				// Duplicate keys are reported in JDBC's integrity-constraint SQL state class.

@@ -15,6 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDeltaReducer;
+
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -24,6 +27,7 @@ import io.micrometer.observation.ObservationRegistry;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -48,6 +52,12 @@ public class CompileConfig {
 	private SaverConfig saverConfig = new SaverConfig().register(MemorySaver.builder().build());
 	private boolean releaseThread = false;
 	private boolean taskCheckpoints;
+	private CheckpointBlobStore checkpointBlobStore;
+	private Set<String> externalCheckpointKeys = Set.of();
+	private Set<String> untrackedCheckpointKeys = Set.of();
+	private Set<String> appendDeltaCheckpointKeys = Set.of();
+	private Set<String> deltaCheckpointKeys = Set.of();
+	private Set<CheckpointDeltaReducer> checkpointDeltaReaders = Set.of();
 	private Map<String, NodeExecutionPolicy> nodePolicies = Map.of();
 	private Store store;
 
@@ -81,6 +91,30 @@ public class CompileConfig {
 
 	public boolean taskCheckpoints() {
 		return taskCheckpoints;
+	}
+
+	public Optional<CheckpointBlobStore> checkpointBlobStore() {
+		return Optional.ofNullable(checkpointBlobStore);
+	}
+
+	public Set<String> externalCheckpointKeys() {
+		return externalCheckpointKeys;
+	}
+
+	public Set<String> untrackedCheckpointKeys() {
+		return untrackedCheckpointKeys;
+	}
+
+	public Set<String> appendDeltaCheckpointKeys() {
+		return appendDeltaCheckpointKeys;
+	}
+
+	public Set<String> deltaCheckpointKeys() {
+		return deltaCheckpointKeys;
+	}
+
+	public Set<CheckpointDeltaReducer> checkpointDeltaReaders() {
+		return checkpointDeltaReaders;
 	}
 
 	public Optional<NodeExecutionPolicy> nodePolicy(String nodeId) {
@@ -208,6 +242,53 @@ public class CompileConfig {
 		 */
 		public Builder taskCheckpoints(boolean enabled) {
 			this.config.taskCheckpoints = enabled;
+			return this;
+		}
+
+		/** Configures the blob store used to write and resolve external checkpoint values. */
+		public Builder checkpointBlobStore(CheckpointBlobStore store) {
+			this.config.checkpointBlobStore = Objects.requireNonNull(store, "checkpoint blob store");
+			return this;
+		}
+
+		/** Selects top-level state keys whose checkpoint values are stored externally. */
+		public Builder externalizeCheckpointKeys(String... keys) {
+			this.config.externalCheckpointKeys = Set.of(keys);
+			return this;
+		}
+
+		/**
+		 * Keeps the selected top-level state keys in memory for the current run and
+		 * omits them from checkpoints. Supply them again or recompute them on resume.
+		 */
+		public Builder untrackedCheckpointKeys(String... keys) {
+			this.config.untrackedCheckpointKeys = Set.of(keys);
+			return this;
+		}
+
+		/**
+		 * Opts transactionally managed external keys with AppendStrategy into bounded append deltas
+		 * for string lists. Other value shapes continue to use single-body snapshots.
+		 */
+		public Builder checkpointAppendDeltaKeys(String... keys) {
+			this.config.appendDeltaCheckpointKeys = Set.of(keys);
+			return this;
+		}
+
+		/**
+		 * Enables replayable updates for the selected transactionally managed external keys. Each
+		 * key must use AppendStrategy, MessageIdStrategy or a CheckpointDeltaReducer.
+		 */
+		public Builder checkpointDeltaKeys(String... keys) {
+			this.config.deltaCheckpointKeys = Set.of(keys);
+			return this;
+		}
+
+		/** Registers an older custom reducer for historical replay without enabling writes. */
+		public Builder registerCheckpointDeltaReader(CheckpointDeltaReducer reducer) {
+			var readers = new LinkedHashSet<>(config.checkpointDeltaReaders);
+			readers.add(Objects.requireNonNull(reducer, "checkpoint delta reducer"));
+			this.config.checkpointDeltaReaders = Set.copyOf(readers);
 			return this;
 		}
 
@@ -342,6 +423,21 @@ public class CompileConfig {
 		 * @return The configured CompileConfig object.
 		 */
 		public CompileConfig build() {
+			if (config.untrackedCheckpointKeys.stream().anyMatch(config.externalCheckpointKeys::contains)) {
+				throw new IllegalStateException("Untracked checkpoint keys cannot also be externalized");
+			}
+			if (!config.externalCheckpointKeys.isEmpty() && config.checkpointBlobStore == null) {
+				throw new IllegalStateException("External checkpoint keys require a checkpoint blob store");
+			}
+			if (!config.externalCheckpointKeys.containsAll(config.appendDeltaCheckpointKeys)) {
+				throw new IllegalStateException("Append delta checkpoint keys must be external checkpoint keys");
+			}
+			if (!config.externalCheckpointKeys.containsAll(config.deltaCheckpointKeys)) {
+				throw new IllegalStateException("Delta checkpoint keys must be external checkpoint keys");
+			}
+			if (config.deltaCheckpointKeys.stream().anyMatch(config.appendDeltaCheckpointKeys::contains)) {
+				throw new IllegalStateException("Choose one checkpoint delta strategy per key");
+			}
 			return config;
 		}
 
@@ -369,6 +465,12 @@ public class CompileConfig {
 		this.interruptsAfter = config.interruptsAfter;
 		this.releaseThread = config.releaseThread;
 		this.taskCheckpoints = config.taskCheckpoints;
+		this.checkpointBlobStore = config.checkpointBlobStore;
+		this.externalCheckpointKeys = config.externalCheckpointKeys;
+		this.untrackedCheckpointKeys = config.untrackedCheckpointKeys;
+		this.appendDeltaCheckpointKeys = config.appendDeltaCheckpointKeys;
+		this.deltaCheckpointKeys = config.deltaCheckpointKeys;
+		this.checkpointDeltaReaders = config.checkpointDeltaReaders;
 		this.nodePolicies = config.nodePolicies;
 		this.recursionLimit = config.recursionLimit;
 		this.lifecycleListeners = config.lifecycleListeners;

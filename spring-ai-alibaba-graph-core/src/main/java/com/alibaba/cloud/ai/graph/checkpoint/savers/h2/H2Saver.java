@@ -34,7 +34,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
-import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
@@ -282,19 +281,18 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 		}
 	}
 
-	private String encodeState(Map<String, Object> data) throws IOException {
-		return Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(data));
+	private String encodeState(Checkpoint checkpoint) throws IOException {
+		return Base64.getEncoder().encodeToString(stateSerializer.dataToBytes(checkpoint.bareStateForStorage()));
 	}
 
-	private Map<String, Object> decodeState(String binaryPayload, String contentType)
-			throws IOException, ClassNotFoundException {
+	private byte[] decodeState(String binaryPayload, String contentType) {
 		if (!Objects.equals(contentType, stateSerializer.contentType())) {
 			throw new IllegalStateException(
 					format("Content Type used for store state '%s' is different from one '%s' used for deserialize it",
 							contentType,
 							stateSerializer.contentType()));
 		}
-		return stateSerializer.dataFromBytes(Base64.getDecoder().decode(binaryPayload));
+		return Base64.getDecoder().decode(binaryPayload);
 	}
 
 	private Checkpoint readCheckpoint(ResultSet resultSet)
@@ -303,7 +301,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 				.id(resultSet.getString(1))
 				.nodeId(resultSet.getString(2))
 				.nextNodeId(resultSet.getString(3))
-				.stateFromStorage(decodeState(resultSet.getString(4), resultSet.getString(5)))
+				.stateFromBytes(stateSerializer, decodeState(resultSet.getString(4), resultSet.getString(5)))
 				.build();
 	}
 
@@ -371,7 +369,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 				ps.setString(2, persistedThreadId);
 				ps.setString(3, checkpoint.getNodeId());
 				ps.setString(4, checkpoint.getNextNodeId());
-			ps.setString(5, encodeState(checkpoint.stateForStorage()));
+			ps.setString(5, encodeState(checkpoint));
 				ps.setString(6, stateSerializer.contentType());
 				ps.executeUpdate();
 			}
@@ -429,7 +427,7 @@ public class H2Saver extends AbstractJdbcCheckpointSaver {
 				ps.setString(1, checkpoint.getId());
 				ps.setString(2, checkpoint.getNodeId());
 				ps.setString(3, checkpoint.getNextNodeId());
-			ps.setString(4, encodeState(checkpoint.stateForStorage()));
+			ps.setString(4, encodeState(checkpoint));
 				ps.setString(5, stateSerializer.contentType());
 				ps.setString(6, checkpointId);
 				ps.setString(7, threadId);

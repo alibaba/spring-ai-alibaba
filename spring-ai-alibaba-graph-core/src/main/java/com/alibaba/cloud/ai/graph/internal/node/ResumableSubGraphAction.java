@@ -17,9 +17,14 @@
 package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.CompiledGraph.CheckpointFork;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.alibaba.cloud.ai.graph.RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY;
@@ -41,6 +46,11 @@ public interface ResumableSubGraphAction {
 	 */
 	String getResumeSubGraphId();
 
+	default ChildCheckpoint forkCheckpoint(CheckpointFork fork, RunnableConfig source, RunnableConfig target,
+			ChildCheckpoint child, InterruptionMetadata pause) throws Exception {
+		throw new IllegalStateException("Checkpoint fork is unsupported for " + getResumeSubGraphId());
+	}
+
 	static String subGraphId(String nodeId) {
 		return format("subgraph_%s", nodeId);
 	}
@@ -57,6 +67,16 @@ public interface ResumableSubGraphAction {
 		return config.metadata(resumeSubGraphId(nodeId))
 			.filter(value -> Boolean.TRUE.equals(value) || USE_CHILD_CHECKPOINT.equals(value))
 			.isPresent();
+	}
+
+	static Map<String, Object> untrackedInputs(CompileConfig config, Map<String, Object> state) {
+		var inputs = new LinkedHashMap<String, Object>();
+		for (String key : config.untrackedCheckpointKeys()) {
+			if (state.containsKey(key)) {
+				inputs.put(key, state.get(key));
+			}
+		}
+		return inputs;
 	}
 
 	static String taskThreadId(RunnableConfig parent, String nodeId, String taskId) {
@@ -77,6 +97,7 @@ public interface ResumableSubGraphAction {
 			CompileConfig parentCompileConfig, CompileConfig childCompileConfig) {
 		boolean resume = shouldResume(nodeId, parent);
 		var builder = childInvocation(parent, resume).removeMetadata(resumeSubGraphId(nodeId))
+				.removeMetadata(ChildCheckpoint.KEY)
 				.addMetadata(CAPTURE_WRITES, true);
 		var parentSaver = parentCompileConfig.checkpointSaver();
 		var childSaver = childCompileConfig.checkpointSaver();
@@ -98,6 +119,14 @@ public interface ResumableSubGraphAction {
 			builder.resume();
 		}
 		return builder;
+	}
+
+	static RunnableConfig selectChildCheckpoint(String nodeId, RunnableConfig parent, RunnableConfig child) {
+		if (shouldResume(nodeId, parent)) {
+			return parent.metadata(ChildCheckpoint.KEY).filter(ChildCheckpoint.class::isInstance).map(ChildCheckpoint.class::cast)
+					.map(checkpoint -> checkpoint.select(child)).orElse(child);
+		}
+		return child;
 	}
 
 }

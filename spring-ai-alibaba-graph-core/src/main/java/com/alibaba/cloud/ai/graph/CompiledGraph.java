@@ -20,9 +20,19 @@ import com.alibaba.cloud.ai.graph.action.Command;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage.ReadLease;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
+import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 import com.alibaba.cloud.ai.graph.exception.Errors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
+import com.alibaba.cloud.ai.graph.executor.ParallelStepJournal;
 import com.alibaba.cloud.ai.graph.internal.ParallelBranchPath;
 import com.alibaba.cloud.ai.graph.internal.ParallelEdgeProcessor;
 import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
@@ -34,6 +44,7 @@ import com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduleConfig;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduledAgentTask;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.RunStream;
@@ -67,6 +78,14 @@ import static java.util.stream.Collectors.toList;
  */
 public class CompiledGraph {
 
+	private final CheckpointBlobs checkpointBlobs;
+
+	private final CheckpointBlobStore blobStore;
+
+	private final CheckpointStorage checkpointStorage;
+
+	static final String CHECKPOINT_BLOB_RUN_LEASE = "_graph_checkpoint_blob_run_lease_";
+
 	private static final Logger log = LoggerFactory.getLogger(CompiledGraph.class);
 
 	private static String INTERRUPT_AFTER = "__INTERRUPTED__";
@@ -88,6 +107,8 @@ public class CompiledGraph {
 	final Map<String, Node.ActionFactory> nodeFactories = new LinkedHashMap<>();
 
 	private final Set<String> compiledSubgraphs = new LinkedHashSet<>();
+
+	private final Map<String, Map<String, Node.ActionFactory>> parallelBranches = new HashMap<>();
 
 	/**
 	 * The Edges.
@@ -114,6 +135,15 @@ public class CompiledGraph {
 	protected CompiledGraph(StateGraph stateGraph, CompileConfig compileConfig) throws GraphStateException {
 		this.maxIterations = compileConfig.recursionLimit();
 		this.stateGraph = stateGraph;
+		this.blobStore = compileConfig.checkpointBlobStore().orElse(null);
+		var saver = compileConfig.checkpointSaver().orElse(null);
+		this.checkpointStorage = saver instanceof ManagedCheckpointSaver managed && managed.managedCheckpointsEnabled()
+				? Objects.requireNonNull(managed.checkpointStorage(blobStore), "Managed saver must provide checkpoint storage")
+				: null;
+		if (blobStore != null && (checkpointStorage == null ? blobStore.requiresManagedSaver()
+				: !checkpointStorage.supportsExternalCheckpoints())) {
+			throw new IllegalArgumentException("Checkpoint offloading requires a compatible saver and blob store");
+		}
 
 		this.keyStrategyMap = stateGraph.getKeyStrategyFactory()
 				.apply()
@@ -130,6 +160,23 @@ public class CompiledGraph {
 				this.keyStrategyMap.put(entry.getKey(), entry.getValue());
 			}
 		}
+		compileConfig.untrackedCheckpointKeys().forEach(key -> keyStrategyMap.putIfAbsent(key, KeyStrategy.REPLACE));
+
+		var appendKeys = compileConfig.appendDeltaCheckpointKeys();
+		var deltaKeys = compileConfig.deltaCheckpointKeys();
+		if ((!appendKeys.isEmpty() || !deltaKeys.isEmpty())
+				&& (checkpointStorage == null || !checkpointStorage.supportsExternalCheckpoints())) {
+			throw new IllegalArgumentException("Delta checkpoint keys require transactional checkpoint offloading");
+		}
+		for (String key : appendKeys) {
+			var strategy = keyStrategyMap.get(key);
+			if (strategy == null || strategy.getClass() != AppendStrategy.class) {
+				throw new IllegalArgumentException("Append delta checkpoint key '" + key + "' requires AppendStrategy");
+			}
+		}
+		this.checkpointBlobs = blobStore == null ? null : new CheckpointBlobs(blobStore,
+				compileConfig.externalCheckpointKeys(), stateGraph.getStateSerializer(), appendKeys, deltaKeys,
+				keyStrategyMap, compileConfig.checkpointDeltaReaders());
 
 		// CHECK INTERRUPTIONS
 		for (String interruption : processedData.interruptsBefore()) {
@@ -168,10 +215,13 @@ public class CompiledGraph {
 				var targets = edge.targets().stream().map(EdgeValue::id).toList();
 				var plan = parallelEdges.plan(source, targets, declaredJoin);
 				var actions = new ArrayList<AsyncNodeActionWithConfig>();
+				var branches = new LinkedHashMap<String, Node.ActionFactory>();
 				for (String target : targets) {
-					actions.add(branchFactory(source, target, plan).apply(this.compileConfig));
+					var factory = branchFactory(source, target, plan);
+					branches.put(target, factory);
+					actions.add(factory.apply(this.compileConfig));
 				}
-				registerParallel(source, plan.join(), new ParallelNode(source, plan.join(), actions, targets));
+				registerParallel(source, plan.join(), new ParallelNode(source, plan.join(), actions, targets), branches);
 			}
 			else if (edge.target().value() != null && edge.target().value().isMultiCommand()) {
 				var condition = edge.target().value();
@@ -182,7 +232,7 @@ public class CompiledGraph {
 				var plan = parallelEdges.plan(source, targets, declaredJoin);
 				var branches = new LinkedHashMap<String, Node.ActionFactory>();
 				targets.forEach(target -> branches.put(target, branchFactory(source, target, plan)));
-				registerParallel(source, plan.join(), new ConditionalParallelNode(source, plan.join(), condition, branches));
+				registerParallel(source, plan.join(), new ConditionalParallelNode(source, plan.join(), condition, branches), branches);
 			}
 			else {
 				edges.put(source, edge.target());
@@ -190,8 +240,9 @@ public class CompiledGraph {
 		}
 	}
 
-	private void registerParallel(String source, String join, Node fork) {
+	private void registerParallel(String source, String join, Node fork, Map<String, Node.ActionFactory> branches) {
 		nodeFactories.put(fork.id(), fork.actionFactory());
+		parallelBranches.put(fork.id(), branches);
 		edges.put(source, new EdgeValue(fork.id()));
 		edges.put(fork.id(), new EdgeValue(join));
 	}
@@ -235,9 +286,18 @@ public class CompiledGraph {
 		}
 
 		@Override
+		public ChildCheckpoint forkCheckpoint(CheckpointFork forkPlan, RunnableConfig source, RunnableConfig target,
+				ChildCheckpoint child, InterruptionMetadata pause) throws Exception {
+			return graph.forkSubgraphCheckpoint(forkPlan,
+					ResumableSubGraphAction.childConfig(namespace(), source, graph.compileConfig, graph.compileConfig).build(),
+					ResumableSubGraphAction.childConfig(namespace(), target, graph.compileConfig, graph.compileConfig).build(),
+					child, pause);
+		}
+
+		@Override
 		public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig parent) {
-			var config = ResumableSubGraphAction.childConfig(namespace(), parent, graph.compileConfig,
-					graph.compileConfig).build();
+			var config = ResumableSubGraphAction.selectChildCheckpoint(namespace(), parent,
+					ResumableSubGraphAction.childConfig(namespace(), parent, graph.compileConfig, graph.compileConfig).build());
 			boolean resume = ResumableSubGraphAction.shouldResume(namespace(), parent);
 			if (!resume && graph.compileConfig.taskCheckpoints()) {
 				var childConfig = config;
@@ -247,7 +307,8 @@ public class CompiledGraph {
 				}
 			}
 			var runner = new GraphRunner(graph, config, path);
-			var inputs = resume ? graph.stateCreate(Map.of()) : state;
+			var inputs = resume
+					? graph.stateCreate(ResumableSubGraphAction.untrackedInputs(graph.compileConfig, state.data())) : state;
 			var result = runner.run(inputs);
 			return CompletableFuture.completedFuture(Map.of(ResumableSubGraphAction.outputKeyToParent(namespace()),
 					result));
@@ -259,10 +320,30 @@ public class CompiledGraph {
 		BaseCheckpointSaver saver = compileConfig.checkpointSaver()
 				.orElseThrow(() -> (new IllegalStateException("Missing CheckpointSaver!")));
 
-		return saver.list(config)
+		var checkpoints = checkpointStorage == null ? saver.list(config) : checkpointStorage.readHistory(config);
+		return checkpoints
 				.stream()
+				.map(this::restoreCheckpoint)
 				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()))
 				.collect(toList());
+	}
+
+	public record StateHistoryPage(List<StateSnapshot> snapshots, Long nextBeforeSequence) {
+	}
+
+	/**
+	 * Reads a latest-first page of active history with a managed saver. Use the
+	 * returned cursor with the same thread for the next page.
+	 */
+	public StateHistoryPage getStateHistoryPage(RunnableConfig config, Long beforeSequence, int pageSize) {
+		if (checkpointStorage == null) {
+			throw new IllegalStateException("Paged checkpoint history requires a managed checkpoint saver");
+		}
+		var page = checkpointStorage.readHistoryPage(config, beforeSequence, pageSize);
+		var snapshots = page.checkpoints().stream().map(this::restoreCheckpoint)
+			.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()))
+			.toList();
+		return new StateHistoryPage(snapshots, page.nextBeforeSequence());
 	}
 
 	/**
@@ -271,7 +352,8 @@ public class CompiledGraph {
 	 */
 	public Optional<InterruptionMetadata> getPendingInterruption(RunnableConfig config) {
 		var latest = config.withCheckPointId(null);
-		return compileConfig.checkpointSaver().flatMap(saver -> saver.get(latest))
+		return compileConfig.checkpointSaver().flatMap(saver -> readCheckpoint(saver, latest, null))
+				.map(this::restoreCheckpoint)
 				.flatMap(checkpoint -> GraphRunnerContext.savedInterruption(checkpoint,
 						() -> StateSnapshot.of(keyStrategyMap, checkpoint, latest, stateGraph.getStateFactory()).state()));
 	}
@@ -302,7 +384,8 @@ public class CompiledGraph {
 		BaseCheckpointSaver saver = compileConfig.checkpointSaver()
 				.orElseThrow(() -> (new IllegalStateException("Missing CheckpointSaver!")));
 
-		return saver.get(config)
+		return readCheckpoint(saver, config, null)
+				.map(this::restoreCheckpoint)
 				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()));
 
 	}
@@ -343,41 +426,339 @@ public class CompiledGraph {
 			boolean fork) throws Exception {
 		BaseCheckpointSaver saver = compileConfig.checkpointSaver()
 				.orElseThrow(() -> new IllegalStateException("Missing CheckpointSaver!"));
-		try (var claim = compileConfig.taskCheckpoints() ? GraphRunner.claim(saver, config) : null) {
+		try (var claim = requiresCheckpointExecutionLease(config) ? GraphRunner.claim(saver, config) : null;
+				var forkPlan = fork ? new CheckpointFork() : null) {
 			var run = claim == null ? config : claim.lease().configure(config);
-			var checkpoint = updatedCheckpoint(saver, run, values, asNode);
-			var stored = saver.put(fork ? run.withCheckPointId(null) : run, checkpoint);
-			var result = RunnableConfig.builder(claim == null ? stored : config).checkPointId(checkpoint.getId());
-			if (!fork) {
-				result.nextNode(asNode == null ? null : checkpoint.getNextNodeId());
+			var source = loadCheckpoint(saver, run).map(this::restoreCheckpoint)
+					.orElseThrow(() -> new IllegalStateException("Missing Checkpoint!"));
+			var checkpoint = updatedCheckpoint(source, run, values, asNode, forkPlan);
+			if (forkPlan != null) {
+				forkPlan.stage(this, saver, run, checkpoint);
+				forkPlan.commit(checkpointStorage);
+				return config.withCheckPointId(checkpoint.getId());
 			}
+			var writeConfig = checkpoint.getId().equals(source.getId()) ? run.withCheckPointId(source.getId()) : run;
+			var stored = saveCheckpoint(saver, writeConfig, checkpoint).config();
+			var result = RunnableConfig.builder(claim == null ? stored : config).checkPointId(checkpoint.getId());
+			result.nextNode(asNode == null ? null : checkpoint.getNextNodeId());
 			return result.build();
 		}
 	}
 
-	private Checkpoint updatedCheckpoint(BaseCheckpointSaver saver, RunnableConfig config, Map<String, Object> values,
-			String asNode) throws Exception {
-		Checkpoint source = saver.get(config)
-				.orElseThrow(() -> new IllegalStateException("Missing Checkpoint!"));
+	private Checkpoint updatedCheckpoint(Checkpoint source, RunnableConfig config, Map<String, Object> values,
+			String asNode, CheckpointFork fork) throws Exception {
 		Checkpoint checkpoint = Checkpoint.copyOf(source).updateState(values, keyStrategyMap);
-		if (asNode == null) {
-			Object subgraphPaused = source.runtimeData().get(GraphRunnerContext.SUBGRAPH_PAUSED);
-			// A running child receives explicit parent edits through the shared-state resume path.
-			if (Boolean.FALSE.equals(subgraphPaused) || (subgraphPaused != null
-					&& (values == null || values.isEmpty()))) {
-				return checkpoint.withRuntimeData(Map.of(GraphRunnerContext.SUBGRAPH_PAUSED, subgraphPaused));
-			}
-			return checkpoint;
+		var route = asNode == null ? new Command(source.getNextNodeId(), checkpoint.getState())
+				: nextNodeId(asNode, checkpoint.getState(), config);
+		boolean paused = GraphRunnerContext.hasPendingApproval(source)
+				|| Boolean.TRUE.equals(source.runtimeData().get(GraphRunnerContext.SUBGRAPH_PAUSED));
+		boolean sameDestination = source.getNextNodeId().equals(route.gotoNode());
+		if (paused && !sameDestination) {
+			throw new IllegalArgumentException("Cannot change the destination of a checkpoint with pending task progress");
 		}
-		var route = nextNodeId(asNode, checkpoint.getState(), config);
-		var routed = Checkpoint.builder().id(checkpoint.getId()).state(route.update())
-				.nodeId(asNode).nextNodeId(route.gotoNode()).build();
+		boolean resumable = sameDestination && (paused || ParallelStepJournal.hasProgress(source.runtimeData()));
+		var id = fork == null && resumable ? source.getId() : checkpoint.getId();
+		var routed = Checkpoint.builder().id(id).state(route.update())
+				.nodeId(asNode == null ? source.getNodeId() : asNode).nextNodeId(route.gotoNode()).build()
+				.withStorageMetadata(checkpoint.storageRevision(), checkpoint.blobReader());
+		if (asNode == null || resumable) {
+			var runtime = fork == null ? new HashMap<>(source.runtimeData())
+					: forkRuntime(fork, source, routed.getId(), config, config);
+			if (Boolean.TRUE.equals(runtime.get(GraphRunnerContext.SUBGRAPH_PAUSED))
+					&& values != null && !checkpointValues(values).isEmpty()) {
+				runtime.put(GraphRunnerContext.SUBGRAPH_PARENT_EDIT, true);
+			}
+			return routed.withRuntimeData(runtime);
+		}
 		return isCompiledSubgraph(route.gotoNode())
 				? routed.withRuntimeData(Map.of(GraphRunnerContext.SUBGRAPH_PAUSED, false)) : routed;
 	}
 
+	private Map<String, Object> forkRuntime(CheckpointFork fork, Checkpoint source, String targetId, RunnableConfig from,
+			RunnableConfig to)
+			throws Exception {
+		var next = source.getNextNodeId();
+		var branches = parallelBranches.getOrDefault(next, Map.of());
+		var runtime = ParallelStepJournal.copyForFork(source, targetId, (node, oldTask, newTask, reference, pause) -> {
+			var factory = branches.get(node);
+			if (factory == null) {
+				throw new IllegalStateException("Missing branch '" + node + "' for checkpoint fork");
+			}
+			if (factory.apply(compileConfig) instanceof ResumableSubGraphAction child) {
+				return child.forkCheckpoint(fork, withTask(from, oldTask), withTask(to, newTask), reference, pause);
+			}
+			return null;
+		});
+		if (Boolean.TRUE.equals(runtime.get(GraphRunnerContext.SUBGRAPH_PAUSED))
+				&& getNodeAction(next) instanceof ResumableSubGraphAction child) {
+			var oldTask = (String) runtime.get(GraphRunnerContext.SUBGRAPH_TASK_ID);
+			if (oldTask == null && (compileConfig.taskCheckpoints() || compileConfig.nodePolicy(next).isPresent())) {
+				oldTask = GraphRunnerContext.taskId(source.getId(), 0, next);
+			}
+			var newTask = GraphRunnerContext.taskId(targetId, 0, next);
+			var reference = ChildCheckpoint.decode(runtime.get(ChildCheckpoint.KEY)).orElse(null);
+			var copied = child.forkCheckpoint(fork, oldTask == null ? from : withTask(from, oldTask),
+					withTask(to, newTask), reference, null);
+			if (copied != null) {
+				runtime.put(ChildCheckpoint.KEY, copied.encode());
+			}
+			runtime.put(GraphRunnerContext.SUBGRAPH_TASK_ID, newTask);
+		}
+		return runtime;
+	}
+
+	private RunnableConfig withTask(RunnableConfig config, String task) {
+		return RunnableConfig.builder(config).addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, task).build();
+	}
+
+	/** Copies the paused child into the fork's isolated task thread. */
+	public ChildCheckpoint forkSubgraphCheckpoint(CheckpointFork fork, RunnableConfig from, RunnableConfig to,
+			ChildCheckpoint reference, InterruptionMetadata pause) throws Exception {
+		var saver = compileConfig.checkpointSaver().orElse(null);
+		if (saver == null) {
+			return null;
+		}
+		if (reference != null) {
+			from = reference.select(from);
+		}
+		if (from.threadId().equals(to.threadId())) {
+			throw new IllegalStateException("Checkpoint fork requires an isolated child thread");
+		}
+		if (requiresCheckpointExecutionLease(from)) {
+			fork.claimSource(saver, from);
+		}
+		if (reference == null) {
+			if (pause == null) {
+				throw new IllegalStateException("Missing exact child checkpoint for fork");
+			}
+			var matching = saver.list(from).stream().filter(cp -> matchesChildPause(cp, pause)).limit(2).toList();
+			if (matching.size() != 1) {
+				throw new IllegalStateException("Missing exact child checkpoint for fork");
+			}
+			from = from.withCheckPointId(matching.get(0).getId());
+		}
+		var loaded = checkpointStorage == null ? loadCheckpoint(saver, from) : checkpointStorage.readForkSource(from);
+		var source = loaded.map(this::restoreCheckpoint)
+				.orElseThrow(() -> new IllegalStateException("Missing child checkpoint for fork"));
+		var copy = Checkpoint.copyOf(source);
+		fork.stage(this, saver, to, copy.withRuntimeData(forkRuntime(fork, source, copy.getId(), from, to)));
+		return new ChildCheckpoint(to.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT), copy.getId(),
+				checkpointStorage != null);
+	}
+
+	private static boolean matchesChildPause(Checkpoint checkpoint, InterruptionMetadata pause) {
+		var saved = GraphRunnerContext.savedInterruption(checkpoint, () -> new OverAllState(checkpoint.getState()));
+		if (saved.isPresent()) {
+			var expected = pause.pendingInterruptions().isEmpty() ? List.of(pause) : pause.pendingInterruptions();
+			return expected.stream().allMatch(interruption -> interruption.interruptionId()
+					.filter(id -> GraphRunnerContext.matchesInterruption(saved.get(), id)).isPresent());
+		}
+		return pause.node().equals(checkpoint.getNextNodeId());
+	}
+
+	public static final class CheckpointFork implements AutoCloseable {
+
+		private final Map<SourceThread, GraphRunner.ClaimedRun> claims = new LinkedHashMap<>();
+		private final List<ForkCheckpoint> checkpoints = new ArrayList<>();
+
+		private record SourceThread(Object scope, String thread) {
+		}
+
+		private record ForkCheckpoint(CompiledGraph graph, BaseCheckpointSaver saver, RunnableConfig config,
+				Checkpoint checkpoint) {
+		}
+
+		private void claimSource(BaseCheckpointSaver saver, RunnableConfig config) throws Exception {
+			var source = new SourceThread(saver.executionScope(), config.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT));
+			if (!claims.containsKey(source)) {
+				claims.put(source, GraphRunner.claim(saver, config));
+			}
+		}
+
+		private void stage(CompiledGraph graph, BaseCheckpointSaver saver, RunnableConfig config, Checkpoint checkpoint) {
+			checkpoints.add(new ForkCheckpoint(graph, saver, config.withCheckPointId(null), checkpoint));
+		}
+
+		private void commit(CheckpointStorage root) throws Exception {
+			if (root != null) {
+				var writes = new ArrayList<CheckpointStorage.ForkWrite>(checkpoints.size());
+				for (int index = 0; index < checkpoints.size(); index++) {
+					var entry = checkpoints.get(index);
+					var storage = entry.graph().checkpointStorage;
+					if (storage == null) {
+						throw new IllegalArgumentException("A managed checkpoint fork requires transactional child savers");
+					}
+					var prepared = entry.graph().prepareCheckpoint(entry.checkpoint());
+					writes.add(new CheckpointStorage.ForkWrite(storage, prepared.write(entry.config()),
+							index < checkpoints.size() - 1));
+				}
+				root.commitFork(writes);
+				return;
+			}
+			if (checkpoints.stream().anyMatch(entry -> entry.graph().checkpointStorage != null)) {
+				throw new IllegalArgumentException("A managed child cannot participate in a fork with an unmanaged saver");
+			}
+			var written = new ArrayList<ForkCheckpoint>();
+			try {
+				for (var entry : checkpoints) {
+					entry.graph().saveCheckpoint(entry.saver(), entry.config(), entry.checkpoint());
+					written.add(entry);
+				}
+			}
+			catch (Exception failure) {
+				for (var entry : written) {
+					try {
+						entry.saver().release(entry.config());
+					}
+					catch (Exception cleanup) {
+						failure.addSuppressed(cleanup);
+					}
+				}
+				throw failure;
+			}
+		}
+
+		@Override
+		public void close() {
+			claims.values().forEach(GraphRunner.ClaimedRun::close);
+		}
+
+	}
+
+	Checkpoint restoreCheckpoint(Checkpoint checkpoint) {
+		var untracked = compileConfig.untrackedCheckpointKeys();
+		if (!untracked.isEmpty()) {
+			var state = checkpointValues(checkpoint.getState());
+			var runtime = checkpointRuntime(checkpoint.runtimeData());
+			var references = new LinkedHashMap<>(checkpoint.externalValues());
+			untracked.forEach(references::remove);
+			boolean runtimeReferences = checkpoint.hasExternalFormat() && CheckpointBlobs.hasTaskReferences(runtime);
+			checkpoint = checkpoint.withStoredState(state, runtime, references, runtimeReferences);
+		}
+		if (!checkpoint.hasExternalFormat()) {
+			return checkpoint;
+		}
+		if (checkpointBlobs == null) {
+			throw new IllegalStateException("This checkpoint requires a configured checkpoint blob store");
+		}
+		var reader = checkpoint.blobReader();
+		CheckpointBlobStore.Reader loader = reader == null ? blobStore::get : reader;
+		return checkpoint.withStoredState(checkpointBlobs.restore(checkpoint.getState(), checkpoint.externalValues(), loader),
+				GraphRunnerContext.mapCheckpointRuntime(checkpoint.runtimeData(), write -> checkpointBlobs.readTaskValues(write, loader)),
+				Map.of(), false);
+	}
+
+	Optional<Checkpoint> loadCheckpoint(BaseCheckpointSaver saver, RunnableConfig config) {
+		return readCheckpoint(saver, config, blobRunLease(config));
+	}
+
+	private Optional<Checkpoint> readCheckpoint(BaseCheckpointSaver saver, RunnableConfig config, ReadLease lease) {
+		return checkpointStorage == null ? saver.get(config) : checkpointStorage.readCheckpoint(config, lease);
+	}
+
+	ReadLease blobRunLease(RunnableConfig config) {
+		if (checkpointStorage == null) {
+			return null;
+		}
+		return config.metadata(CHECKPOINT_BLOB_RUN_LEASE).filter(ReadLease.class::isInstance).map(ReadLease.class::cast)
+				.filter(checkpointStorage::ownsReadLease).orElse(null);
+	}
+
+	CheckpointStorage checkpointStorage() {
+		return checkpointStorage;
+	}
+
+	boolean requiresCheckpointExecutionLease(RunnableConfig config) {
+		return compileConfig.taskCheckpoints() || checkpointStorage != null
+				&& compileConfig.checkpointSaver().orElseThrow() instanceof ManagedCheckpointSaver managed
+				&& managed.requiresExecutionLease(config);
+	}
+
+	Map<String, Object> liveCheckpointValues(Map<String, Object> values) {
+		var live = runtimeUntrackedValues(values);
+		return checkpointBlobs == null ? live : checkpointBlobs.liveValues(live);
+	}
+
+	Map<String, Object> runtimeUntrackedValues(Map<String, Object> values) {
+		return CheckpointStateValues.withUntrackedKeys(values, compileConfig.untrackedCheckpointKeys());
+	}
+
+	Map<String, Object> checkpointValues(Map<String, Object> values) {
+		return CheckpointStateValues.omitKeys(values, compileConfig.untrackedCheckpointKeys());
+	}
+
+	private Map<String, Object> checkpointRuntime(Map<String, Object> runtime) {
+		var untracked = compileConfig.untrackedCheckpointKeys();
+		return untracked.isEmpty() || runtime.isEmpty() ? runtime
+				: GraphRunnerContext.mapCheckpointRuntime(runtime, write -> CheckpointWrite.omitKeys(write, untracked), true);
+	}
+
+	Map<String, Object> checkpointSource(Map<String, Object> values) throws IOException, ClassNotFoundException {
+		return checkpointBlobs == null ? copyCheckpointData(checkpointValues(values)) : values;
+	}
+
+	private Map<String, Object> copyCheckpointData(Map<String, Object> values) throws IOException, ClassNotFoundException {
+		var serializer = stateGraph.getStateSerializer();
+		return serializer.dataFromBytes(serializer.dataToBytes(values));
+	}
+
+	SavedCheckpoint saveCheckpoint(BaseCheckpointSaver saver, RunnableConfig config, Checkpoint checkpoint)
+			throws Exception {
+		var prepared = prepareCheckpoint(checkpoint);
+		var stored = prepared.stored();
+		var writer = prepared.writer();
+		RunnableConfig nextConfig;
+		if (checkpointStorage != null) {
+			nextConfig = checkpointStorage.commit(prepared.write(config), blobRunLease(config));
+		}
+		else {
+			if (writer != null) {
+				writer.bodies().forEach(blobStore::putIfAbsent);
+			}
+			nextConfig = saver.put(config, stored);
+		}
+		if (writer == null) {
+			return new SavedCheckpoint(nextConfig, stored);
+		}
+		writer.remember(checkpoint.getState(), stored.externalValues());
+		return new SavedCheckpoint(nextConfig, restoreCheckpoint(stored));
+	}
+
+	private PreparedCheckpoint prepareCheckpoint(Checkpoint checkpoint) throws IOException, ClassNotFoundException {
+		var durableState = checkpointValues(checkpoint.getState());
+		var durableRuntime = checkpointRuntime(checkpoint.runtimeData());
+		if (checkpointBlobs == null) {
+			var stored = durableState == checkpoint.getState() && durableRuntime == checkpoint.runtimeData() ? checkpoint
+					: checkpoint.withStoredState(durableState, durableRuntime, checkpoint.externalValues(),
+							checkpoint.hasExternalFormat());
+			return new PreparedCheckpoint(stored, null);
+		}
+		var writer = checkpointBlobs.writer();
+		var values = writer.capture(durableState);
+		var runtime = GraphRunnerContext.mapCheckpointRuntime(durableRuntime, writer::writeTaskValues);
+		var inline = copyCheckpointData(values.inline());
+		var stored = checkpoint.withStoredState(inline, runtime, values.references(), writer.externalized());
+		return new PreparedCheckpoint(stored, writer);
+	}
+
+	private record PreparedCheckpoint(Checkpoint stored, CheckpointBlobs.Writer writer) {
+
+		CheckpointStorage.Write write(RunnableConfig config) {
+			return new CheckpointStorage.Write(config, stored, writer == null ? Map.of() : writer.bodies(),
+					writer == null ? 0 : writer.encodedBytes());
+		}
+
+	}
+
+	record SavedCheckpoint(RunnableConfig config, Checkpoint checkpoint) {
+	}
+
 	boolean isCompiledSubgraph(String nodeId) {
 		return compiledSubgraphs.contains(nodeId);
+	}
+
+	boolean isParallelStep(String nodeId) {
+		return parallelBranches.containsKey(nodeId);
 	}
 
 	/***
@@ -464,21 +845,6 @@ public class CompiledGraph {
 				|| compileConfig.interruptsAfter().contains(nodeId);
 	}
 
-	private Optional<Checkpoint> addCheckpoint(RunnableConfig config, String nodeId, Map<String, Object> state,
-			String nextNodeId, OverAllState overAllState) throws Exception {
-		if (compileConfig.checkpointSaver().isPresent()) {
-			var cp = Checkpoint.builder()
-					.nodeId(nodeId)
-					.state(cloneState(state, overAllState))
-					.nextNodeId(nextNodeId)
-					.build();
-			compileConfig.checkpointSaver().get().put(config, cp);
-			return Optional.of(cp);
-		}
-		return Optional.empty();
-
-	}
-
 	/**
 	 * Gets initial state.
 	 * 
@@ -492,12 +858,13 @@ public class CompiledGraph {
 
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval) {
 		return compileConfig.checkpointSaver()
-				.flatMap(saver -> saver.get(config))
+				.flatMap(saver -> loadCheckpoint(saver, config))
 				.map(cp -> {
 					if (checkPendingApproval && GraphRunnerContext.hasPendingApproval(cp)) {
 						throw new IllegalStateException("The thread has a pending approval. Resume it before starting a new turn.");
 					}
-					return OverAllState.updateState(cp.getState(), inputs, keyStrategyMap);
+						return OverAllState.updateState(liveCheckpointValues(restoreCheckpoint(cp).getState()), inputs,
+								keyStrategyMap);
 				})
 				.orElseGet(() -> OverAllState.updateState(new HashMap<>(), inputs, keyStrategyMap));
 	}
@@ -510,7 +877,7 @@ public class CompiledGraph {
 	 */
 	OverAllState cloneState(Map<String, Object> data, OverAllState overAllState)
 			throws IOException, ClassNotFoundException {
-		return new OverAllState(stateGraph.getStateSerializer().cloneObject(data).data(), overAllState.keyStrategies(),
+		return new OverAllState(copyState(data), overAllState.keyStrategies(),
 				overAllState.getStore());
 	}
 
@@ -521,7 +888,13 @@ public class CompiledGraph {
 	 * @return the over all state
 	 */
 	public OverAllState cloneState(Map<String, Object> data) throws IOException, ClassNotFoundException {
-		return new OverAllState(stateGraph.getStateSerializer().cloneObject(data).data(), getKeyStrategyMap());
+		return new OverAllState(copyState(data), getKeyStrategyMap());
+	}
+
+	private Map<String, Object> copyState(Map<String, Object> data) throws IOException, ClassNotFoundException {
+		var live = runtimeUntrackedValues(data);
+		return live instanceof CheckpointStateValues ? SerializationUtils.deepCopyMap(live)
+				: stateGraph.getStateSerializer().cloneObject(live).data();
 	}
 
 	/**
@@ -767,7 +1140,7 @@ public class CompiledGraph {
 
 		// Enforce Execution ID availability
 		if (!inputs.containsKey(GraphLifecycleListener.EXECUTION_ID_KEY)) {
-			Map<String, Object> newInputs = new HashMap<>(inputs);
+			Map<String, Object> newInputs = CheckpointStateValues.copy(inputs);
 			newInputs.put(GraphLifecycleListener.EXECUTION_ID_KEY, java.util.UUID.randomUUID().toString());
 			inputs = newInputs;
 		}
@@ -776,7 +1149,7 @@ public class CompiledGraph {
 		// and provided input data.
 		return OverAllStateBuilder.builder()
 				.withKeyStrategies(getKeyStrategyMap())
-				.withData(inputs)
+				.withData(runtimeUntrackedValues(inputs))
 				.withStore(compileConfig.getStore())
 				.build();
 	}
@@ -788,6 +1161,10 @@ public class CompiledGraph {
 	 * @return the last StateSnapshot of the given RunnableConfig if any
 	 */
 	public Optional<StateSnapshot> lastStateOf(RunnableConfig config) {
+		if (checkpointStorage != null) {
+			return checkpointStorage.readLatest(config).map(this::restoreCheckpoint)
+				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()));
+		}
 		return getStateHistory(config).stream().findFirst();
 	}
 

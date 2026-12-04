@@ -23,13 +23,21 @@ import com.alibaba.cloud.ai.studio.runtime.domain.app.FileSearchOptions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
+import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +48,57 @@ import static org.mockito.Mockito.*;
 
 class KnowledgeBaseRetrievalAdvisorTest {
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void shouldEmitCurrentRetrievalResultsInsteadOfOriginalContext(boolean hasOldResults) {
+		List<Document> retrieved = List.of(Document.builder().text("Current lesson experiment").build());
+		List<Document> old = List.of(Document.builder().text("Previous unrelated lesson").build());
+		DocumentRetriever retriever = mock(DocumentRetriever.class);
+		when(retriever.retrieve(any())).thenReturn(retrieved);
+		AgentConfig config = new AgentConfig();
+		config.setFileSearch(new FileSearchOptions());
+		AgentContext context = new AgentContext();
+		context.setConfig(config);
+		context.setStream(true);
+		KnowledgeBaseRetrievalAdvisor advisor = KnowledgeBaseRetrievalAdvisor.builder()
+			.documentRetriever(retriever)
+			.commonConfig(new CommonConfig())
+			.agentContext(context)
+			.scheduler(Schedulers.immediate())
+			.build();
+		Map<String, Object> originalContext = new HashMap<>(Map.of("trace", "lesson-request"));
+		if (hasOldResults) {
+			originalContext.put(FILE_SEARCH_RESULT, old);
+		}
+		ChatClientRequest request = ChatClientRequest.builder()
+			.prompt(new Prompt(new java.util.ArrayList<>(List.of(new SystemMessage("Use these references: {documents}"),
+					new UserMessage("Explain the experiment")))))
+			.context(originalContext)
+			.build();
+		StreamAdvisorChain chain = mock(StreamAdvisorChain.class);
+		when(chain.nextStream(any())).thenAnswer(call -> {
+			ChatClientRequest advised = call.getArgument(0);
+			assertThat(advised.context().get(FILE_SEARCH_RESULT)).isEqualTo(retrieved);
+			assertThat(advised.prompt().getSystemMessage().getText()).contains("Current lesson experiment");
+			return Flux.just(ChatClientResponse.builder()
+				.chatResponse(ChatResponse.builder()
+					.generations(List.of(new Generation(new AssistantMessage("Lesson answer"))))
+					.build())
+				.context(advised.context())
+				.build());
+		});
+		List<ChatClientResponse> events = advisor.adviseStream(request, chain)
+			.collectList()
+			.block(Duration.ofSeconds(5));
+		assertThat(events).hasSize(3);
+		ChatClientResponse resultEvent = events.get(1);
+		Object emittedResults = resultEvent.chatResponse().getMetadata().get(FILE_SEARCH_RESULT);
+		assertThat(emittedResults).isEqualTo(retrieved);
+		assertThat(resultEvent.context()).containsEntry(FILE_SEARCH_RESULT, retrieved)
+			.containsEntry("trace", "lesson-request");
+		assertThat(request.context().get(FILE_SEARCH_RESULT)).isEqualTo(hasOldResults ? old : null);
+		assertThat(events.get(2).chatResponse().getResult().getOutput().getText()).isEqualTo("Lesson answer");
+	}
 	@ParameterizedTest
 	@ValueSource(booleans = { false, true })
 	void shouldAugmentAnIndependentPromptWithoutMutatingTheCaller(boolean mutable) {

@@ -56,6 +56,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: ./tools/github-actions/setup-deps
       - run: make tools
+      - name: Fetch the published checkpoint compatibility fixture
+        run: |
+          jar="$RUNNER_TEMP/spring-ai-alibaba-graph-core-2.1.0.0.jar"
+          curl --fail --show-error --silent --location --retry 3 \
+            'https://repo.maven.apache.org/maven2/com/alibaba/cloud/ai/spring-ai-alibaba-graph-core/2.1.0.0/spring-ai-alibaba-graph-core-2.1.0.0.jar' \
+            --output "$jar"
+          printf '%s  %s\n' '281da987a36274592f26af9927b933fd264bb0cff6bce6966e5439abc9dae389' "$jar" | sha256sum --check
+          printf 'CHECKPOINT_BRIDGE_PUBLISHED_JAR=%s\n' "$jar" >> "$GITHUB_ENV"
       - run: make test
   build:
     if: (github.repository == 'alibaba/spring-ai-alibaba')
