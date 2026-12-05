@@ -154,9 +154,14 @@ public class Checkpoint {
 				"externalValues", externalValues);
 	}
 
+	/** Returns whether this checkpoint is representable by the published bare format. */
+	public boolean canStoreBare() {
+		return !hasExternalFormat() && GraphRunnerContext.canWriteBareCheckpoint(runtimeData);
+	}
+
 	/** Returns state representable by the published 2.1.0.0 checkpoint format. */
 	public Map<String, Object> bareStateForStorage() {
-		if (hasExternalFormat() || !GraphRunnerContext.canWriteBareCheckpoint(runtimeData)) {
+		if (!canStoreBare()) {
 			throw new IllegalStateException("This checkpoint requires checkpoint-v1. Complete the format cutover first.");
 		}
 		return state;
