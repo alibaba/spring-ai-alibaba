@@ -127,6 +127,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 
 	private final KeyValueCheckpointStorage managedStorage;
 	private final String legacySnapshot;
+	private final boolean writesBareFormat;
 
 	/**
 	 * Protected constructor for RedisSaver. Use {@link #builder()} to create instances.
@@ -170,6 +171,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		this.legacySnapshot = snapshot;
 		this.managedDatabase = snapshot == null ? null : database;
 		this.managedStorage = snapshot == null ? null : new KeyValueCheckpointStorage(this, database, null);
+		this.writesBareFormat = !((explicit || eligible) && snapshot == null);
 	}
 
 	/**
@@ -372,7 +374,12 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		try (var bytes = new ByteArrayOutputStream(); var out = new ObjectOutputStream(bytes)) {
 			out.writeInt(checkpoints.size());
 			for (Checkpoint checkpoint : checkpoints) {
-				checkpointSerializer.writeBare(checkpoint, out);
+				if (writesBareFormat) {
+					checkpointSerializer.writeBare(checkpoint, out);
+				}
+				else {
+					checkpointSerializer.write(checkpoint, out);
+				}
 			}
 			out.flush();
 			return Base64.getEncoder().encodeToString(bytes.toByteArray());

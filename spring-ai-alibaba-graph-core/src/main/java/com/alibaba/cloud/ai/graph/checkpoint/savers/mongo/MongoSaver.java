@@ -98,6 +98,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	private final MongoCheckpointDatabase managedDatabase;
 	private final MongoCheckpointStorage managedStorage;
 	private final String legacySnapshot;
+	private final boolean writesBareFormat;
 
 	/**
 	 * Protected constructor for MongoSaver.
@@ -143,6 +144,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		this.legacySnapshot = snapshot;
 		this.managedDatabase = snapshot == null ? null : new MongoCheckpointDatabase(client, databaseName);
 		this.managedStorage = snapshot == null ? null : new MongoCheckpointStorage(this, managedDatabase, null);
+		this.writesBareFormat = !(supported && snapshot == null);
 		Runtime.getRuntime().addShutdownHook(new Thread(client::close));
 	}
 
@@ -174,7 +176,12 @@ public class MongoSaver implements ManagedCheckpointSaver {
 			 ObjectOutputStream oos = new ObjectOutputStream(baos)) {
 			oos.writeInt(checkpoints.size());
 			for (Checkpoint checkpoint : checkpoints) {
-				checkpointSerializer.writeBare(checkpoint, oos);
+				if (writesBareFormat) {
+					checkpointSerializer.writeBare(checkpoint, oos);
+				}
+				else {
+					checkpointSerializer.write(checkpoint, oos);
+				}
 			}
 			oos.flush();
 			byte[] bytes = baos.toByteArray();
