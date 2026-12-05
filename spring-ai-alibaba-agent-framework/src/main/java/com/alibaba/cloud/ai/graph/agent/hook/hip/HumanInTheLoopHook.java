@@ -33,7 +33,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy.Decision;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
-import com.alibaba.cloud.ai.graph.state.RemoveByHash;
+import com.alibaba.cloud.ai.graph.state.AppenderChannel;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -154,7 +154,10 @@ public class HumanInTheLoopHook extends ModelHook implements AsyncNodeActionWith
 		}
 		List<Object> updates = new ArrayList<>();
 		if (edited) {
-			updates.add(new RemoveByHash<>(assistantMessage));
+			// The same hash can belong to an earlier assistant turn.
+			int pendingIndex = state.<List<Message>>value("messages").orElse(List.of()).lastIndexOf(assistantMessage);
+			updates.add((AppenderChannel.RemoveIdentifier<Message>)
+					(message, atIndex) -> Integer.compare(atIndex, pendingIndex));
 			updates.add(AssistantMessage.builder().parts(parts).properties(assistantMessage.getMetadata()).build());
 		}
 		if (!settled.isEmpty()) {
