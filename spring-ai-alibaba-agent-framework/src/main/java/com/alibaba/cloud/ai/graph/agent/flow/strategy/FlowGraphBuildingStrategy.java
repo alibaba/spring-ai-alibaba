@@ -24,7 +24,6 @@ import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.FlowAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
-import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
 import java.util.HashMap;
@@ -96,7 +95,9 @@ public interface FlowGraphBuildingStrategy {
 				}
 			}
 
-			keyStrategyMap.put("messages", new MessageIdStrategy());
+			// Append every turn, but treat a nested flow's full history as a snapshot and
+			// append only its new suffix.
+			keyStrategyMap.put("messages", new MessageAppendStrategy());
 
 			return keyStrategyMap;
 		};
