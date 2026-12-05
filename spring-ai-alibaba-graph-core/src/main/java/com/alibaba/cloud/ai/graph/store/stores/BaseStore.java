@@ -41,6 +41,8 @@ import java.util.Objects;
  */
 public abstract class BaseStore implements Store {
 
+	private static final ObjectMapper STORE_KEY_MAPPER = new ObjectMapper();
+
 	/**
 	 * Validates the putItem parameters.
 	 * @param item the item to validate
@@ -123,7 +125,7 @@ public abstract class BaseStore implements Store {
 			Map<String, Object> keyData = new HashMap<>();
 			keyData.put("namespace", namespace);
 			keyData.put("key", key);
-			return Base64.getEncoder().encodeToString(new ObjectMapper().writeValueAsBytes(keyData));
+			return Base64.getEncoder().encodeToString(STORE_KEY_MAPPER.writeValueAsBytes(keyData));
 		}
 		catch (Exception e) {
 			throw new RuntimeException("Failed to create store key", e);
@@ -139,7 +141,7 @@ public abstract class BaseStore implements Store {
 	protected Object[] parseStoreKey(String storeKey) {
 		try {
 			byte[] decoded = Base64.getDecoder().decode(storeKey);
-			Map<String, Object> keyData = new ObjectMapper().readValue(decoded, Map.class);
+			Map<String, Object> keyData = STORE_KEY_MAPPER.readValue(decoded, Map.class);
 			List<String> namespace = (List<String>) keyData.get("namespace");
 			String key = (String) keyData.get("key");
 			return new Object[] { namespace, key };
