@@ -88,6 +88,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	private final LocalCheckpointSupport managed;
 	private final FileCheckpointDatabase bridgeDatabase;
 	private final String legacySnapshot;
+	private final boolean bareFormat;
 
 	private final CheckPointSerializer serializer;
 
@@ -143,6 +144,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		this.legacySnapshot = snapshot;
 		this.managed = snapshot == null ? null
 				: new LocalCheckpointSupport(this, bridgeDatabase, stateSerializer, this::legacyThread);
+		this.bareFormat = resolveBareFormat();
 	}
 
 	/**
@@ -281,7 +283,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(temporary))) {
 				out.writeInt(checkpoints.size());
 				for (Checkpoint checkpoint : checkpoints) {
-					serializer.writeBare(checkpoint, out);
+					serializer.write(checkpoint, out, bareFormat);
 				}
 			}
 			try {
@@ -293,6 +295,44 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		}
 		finally {
 			Files.deleteIfExists(temporary);
+		}
+	}
+
+	/**
+	 * Resolves the storage layout of this directory once, when the saver is created. The
+	 * cutover is one-way, so the layout cannot change under a live instance. A directory whose
+	 * cutover mode is still compatibility, or that holds any checkpoint written in the
+	 * published bare layout, keeps that layout so a released 2.1.0.0 reader never sees a
+	 * versioned record. A directory with no released history is written as checkpoint-v1.
+	 */
+	private boolean resolveBareFormat() {
+		if (bridgeDatabase != null) {
+			return legacySnapshot != null;
+		}
+		try (var files = Files.list(targetFolder)) {
+			return files.filter(FileSystemSaver::isReleasedCheckpointFile)
+				.anyMatch(FileSystemSaver::holdsBareRecord);
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot inspect the checkpoint directory", ex);
+		}
+	}
+
+	private static boolean holdsBareRecord(Path file) {
+		try {
+			if (Files.size(file) == 0) {
+				return false;
+			}
+			try (ObjectInputStream in = new ObjectInputStream(Files.newInputStream(file))) {
+				if (in.readInt() == 0) {
+					return false;
+				}
+				in.readUTF();
+				return !CheckPointSerializer.isVersionedNodeTag(in.readUnsignedByte());
+			}
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException("Cannot inspect checkpoint file " + file, ex);
 		}
 	}
 

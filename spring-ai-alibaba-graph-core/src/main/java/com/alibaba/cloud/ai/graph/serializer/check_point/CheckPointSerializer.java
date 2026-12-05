@@ -52,6 +52,24 @@ public class CheckPointSerializer implements NullableObjectSerializer<Checkpoint
 		stateSerializer.writeData(state, out);
 	}
 
+	/**
+	 * Writes the record in the requested storage layout: the published bare layout when
+	 * {@code bareFormat} is set, the versioned layout otherwise. Both are readable by
+	 * {@link #read}.
+	 */
+	public void write(Checkpoint checkpoint, ObjectOutput out, boolean bareFormat) throws IOException {
+		if (bareFormat) {
+			writeBare(checkpoint, out);
+			return;
+		}
+		write(checkpoint, out);
+	}
+
+	/** Returns whether the given record node tag denotes the versioned storage layout. */
+	public static boolean isVersionedNodeTag(int nodeTag) {
+		return nodeTag == VERSIONED_NODE_ID;
+	}
+
 	@Override
 	public Checkpoint read(ObjectInput in) throws IOException, ClassNotFoundException {
 		var id = in.readUTF();
