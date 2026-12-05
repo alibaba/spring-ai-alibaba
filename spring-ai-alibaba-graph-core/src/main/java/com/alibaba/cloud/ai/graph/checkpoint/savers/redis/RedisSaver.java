@@ -644,6 +644,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 				// Add Checkpoint
 				checkpoints.push(checkpoint);
 			}
+			retainLatestCheckpoints(checkpoints, config);
 
 			String content = serializePublishedCheckpoints(checkpoints);
 			RBucket<String> bucket = redisson.getBucket(contentKey);
