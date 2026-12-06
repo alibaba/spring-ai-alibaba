@@ -17,34 +17,36 @@ package com.alibaba.cloud.ai.graph.agent.extension.tools.filesystem;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The {@code glob} tool description advertises a leading-slash pattern
  * ({@code /src/**\/*.xml}, "find all XML files under /src") as one of its examples. A path
- * produced by that form is only ever matched against the process working directory and
+ * produced by that form is only matched against the process working directory and
  * absolute paths, so the documented example cannot match anything unless the working
  * directory is the filesystem root itself.
  */
 class GlobToolPatternMatchingTest {
 
 	/**
-	 * A pattern whose first segment is the working directory's own first segment must
-	 * behave the same as the iterating form documented for relative patterns.
+	 * The documented example has to find files below the working directory, the same way
+	 * the relative form does.
 	 */
 	@Test
 	void documentedLeadingSlashPatternResolvesAgainstWorkingDirectory() throws Exception {
-		Path fixture = Path.of("target", "saa-glob-fixture");
-		Files.createDirectories(fixture);
-		Path xml = Files.writeString(fixture.resolve("documented-form.xml"), "<root/>");
+		Path base = Files.createTempDirectory(Path.of("target"), "glob-documented");
+		Path xml = Files.writeString(Files.createDirectories(base.resolve("src").resolve("main"))
+				.resolve("documented-form.xml"), "<root/>");
 
-		String result = new GlobTool().apply("/target/saa-glob-fixture/*.xml", null);
+		String result = new GlobTool().apply("/src/main/*.xml", base);
 
-		assertTrue(result.contains(xml.getFileName().toString()),
-				() -> "the documented '/...' pattern matched nothing. Tool returned: " + result);
+		assertMatched(result, xml);
 	}
 
 	/**
@@ -52,14 +54,55 @@ class GlobToolPatternMatchingTest {
 	 */
 	@Test
 	void recursivePatternStillMatches() throws Exception {
-		Path fixture = Path.of("target", "saa-glob-fixture");
-		Files.createDirectories(fixture);
-		Path xml = Files.writeString(fixture.resolve("recursive-form.xml"), "<root/>");
+		Path base = Files.createTempDirectory(Path.of("target"), "glob-recursive");
+		Path xml = Files.writeString(Files.createDirectories(base.resolve("src").resolve("main"))
+				.resolve("recursive-form.xml"), "<root/>");
 
-		String result = new GlobTool().apply("**/recursive-form.xml", null);
+		String result = new GlobTool().apply("**/recursive-form.xml", base);
 
-		assertTrue(result.contains(xml.getFileName().toString()),
-				() -> "the documented '**' pattern stopped matching. Tool returned: " + result);
+		assertMatched(result, xml);
+	}
+
+	/**
+	 * A pattern that already matched as an absolute path keeps that meaning: it may not
+	 * also pick up files that only its working-directory reading would reach.
+	 */
+	@Test
+	void absolutePatternKeepsItsAbsoluteMeaning() throws Exception {
+		Path base = Files.createTempDirectory(Path.of("target"), "glob-absolute").toAbsolutePath();
+		// Windows absolute paths carry a drive letter, so a '/'-prefixed pattern never
+		// matches one and both readings can never be in play at the same time.
+		assumeTrue(base.getRoot().toString().replace('\\', '/').equals("/"),
+				"the absolute and working-directory readings only overlap on a '/'-rooted platform");
+		Path direct = Files.writeString(Files.createDirectories(base.resolve("src")).resolve("direct.xml"), "<root/>");
+
+		// Its relative form repeats the working directory's own segments, so only the
+		// working-directory reading of the pattern can reach it.
+		Path mirroredDir = base;
+		for (Path segment : base) {
+			mirroredDir = mirroredDir.resolve(segment.toString());
+		}
+		Path mirrored = Files.writeString(Files.createDirectories(mirroredDir.resolve("src"))
+				.resolve("broadened.xml"), "<root/>");
+
+		String result = new GlobTool().apply(base.toString().replace('\\', '/') + "/src/*.xml", base);
+
+		assertMatched(result, direct);
+		assertFalse(result.contains(mirrored.getFileName().toString()),
+				() -> "the absolute pattern also picked up its working-directory reading: " + result);
+	}
+
+	/**
+	 * The no-match message quotes the pattern back, so containing the expected file name
+	 * proves nothing; the returned path itself has to be compared.
+	 */
+	private static void assertMatched(String result, Path expected) {
+		assertFalse(result.startsWith("No files found matching pattern"),
+				() -> "the pattern matched nothing. Tool returned: " + result);
+		Path normalized = expected.toAbsolutePath().normalize();
+		assertTrue(result.lines().map(Paths::get).map(path -> path.toAbsolutePath().normalize())
+				.anyMatch(normalized::equals),
+				() -> "expected " + normalized + " in result: " + result);
 	}
 
 }
