@@ -24,7 +24,9 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback.Feedb
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 
@@ -121,6 +123,32 @@ class HumanInTheLoopHookTest {
 		AssistantMessage edited = assertInstanceOf(AssistantMessage.class, messages.get(3));
 		assertEquals(List.of(toolCall("BB", EDITED_ARGUMENTS)), edited.getToolCalls());
 		assertFalse(messages.contains(pending));
+	}
+
+	@Test
+	void editedFeedbackCheckpointWriteCanReplayAgainstLongerParentHistory() throws Exception {
+		UserMessage earlierUser = new UserMessage("Earlier request");
+		AssistantMessage earlier = assistant(toolCall("booking", ORIGINAL_ARGUMENTS));
+		UserMessage currentUser = new UserMessage("Current request");
+		AssistantMessage pending = assistant(toolCall("booking", ORIGINAL_ARGUMENTS));
+		OverAllState child = state(List.of(currentUser, pending));
+		OverAllState parent = state(List.of(earlierUser, earlier, currentUser, pending));
+
+		var updates = hook.afterModel(child,
+				feedbackConfig(child, feedback("booking", FeedbackResult.EDITED, EDITED_ARGUMENTS))).join();
+		var write = CheckpointWrite.encode(updates);
+		assertTrue(write.containsKey("operations"));
+		var serializer = new SpringAIJacksonStateSerializer(OverAllState::new);
+		var restoredWrite = serializer.dataFromBytes(serializer.dataToBytes(write));
+		parent.updateState(CheckpointWrite.decode(restoredWrite));
+
+		List<Message> messages = messages(parent);
+		assertEquals(4, messages.size());
+		assertSame(earlierUser, messages.get(0));
+		assertSame(earlier, messages.get(1));
+		assertSame(currentUser, messages.get(2));
+		AssistantMessage edited = assertInstanceOf(AssistantMessage.class, messages.get(3));
+		assertEquals(List.of(toolCall("booking", EDITED_ARGUMENTS)), edited.getToolCalls());
 	}
 
 	@Test
