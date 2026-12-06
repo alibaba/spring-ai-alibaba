@@ -60,6 +60,11 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 		try {
 			Path basePathObj = Paths.get(System.getProperty("user.dir"));
 			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+			// The documented form '/src/**/*.xml' means "under src of the working
+			// directory". Compile the pattern without the leading separator so it also
+			// matches relative paths, instead of matching only when the root is '/'.
+			PathMatcher rootedMatcher = pattern.length() > 1 && pattern.startsWith("/")
+					? FileSystems.getDefault().getPathMatcher("glob:" + pattern.substring(1)) : null;
 
 			List<String> matchedFiles = new ArrayList<>();
 
@@ -67,7 +72,8 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 				paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
 						.filter(path -> {
 							Path relativePath = basePathObj.relativize(path);
-							return matcher.matches(relativePath) || matcher.matches(path);
+							return matcher.matches(relativePath) || matcher.matches(path)
+									|| (rootedMatcher != null && rootedMatcher.matches(relativePath));
 						})
 						.forEach(path -> matchedFiles.add(path.toString()));
 			}
