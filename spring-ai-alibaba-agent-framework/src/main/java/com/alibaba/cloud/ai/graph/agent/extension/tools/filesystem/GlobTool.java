@@ -31,7 +31,6 @@ import java.util.stream.Stream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
-import java.util.function.Predicate;
 
 /**
  * Tool for finding files matching a glob pattern.
@@ -74,16 +73,26 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 			PathMatcher rootedMatcher = pattern.length() > 1 && pattern.startsWith("/")
 					? FileSystems.getDefault().getPathMatcher("glob:" + pattern.substring(1)) : null;
 
-			List<String> matchedFiles = collect(basePathObj,
-					path -> matcher.matches(basePathObj.relativize(path)) || matcher.matches(path));
-			// A pattern that already matched as an absolute path keeps exactly that
-			// meaning; reading it a second way would widen an existing result set. Only a
-			// pattern that matched nothing that way is read relative to the working
-			// directory.
-			if (matchedFiles.isEmpty() && rootedMatcher != null) {
-				PathMatcher relativeMatcher = rootedMatcher;
-				matchedFiles = collect(basePathObj, path -> relativeMatcher.matches(basePathObj.relativize(path)));
+			List<String> absoluteMatches = new ArrayList<>();
+			List<String> relativeMatches = new ArrayList<>();
+			try (Stream<Path> paths = Files.walk(basePathObj)) {
+				paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).forEach(path -> {
+					Path relativePath = basePathObj.relativize(path);
+					if (matcher.matches(relativePath) || matcher.matches(path)) {
+						absoluteMatches.add(path.toString());
+					}
+					else if (rootedMatcher != null && rootedMatcher.matches(relativePath)) {
+						relativeMatches.add(path.toString());
+					}
+				});
 			}
+
+			// A pattern that already matched as an absolute path keeps exactly that
+			// meaning; reading it a second way would widen an existing result set. The
+			// working-directory reading is only used when the first one matched nothing,
+			// and both candidate sets are collected in the single walk above so a fallback
+			// never costs a second traversal.
+			List<String> matchedFiles = absoluteMatches.isEmpty() ? relativeMatches : absoluteMatches;
 
 			if (matchedFiles.isEmpty()) {
 				return "No files found matching pattern: " + pattern;
@@ -94,16 +103,6 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 		catch (IOException e) {
 			return "Error searching for files: " + e.getMessage();
 		}
-	}
-
-	private static List<String> collect(Path basePathObj, Predicate<Path> filter) throws IOException {
-		List<String> matchedFiles = new ArrayList<>();
-		try (Stream<Path> paths = Files.walk(basePathObj)) {
-			paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-					.filter(filter)
-					.forEach(path -> matchedFiles.add(path.toString()));
-		}
-		return matchedFiles;
 	}
 
 	public static ToolCallback createGlobToolCallback(String description) {
