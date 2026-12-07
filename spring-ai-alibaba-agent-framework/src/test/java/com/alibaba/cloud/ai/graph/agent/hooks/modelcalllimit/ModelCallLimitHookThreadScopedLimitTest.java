@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -88,6 +89,28 @@ class ModelCallLimitHookThreadScopedLimitTest {
 		OverAllState newExecution = new OverAllState(new HashMap<>(Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "exec-2")));
 		newExecution.updateState(afterFirstCall);
 		assertDoesNotThrow(() -> hook.beforeModel(newExecution, config));
+	}
+
+	@Test
+	void endBehaviorExposesLimitMessageWhenAgentHasOutputKey() throws Exception {
+		ModelCallLimitHook hook = ModelCallLimitHook.builder()
+			.threadLimit(1)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.END)
+			.build();
+		ReactAgent agent = ReactAgent.builder()
+			.name("model-call-limit-output-key")
+			.model(fixedModel())
+			.hooks(List.of(hook))
+			.saver(new MemorySaver())
+			.outputKey("answer")
+			.build();
+		RunnableConfig config = config("model-limit-output-key");
+
+		assertEquals("done", agent.call("first", config).getText());
+
+		// the restored output key still holds "done"; the limit message must replace it
+		String limited = agent.call("second", config).getText();
+		assertTrue(limited.contains("Model call limits exceeded"), limited);
 	}
 
 	private static ReactAgent agent(ModelCallLimitHook hook) {

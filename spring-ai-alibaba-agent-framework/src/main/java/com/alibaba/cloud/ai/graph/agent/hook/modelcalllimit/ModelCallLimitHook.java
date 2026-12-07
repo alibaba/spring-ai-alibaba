@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
@@ -38,7 +39,8 @@ import java.util.concurrent.CompletableFuture;
  * terminate the agent when specified limits are reached. The run limit counts model
  * calls in the current agent invocation. The thread limit counts model calls across
  * invocations that share the same thread and requires the agent to be configured with a
- * saver so state is restored. Different agents and hooks do not share counters.
+ * saver so state is restored. Counters are keyed by agent name and hook name, and
+ * ReactAgent sets that agent name on its hooks, so agents do not share counters.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {
@@ -83,15 +85,7 @@ public class ModelCallLimitHook extends ModelHook {
 			}
 			else if (exitBehavior == ExitBehavior.END) {
 				// Add message indicating limit was exceeded and jump to end.
-				String message = buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit);
-
-				List<Message> messages = new ArrayList<>();
-				messages.add(new AssistantMessage(message));
-
-				Map<String, Object> updates = new HashMap<>();
-				updates.put("messages", messages);
-				updates.put("jump_to", JumpTo.end);
-				return CompletableFuture.completedFuture(updates);
+				return CompletableFuture.completedFuture(limitExceededUpdates(threadCount, runCount));
 			}
 		}
 
@@ -135,10 +129,26 @@ public class ModelCallLimitHook extends ModelHook {
 					(int) Math.min(runCount, Integer.MAX_VALUE), threadLimit, runLimit);
 		}
 
-		String message = buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit);
+		return limitExceededUpdates(threadCount, runCount);
+	}
+
+	private Map<String, Object> limitExceededUpdates(long threadCount, long runCount) {
+		AssistantMessage answer = new AssistantMessage(
+				buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit));
+
+		List<Message> messages = new ArrayList<>();
+		messages.add(answer);
+
 		Map<String, Object> updates = new HashMap<>();
-		updates.put("messages", List.of(new AssistantMessage(message)));
+		updates.put("messages", messages);
 		updates.put("jump_to", JumpTo.end);
+		// Same as ToolCallLimitHook: ReactAgent#extractAssistantMessage prefers the configured
+		// output key, so a state restored from a checkpoint would otherwise still expose the
+		// previous invocation's answer instead of the limit message.
+		ReactAgent agent = getAgent();
+		if (agent != null && agent.getOutputKey() != null && !agent.getOutputKey().isEmpty()) {
+			updates.put(agent.getOutputKey(), answer);
+		}
 		return updates;
 	}
 
