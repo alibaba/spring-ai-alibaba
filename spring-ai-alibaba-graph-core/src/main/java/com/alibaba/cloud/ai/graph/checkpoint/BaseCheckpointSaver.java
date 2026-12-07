@@ -25,6 +25,12 @@ import java.util.Optional;
 import static java.util.Optional.ofNullable;
 
 public interface BaseCheckpointSaver {
+
+	/**
+	 * Thread used when a {@link RunnableConfig} carries no thread id. Every such call
+	 * reads and writes the same checkpoints, so applications serving more than one
+	 * conversation must set {@link RunnableConfig#threadId()} explicitly.
+	 */
 	String THREAD_ID_DEFAULT = "$default";
 	String CHECKPOINTS_NUM_RETAINED = "checkpoints.numRetained";
 

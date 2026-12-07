@@ -25,6 +25,7 @@ import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -39,14 +40,25 @@ public final class LocalCheckpointSupport implements KeyValueCheckpointStorage.O
 
 	private final BiFunction<CheckpointKeyValueDatabase.Txn, String, LegacyThread> legacy;
 
+	private final Function<RunnableConfig, String> threadName;
+
 	private final KeyValueCheckpointStorage inline;
 
 	public LocalCheckpointSupport(BaseCheckpointSaver saver, LocalCheckpointDatabase database,
 			StateSerializer serializer, BiFunction<CheckpointKeyValueDatabase.Txn, String, LegacyThread> legacy) {
+		this(saver, database, serializer, legacy,
+				config -> config.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT));
+	}
+
+	/** Lets the saver decide which thread a configuration addresses. */
+	public LocalCheckpointSupport(BaseCheckpointSaver saver, LocalCheckpointDatabase database,
+			StateSerializer serializer, BiFunction<CheckpointKeyValueDatabase.Txn, String, LegacyThread> legacy,
+			Function<RunnableConfig, String> threadName) {
 		this.saver = saver;
 		this.database = database;
 		this.serializer = serializer;
 		this.legacy = legacy;
+		this.threadName = threadName;
 		this.inline = new KeyValueCheckpointStorage(this, database, null);
 	}
 
@@ -83,7 +95,7 @@ public final class LocalCheckpointSupport implements KeyValueCheckpointStorage.O
 
 	@Override
 	public String threadName(RunnableConfig config) {
-		return config.threadId().orElse(BaseCheckpointSaver.THREAD_ID_DEFAULT);
+		return threadName.apply(config);
 	}
 
 	@Override

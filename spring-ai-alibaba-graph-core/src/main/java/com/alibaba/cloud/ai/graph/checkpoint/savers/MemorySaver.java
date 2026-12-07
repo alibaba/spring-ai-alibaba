@@ -36,17 +36,24 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.IntStream;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static java.lang.String.format;
 
 public class MemorySaver implements ManagedCheckpointSaver {
 
+	private static final Logger log = LoggerFactory.getLogger(MemorySaver.class);
+
 	final Map<String, LinkedList<Checkpoint>> _checkpointsByThread = new HashMap<>();
 	private final ReentrantLock _lock = new ReentrantLock();
+
+	private final AtomicBoolean defaultThreadReported = new AtomicBoolean();
 
 	private final LocalCheckpointSupport managed;
 
@@ -59,7 +66,25 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 	private MemorySaver(Builder builder) {
 		this.managed = builder.managedCheckpoints ? new LocalCheckpointSupport(this, new MemoryCheckpointDatabase(),
-				builder.stateSerializer(), (tx, thread) -> null) : null;
+				builder.stateSerializer(), (tx, thread) -> null, this::threadName) : null;
+	}
+
+	/**
+	 * Resolves the thread a configuration addresses. Calls without a thread id share
+	 * {@link #THREAD_ID_DEFAULT}, so the first one is reported once per saver.
+	 */
+	private String threadName(RunnableConfig config) {
+		var threadId = config.threadId();
+		if (threadId.isPresent()) {
+			return threadId.get();
+		}
+		if (defaultThreadReported.compareAndSet(false, true)) {
+			log.warn("RunnableConfig has no threadId, so MemorySaver keeps its checkpoints under the shared thread '{}'. "
+					+ "Every call without a threadId reads and replaces the same checkpoints. "
+					+ "Set RunnableConfig.threadId to keep conversations apart. "
+					+ "This is logged once for each MemorySaver.", THREAD_ID_DEFAULT);
+		}
+		return THREAD_ID_DEFAULT;
 	}
 
 	/**
@@ -137,9 +162,9 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 	protected final <T> T loadOrInitCheckpoints(RunnableConfig config,
 			TryFunction<LinkedList<Checkpoint>, T, Exception> transformer) throws Exception {
+		var threadId = threadName(config);
 		_lock.lock();
 		try {
-			var threadId = config.threadId().orElse(THREAD_ID_DEFAULT);
 			return transformer.tryApply(loadedCheckpoints(config, _checkpointsByThread.computeIfAbsent(threadId, k -> new LinkedList<>())));
 
 		}
@@ -227,7 +252,7 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 		return loadOrInitCheckpoints(config, checkpoints -> {
 
-			var threadId = config.threadId().orElse(THREAD_ID_DEFAULT);
+			var threadId = threadName(config);
 
 			var tag = new Tag(threadId, remove(threadId));
 
