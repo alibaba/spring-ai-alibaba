@@ -70,6 +70,7 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -182,6 +183,65 @@ class AgentScopeAgentTest {
 				}
 			});
 			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+		}
+
+		@Test
+		@DisplayName("invoke does not duplicate input message in state messages")
+		void invoke_doesNotDuplicateInputMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			assertEquals(2, messages.size(), "Expected [UserMessage, AssistantMessage], got: " + messages);
+			UserMessage first = assertInstanceOf(UserMessage.class, messages.get(0));
+			assertEquals("Hello", first.getText());
+			AssistantMessage second = assertInstanceOf(AssistantMessage.class, messages.get(1));
+			assertEquals(MOCK_RESPONSE_TEXT, second.getText());
+		}
+
+		@Test
+		@DisplayName("invoke with returnReasoningContents does not copy input messages")
+		void invoke_withReturnReasoningContents_doesNotCopyInputMessages() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			long userCount = messages.stream().filter(UserMessage.class::isInstance).count();
+			assertEquals(1, userCount, "Expected exactly 1 UserMessage, got: " + messages);
+			assertEquals("Hello", messages.get(0).getText());
+			AssistantMessage last = assertInstanceOf(AssistantMessage.class, messages.get(messages.size() - 1));
+			assertEquals(MOCK_RESPONSE_TEXT, last.getText());
+		}
+
+		@Test
+		@DisplayName("invoke with includeContents=false does not leak rendered instruction into state messages")
+		void invoke_withIncludeContentsFalse_doesNotLeakInstruction() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.includeContents(false)
+					.instruction("Summarize: {input}")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke(
+					Map.of("input", "Hello", "messages", List.of(new UserMessage("Hello"))),
+					RunnableConfig.builder().build());
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			assertFalse(messages.stream().anyMatch(m -> "Summarize: Hello".equals(m.getText())),
+					"Rendered instruction should not leak into state messages, got: " + messages);
 		}
 	}
 
@@ -571,9 +631,13 @@ class AgentScopeAgentTest {
 			assertTrue(finalState.value("messages").isPresent(), "Final state should contain messages");
 			@SuppressWarnings("unchecked")
 			List<Message> messages = (List<Message>) finalState.value("messages").get();
-			assertTrue(messages.size() >= 4,
-					"Checkpoint should restore first turn; expect >=4 messages (user1, asst1, user2, asst2), got: "
+			assertEquals(4, messages.size(),
+					"Checkpoint should restore first turn; expect 4 messages (user1, asst1, user2, asst2), got: "
 							+ messages.size());
+			assertInstanceOf(UserMessage.class, messages.get(0));
+			assertInstanceOf(AssistantMessage.class, messages.get(1));
+			assertInstanceOf(UserMessage.class, messages.get(2));
+			assertInstanceOf(AssistantMessage.class, messages.get(3));
 		}
 	}
 }

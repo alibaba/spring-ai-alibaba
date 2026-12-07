@@ -27,7 +27,6 @@ import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.Node;
-import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
@@ -436,33 +435,23 @@ public class AgentScopeAgent extends BaseAgent {
 							allMessages.add(m);
 						}
 
-						if (allMessages.isEmpty()) {
-							logger.debug("No valid messages from isLastEvents, skipping done state build");
+						List<Message> newMessages = new ArrayList<>(
+								allMessages.subList(messages.size(), allMessages.size()));
+						if (newMessages.isEmpty()) {
+							logger.debug("No valid new messages from isLastEvents, skipping done state build");
 							return Flux.just(GraphResponse.done(stateForUpdate));
 						}
 
-						Message lastResultMessage = allMessages.get(allMessages.size() - 1);
+						Message lastResultMessage = newMessages.get(newMessages.size() - 1);
 						if (!"messages".equals(outputKey)) {
 							doneState.put(outputKey, lastResultMessage);
 							// If outputKey is not "messages" and messages is not already in doneState,
 							// make sure messages updated for consistent context for next agent node.
 						}
 						if (!returnReasoningContents) {
-							Message firstUserOrInstruction = null;
-							for (Message m : allMessages) {
-								if (m instanceof UserMessage || m instanceof AgentInstructionMessage) {
-									firstUserOrInstruction = m;
-									break;
-								}
-							}
-							List<Message> resultMessages = new ArrayList<>();
-							if (firstUserOrInstruction != null && firstUserOrInstruction != lastResultMessage) {
-								resultMessages.add(firstUserOrInstruction);
-							}
-							resultMessages.add(lastResultMessage);
-							doneState.put("messages", resultMessages);
+							doneState.put("messages", List.of(lastResultMessage));
 						} else {
-							doneState.put("messages", allMessages);
+							doneState.put("messages", newMessages);
 						}
 
 						// Flatten stateForUpdate (updated by tools via ToolContextHelper) into doneState
