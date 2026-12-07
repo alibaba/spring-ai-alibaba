@@ -93,7 +93,7 @@ public class NacosA2aOperationService {
 		String url = agentCard.getUrl();
 		if (StringUtils.hasText(url)) {
 			try {
-				String path = URI.create(url).getPath();
+				String path = URI.create(url).getRawPath();
 				if (StringUtils.hasText(path)) {
 					return path;
 				}

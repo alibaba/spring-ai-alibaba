@@ -67,6 +67,21 @@ class NacosA2aOperationServiceTest {
 		assertThat(endpointCaptor.getValue().getPath()).isEqualTo("/a2a");
 	}
 
+	@Test
+	void registerAgentKeepsEscapedCharactersInCardUrlPath() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		A2aServerProperties serverProperties = createServerProperties();
+		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
+				serverProperties, new NacosA2aRegistryProperties());
+
+		AgentCard card = createAgentCard("weather", "http://127.0.0.1:8080/a2a/acme%2Fweather%20cn");
+		service.registerAgent(card);
+
+		ArgumentCaptor<AgentEndpoint> endpointCaptor = ArgumentCaptor.forClass(AgentEndpoint.class);
+		verify(a2aService).registerAgentEndpoint(eq("weather"), endpointCaptor.capture());
+		assertThat(endpointCaptor.getValue().getPath()).isEqualTo("/a2a/acme%2Fweather%20cn");
+	}
+
 	private static A2aServerProperties createServerProperties() {
 		A2aServerProperties props = new A2aServerProperties();
 		props.setAddress("127.0.0.1");
