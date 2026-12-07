@@ -16,7 +16,11 @@
 
 package com.alibaba.cloud.ai.a2a.registry.nacos.discovery;
 
+import java.lang.reflect.Field;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.a2a.spec.AgentCapabilities;
 import io.a2a.spec.AgentCard;
@@ -45,6 +49,28 @@ class NacosAgentCardWrapperTest {
 		NacosAgentCardWrapper wrapper = new NacosAgentCardWrapper(agentCard);
 
 		assertThat(wrapper.url()).isEqualTo("http://localhost:8081");
+	}
+
+	@Test
+	void urlShouldNotThrowWhenPollingIndexOverflows() throws Exception {
+		List<AgentInterface> interfaces = List.of(new AgentInterface("JSONRPC", "http://localhost:8081"),
+				new AgentInterface("JSONRPC", "http://localhost:8082"),
+				new AgentInterface("JSONRPC", "http://localhost:8083"));
+		AgentCard agentCard = createAgentCard("JSONRPC", interfaces);
+		NacosAgentCardWrapper wrapper = new NacosAgentCardWrapper(agentCard);
+
+		Field pollingIndexField = NacosAgentCardWrapper.class.getDeclaredField("pollingIndex");
+		pollingIndexField.setAccessible(true);
+		((AtomicInteger) pollingIndexField.get(wrapper)).set(Integer.MAX_VALUE);
+
+		Set<String> seenUrls = new HashSet<>();
+		for (int i = 0; i < 6; i++) {
+			String url = wrapper.url();
+			assertThat(url).isIn("http://localhost:8081", "http://localhost:8082", "http://localhost:8083");
+			seenUrls.add(url);
+		}
+		assertThat(seenUrls).containsExactlyInAnyOrder("http://localhost:8081", "http://localhost:8082",
+				"http://localhost:8083");
 	}
 
 	private AgentCard createAgentCard(String preferredTransport, List<AgentInterface> additionalInterfaces) {
