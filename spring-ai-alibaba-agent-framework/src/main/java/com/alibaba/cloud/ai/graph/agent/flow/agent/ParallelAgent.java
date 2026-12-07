@@ -28,6 +28,7 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.Message;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -381,9 +382,10 @@ public class ParallelAgent extends FlowAgent {
 
 		@Override
 		public Object merge(Map<String, Object> subAgentResults, OverAllState overallState) {
+			// A ReactAgent's output is an AssistantMessage: join its text, not its toString() dump.
 			return subAgentResults.values()
 				.stream()
-				.map(Object::toString)
+				.map(value -> value instanceof Message message ? message.getText() : String.valueOf(value))
 				.reduce("", (a, b) -> a.isEmpty() ? b : a + separator + b);
 		}
 
