@@ -24,12 +24,15 @@ import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 
 import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.core.AppenderBase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,20 +47,59 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MemorySaverDefaultThreadTest {
 
-	private final Logger logger = (Logger) LoggerFactory.getLogger(MemorySaver.class);
+	/**
+	 * Formatted WARN messages logged by {@link MemorySaver}. The test classpath has both
+	 * the Logback and the JUL SLF4J providers, so capture through whichever one SLF4J
+	 * bound instead of assuming Logback.
+	 */
+	private final List<String> warnings = new CopyOnWriteArrayList<>();
 
-	private final ListAppender<ILoggingEvent> warnings = new ListAppender<>();
+	private Runnable stopCapturing;
 
 	@BeforeEach
 	void captureWarnings() {
-		warnings.start();
-		logger.addAppender(warnings);
+		if (LoggerFactory.getLogger(MemorySaver.class) instanceof ch.qos.logback.classic.Logger logger) {
+			AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
+				@Override
+				protected void append(ILoggingEvent event) {
+					if (event.getLevel() == Level.WARN) {
+						warnings.add(event.getFormattedMessage());
+					}
+				}
+			};
+			appender.start();
+			logger.addAppender(appender);
+			stopCapturing = () -> {
+				logger.detachAppender(appender);
+				appender.stop();
+			};
+		}
+		else {
+			java.util.logging.Logger logger = java.util.logging.Logger.getLogger(MemorySaver.class.getName());
+			Handler handler = new Handler() {
+				@Override
+				public void publish(LogRecord record) {
+					if (record.getLevel() == java.util.logging.Level.WARNING) {
+						warnings.add(record.getMessage());
+					}
+				}
+
+				@Override
+				public void flush() {
+				}
+
+				@Override
+				public void close() {
+				}
+			};
+			logger.addHandler(handler);
+			stopCapturing = () -> logger.removeHandler(handler);
+		}
 	}
 
 	@AfterEach
-	void restoreLogger() {
-		logger.detachAppender(warnings);
-		warnings.stop();
+	void stopCapturingWarnings() {
+		stopCapturing.run();
 	}
 
 	@ParameterizedTest
@@ -71,11 +113,8 @@ class MemorySaverDefaultThreadTest {
 
 		assertEquals("first caller", saver.get(second).orElseThrow().getState().get("owner"));
 		assertEquals(1, saver.list(second).size());
-		assertEquals(1, warnings.list.size());
-		assertEquals(Level.WARN, warnings.list.get(0).getLevel());
-		assertTrue(warnings.list.get(0)
-			.getFormattedMessage()
-			.contains("'" + BaseCheckpointSaver.THREAD_ID_DEFAULT + "'"));
+		assertEquals(1, warnings.size());
+		assertTrue(warnings.get(0).contains("'" + BaseCheckpointSaver.THREAD_ID_DEFAULT + "'"));
 	}
 
 	@ParameterizedTest
@@ -84,7 +123,7 @@ class MemorySaverDefaultThreadTest {
 		saver(managed).put(RunnableConfig.builder().build(), checkpoint("one"));
 		saver(managed).put(RunnableConfig.builder().build(), checkpoint("two"));
 
-		assertEquals(2, warnings.list.size());
+		assertEquals(2, warnings.size());
 	}
 
 	@ParameterizedTest
@@ -100,7 +139,7 @@ class MemorySaverDefaultThreadTest {
 		assertTrue(saver.get(bob).isEmpty());
 		assertTrue(saver.list(bob).isEmpty());
 		saver.release(alice);
-		assertTrue(warnings.list.isEmpty());
+		assertTrue(warnings.isEmpty());
 	}
 
 	@ParameterizedTest
@@ -111,7 +150,7 @@ class MemorySaverDefaultThreadTest {
 		graph.invoke(Map.of("input", "first"));
 		graph.invoke(Map.of("input", "second"));
 
-		assertEquals(1, warnings.list.size());
+		assertEquals(1, warnings.size());
 	}
 
 	@ParameterizedTest
@@ -122,7 +161,7 @@ class MemorySaverDefaultThreadTest {
 		graph.invoke(Map.of("input", "first"), RunnableConfig.builder().threadId("alice").build());
 		graph.invoke(Map.of("input", "second"), RunnableConfig.builder().threadId("bob").build());
 
-		assertTrue(warnings.list.isEmpty());
+		assertTrue(warnings.isEmpty());
 	}
 
 	private static MemorySaver saver(boolean managed) {
