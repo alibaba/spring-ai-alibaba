@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.model;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -23,6 +24,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.BiFunction;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -54,8 +56,10 @@ public class TaskTool implements BiFunction<TaskTool.TaskRequest, ToolContext, S
 		ReactAgent subAgent = subAgents.get(request.subagentType);
 
 		try {
-			// Invoke the subagent with the task description
-			AssistantMessage result = subAgent.call(request.description);
+			// Invoke the subagent with the task description on a thread of its own, so it
+			// does not resume the checkpoint of an earlier task (or another user's task).
+			RunnableConfig config = RunnableConfig.builder().threadId("task-" + UUID.randomUUID()).build();
+			AssistantMessage result = subAgent.call(request.description, config);
 
 			// Return the subagent's response
 			return result.getText();

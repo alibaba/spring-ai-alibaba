@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools.task;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -108,7 +109,10 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 
 	private String executeSubAgent(ReactAgent subAgent, String prompt) {
 		try {
-			AssistantMessage result = subAgent.call(prompt);
+			// Run each task on a thread of its own, so a sub-agent with a checkpoint saver
+			// does not resume the context of an earlier task.
+			RunnableConfig config = RunnableConfig.builder().threadId("task-" + UUID.randomUUID()).build();
+			AssistantMessage result = subAgent.call(prompt, config);
 			return result != null ? result.getText() : "Sub-agent returned empty response";
 		}
 		catch (Exception e) {
