@@ -38,8 +38,13 @@ public class PIIDetectors {
 	private static final Pattern MAC_ADDRESS_PATTERN =
 			Pattern.compile("\\b([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})\\b");
 
-	private static final Pattern URL_PATTERN =
-			Pattern.compile("\\bhttps?://[\\w\\-]+(\\.[\\w\\-]+)+[/#?]?.*?\\b");
+	/**
+	 * Matches the whole URL: host, optional port, then path, query and fragment up to
+	 * the next whitespace, without trailing sentence punctuation. Redacting only the
+	 * host would leave tokens and keys in the query string in the clear.
+	 */
+	private static final Pattern URL_PATTERN = Pattern.compile(
+			"\\bhttps?://[\\w\\-]+(?:\\.[\\w\\-]+)+(?::\\d+)?(?:[/?#](?:\\S*[^\\s.,;:!?'\")\\]}>])?)?");
 
 	public static PIIDetector emailDetector() {
 		return content -> {
