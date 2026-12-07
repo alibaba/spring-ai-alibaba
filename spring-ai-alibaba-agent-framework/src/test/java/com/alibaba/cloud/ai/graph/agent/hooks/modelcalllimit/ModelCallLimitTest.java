@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.agent.hooks.modelcalllimit;
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
@@ -58,15 +59,16 @@ public class ModelCallLimitTest {
                 .build();
 
         ReactAgent agent = createAgent(hook, "test-agent", chatModel);
+        RunnableConfig config = RunnableConfig.builder().threadId("test-model-limit-thread").build();
 
         // 第一次调用，执行第二次推理时报错
         assertThrows(ModelCallLimitExceededException.class, () -> {
-            agent.invoke("你好，帮我分两次调用weather工具，查询北京和上海的天气");
+            agent.invoke("你好，帮我分两次调用weather工具，查询北京和上海的天气", config);
         }, "第一次调用应该抛出ModelCallLimitExceededException异常");
 
-        // 第二次调用，正常执行，不受之前影响
-        Optional<OverAllState> result2 = agent.invoke("你好");
-        assertTrue(result2.isPresent(), "第二次调用应该返回结果而不是抛出异常");
+        // 第二次调用，线程预算跨调用持久化，所以会被阻塞
+        assertThrows(ModelCallLimitExceededException.class, () -> agent.invoke("你好", config),
+                "第二次调用应该被线程预算阻塞");
     }
 
     @Test
@@ -77,20 +79,21 @@ public class ModelCallLimitTest {
                 .build();
 
         ReactAgent agent = createAgent(hook, "test-agent", chatModel);
+        RunnableConfig config = RunnableConfig.builder().threadId("test-model-run-limit").build();
 
         // END 之前实现是添加 AssistantMessage 提示模型去中止, 此处用例不验证
         // 第一次调用，正常执行，不受之前影响
-        Optional<OverAllState> result1 = agent.invoke("你好");
+        Optional<OverAllState> result1 = agent.invoke("你好", config);
         assertTrue(result1.isPresent(), "第一次调用应该返回结果而不是抛出异常");
 
         // 第二次调用，正常执行，不会导致异常
         assertDoesNotThrow(() -> {
-            agent.invoke("你好，调用weather工具，查询北京的天气");
+            agent.invoke("你好，调用weather工具，查询北京的天气", config);
         });
 
         // 第三次调用，正常执行，不会导致异常
         assertDoesNotThrow(() -> {
-            agent.invoke("你好，调用weather工具，查询上海的天气");
+            agent.invoke("你好，调用weather工具，查询上海的天气", config);
         });
     }
 

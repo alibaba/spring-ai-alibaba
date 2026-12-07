@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit;
 
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
@@ -33,15 +34,17 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Hook that tracks and limits model call counts.
  *
- * This hook monitors the number of model calls made during agent execution
- * and can terminate the agent when specified limits are reached. It supports
- * both thread-level and run-level call counting with configurable exit behaviors.
+ * This hook monitors the number of model calls made during agent execution and can
+ * terminate the agent when specified limits are reached. The run limit counts model
+ * calls in the current agent invocation. The thread limit counts model calls across
+ * invocations that share the same thread and requires the agent to be configured with a
+ * saver so state is restored. Different agents and hooks do not share counters.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {
 
-	private static final String THREAD_COUNT_KEY = "__model_call_limit_thread_count__";
-	private static final String RUN_COUNT_KEY = "__model_call_limit_run_count__";
+	private static final String THREAD_COUNT_KEY_PREFIX = "__model_call_limit_thread_count__";
+	private static final String RUN_COUNT_KEY_PREFIX = "__model_call_limit_run_count__";
 
 	private final Integer threadLimit;
 	private final Integer runLimit;
@@ -57,35 +60,30 @@ public class ModelCallLimitHook extends ModelHook {
 		return new Builder();
 	}
 
+	private String getThreadCountKey() {
+		return THREAD_COUNT_KEY_PREFIX + getAgentName() + "_" + getName();
+	}
+
+	private String getRunCountKey() {
+		return RUN_COUNT_KEY_PREFIX + getAgentName() + "_" + getName();
+	}
+
 	@Override
 	public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
-
-		// Check if limits are already exceeded (before making the call)
-		boolean threadLimitExceeded = threadLimit != null && threadModelCallCount >= threadLimit;
-		boolean runLimitExceeded = runLimit != null && runModelCallCount >= runLimit;
-
-		if (threadLimitExceeded || runLimitExceeded) {
+		long threadCount = state.<Number>value(getThreadCountKey()).map(Number::longValue).orElse(0L);
+		long runCount = runCount(state);
+		if ((threadLimit != null && threadCount >= threadLimit) || (runLimit != null && runCount >= runLimit)) {
 			if (exitBehavior == ExitBehavior.ERROR) {
 				throw new ModelCallLimitExceededException(
-						threadModelCallCount,
-						runModelCallCount,
+						(int) Math.min(threadCount, Integer.MAX_VALUE),
+						(int) Math.min(runCount, Integer.MAX_VALUE),
 						threadLimit,
 						runLimit
 				);
 			}
 			else if (exitBehavior == ExitBehavior.END) {
-				// Add message indicating limit was exceeded and jump to end
-				String message = buildLimitExceededMessage(
-						threadModelCallCount,
-						runModelCallCount,
-						threadLimit,
-						runLimit
-				);
+				// Add message indicating limit was exceeded and jump to end.
+				String message = buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit);
 
 				List<Message> messages = new ArrayList<>();
 				messages.add(new AssistantMessage(message));
@@ -102,20 +100,49 @@ public class ModelCallLimitHook extends ModelHook {
 
 	@Override
 	public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
+		long threadCount = state.<Number>value(getThreadCountKey()).map(Number::longValue).orElse(0L);
+		long runCount = runCount(state);
+		long proposedThreadCount = threadCount + 1;
+		long proposedRunCount = runCount + 1;
+		// Unreachable today: beforeModel already rejects counts at the limit and this hook adds
+		// exactly one per model call. Kept for symmetry with ToolCallLimitHook so a counter that
+		// ever increments by more than one cannot silently overshoot a configured limit.
+		if ((threadLimit != null && proposedThreadCount > threadLimit)
+				|| (runLimit != null && proposedRunCount > runLimit)) {
+			return CompletableFuture.completedFuture(limitExceeded(proposedThreadCount, proposedRunCount));
+		}
 
-		// Increment counters after the model call in context
-		config.context().put(THREAD_COUNT_KEY, threadModelCallCount + 1);
-		config.context().put(RUN_COUNT_KEY, runModelCallCount + 1);
-
-		return CompletableFuture.completedFuture(Map.of());
+		return CompletableFuture.completedFuture(Map.of(
+				getThreadCountKey(), proposedThreadCount,
+				getRunCountKey(), Map.of("executionId", executionId(state), "count", proposedRunCount)));
 	}
 
-	private String buildLimitExceededMessage(int threadCount, int runCount, Integer threadLimit, Integer runLimit) {
+	private String executionId(OverAllState state) {
+		return state.<String>value(GraphLifecycleListener.EXECUTION_ID_KEY).orElse("");
+	}
+
+	private long runCount(OverAllState state) {
+		Map<?, ?> counter = state.<Map<?, ?>>value(getRunCountKey()).orElse(Map.of());
+		if (executionId(state).equals(counter.get("executionId")) && counter.get("count") instanceof Number count) {
+			return count.longValue();
+		}
+		return 0;
+	}
+
+	private Map<String, Object> limitExceeded(long threadCount, long runCount) {
+		if (exitBehavior == ExitBehavior.ERROR) {
+			throw new ModelCallLimitExceededException((int) Math.min(threadCount, Integer.MAX_VALUE),
+					(int) Math.min(runCount, Integer.MAX_VALUE), threadLimit, runLimit);
+		}
+
+		String message = buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit);
+		Map<String, Object> updates = new HashMap<>();
+		updates.put("messages", List.of(new AssistantMessage(message)));
+		updates.put("jump_to", JumpTo.end);
+		return updates;
+	}
+
+	private String buildLimitExceededMessage(long threadCount, long runCount, Integer threadLimit, Integer runLimit) {
 		List<String> exceededLimits = new ArrayList<>();
 		if (threadLimit != null && threadCount >= threadLimit) {
 			exceededLimits.add(String.format("thread limit (%d/%d)", threadCount, threadLimit));
