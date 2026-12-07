@@ -97,8 +97,50 @@ class FlowGraphBuildingStrategyTest {
 		assertEquals(3, ((List<?>) merged).size(), "replay must not duplicate the restored history");
 	}
 
+	/**
+	 * The nested flow returns the parent's history with one entry edited in place. The
+	 * entry keeps its messageId, so a pure snapshot trim would discard the edit; the merged
+	 * state must carry the new content exactly once.
+	 */
+	@Test
+	void messagesStrategyKeepsAnEditInsideTheNestedFlowSnapshot() {
+		MessageAppendStrategy strategy = new MessageAppendStrategy();
+
+		List<Object> parentMessages = List.of(userMessage("hello", "m-1"),
+				assistantMessage("thinking", "m-2"));
+		List<Object> childFullHistory = List.of(userMessage("hello", "m-1"),
+				assistantMessage("thinking harder", "m-2"), userMessage("continue", "m-3"));
+
+		List<?> merged = (List<?>) strategy.apply(parentMessages, childFullHistory);
+
+		assertEquals(3, merged.size(), "the edited entry must be replaced, not appended");
+		assertEquals("hello", ((UserMessage) merged.get(0)).getText());
+		assertEquals("thinking harder", ((AssistantMessage) merged.get(1)).getText());
+		assertEquals("continue", ((UserMessage) merged.get(2)).getText());
+	}
+
+	/**
+	 * Same-size case: the edit is the whole delta, so nothing may be returned unchanged.
+	 */
+	@Test
+	void messagesStrategyKeepsAnEditWhenTheSnapshotSizeDoesNotChange() {
+		MessageAppendStrategy strategy = new MessageAppendStrategy();
+
+		List<Object> parentMessages = List.of(userMessage("hello", "m-1"), assistantMessage("old", "m-2"));
+		List<Object> childFullHistory = List.of(userMessage("hello", "m-1"), assistantMessage("new", "m-2"));
+
+		List<?> merged = (List<?>) strategy.apply(parentMessages, childFullHistory);
+
+		assertEquals(2, merged.size());
+		assertEquals("new", ((AssistantMessage) merged.get(1)).getText());
+	}
+
 	private static UserMessage userMessage(String text, String id) {
 		return UserMessage.builder().text(text).metadata(Map.of(MessageIdStrategy.MESSAGE_ID, id)).build();
+	}
+
+	private static AssistantMessage assistantMessage(String text, String id) {
+		return AssistantMessage.builder().content(text).properties(Map.of(MessageIdStrategy.MESSAGE_ID, id)).build();
 	}
 
 	@Test
