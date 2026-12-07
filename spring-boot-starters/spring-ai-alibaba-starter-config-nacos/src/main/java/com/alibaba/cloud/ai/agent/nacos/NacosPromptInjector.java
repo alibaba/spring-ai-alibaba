@@ -21,13 +21,18 @@ import com.alibaba.fastjson.JSON;
 
 public class NacosPromptInjector {
 	
+	static String promptDataId(NacosOptions nacosOptions, String promptKey) {
+		return (nacosOptions.isPromptEncrypted() ? "cipher-kms-aes-256-" : "")
+				+ String.format("prompt-%s.json", promptKey);
+	}
+
 	/**
 	 * load promot by prompt key.
 	 */
 	public static PromptVO getPromptByKey(NacosOptions nacosOptions, String promptKey) {
 
 		try {
-			String dataId = (nacosOptions.isPromptEncrypted() ? "cipher-kms-aes-256-" : "") + String.format("prompt-%s.json", promptKey);
+			String dataId = promptDataId(nacosOptions, promptKey);
 			String promptConfig = nacosOptions.getNacosConfigService()
 					.getConfig(dataId, "nacos-ai-meta",
 							3000L);
