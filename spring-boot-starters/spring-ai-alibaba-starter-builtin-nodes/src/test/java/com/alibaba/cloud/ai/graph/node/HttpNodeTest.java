@@ -240,6 +240,40 @@ public class HttpNodeTest {
 	}
 
 	@Test
+	@SuppressWarnings("unchecked")
+	void binaryApplicationResponseWithoutContentDispositionIsStoredAsFile() throws Exception {
+		InputStream is = getClass().getResourceAsStream("/test.png");
+		assertNotNull(is);
+		byte[] fileBytes = is.readAllBytes();
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_TYPE, "application/pdf")
+			.setBody(new okio.Buffer().write(fileBytes)));
+
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/report").toString()).build();
+
+		Map<String, Object> messages = (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+
+		assertTrue(messages.containsKey("files"), "binary application/* body should be stored as a file");
+		List<String> files = (List<String>) messages.get("files");
+		assertArrayEquals(fileBytes, InMemoryFileStorage.get(files.get(0)).getContent());
+		InMemoryFileStorage.clear();
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void utf8ApplicationResponseWithoutContentDispositionStaysText() throws Exception {
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM_VALUE)
+			.setBody("plain text body"));
+
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/text").toString()).build();
+
+		Map<String, Object> messages = (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+
+		assertEquals("plain text body", messages.get("body"));
+	}
+
+	@Test
 	void testBasicAuth() throws Exception {
 		mockWebServer.enqueue(new MockResponse().setBody("OK"));
 

@@ -16,6 +16,8 @@
 package com.alibaba.cloud.ai.graph.node;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -392,8 +394,13 @@ public class HttpNode implements NodeAction {
 					return false;
 				}
 			}
+			// new String(bytes, UTF_8) never throws: it replaces malformed input. Decode
+			// strictly so that a body which is not valid UTF-8 is treated as binary.
 			try {
-				new String((byte[]) Objects.requireNonNull(response.getBody()), StandardCharsets.UTF_8);
+				StandardCharsets.UTF_8.newDecoder()
+					.onMalformedInput(CodingErrorAction.REPORT)
+					.onUnmappableCharacter(CodingErrorAction.REPORT)
+					.decode(ByteBuffer.wrap((byte[]) Objects.requireNonNull(response.getBody())));
 				return false;
 			}
 			catch (Exception ex) {
