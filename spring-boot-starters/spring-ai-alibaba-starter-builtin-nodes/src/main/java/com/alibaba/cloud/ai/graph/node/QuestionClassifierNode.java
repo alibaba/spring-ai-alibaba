@@ -31,7 +31,9 @@ import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,6 +82,8 @@ public class QuestionClassifierNode implements NodeAction {
 			""";
 
 	private static final Pattern VAR_TEMPLATE_PATTERN = Pattern.compile("\\{(\\w+)}");
+
+	private static final Pattern CATEGORY_NAME_PATTERN = Pattern.compile("\"category_name\"\\s*:\\s*\"([^\"]*)\"");
 
 	private final SystemPromptTemplate systemPromptTemplate;
 
@@ -135,8 +139,9 @@ public class QuestionClassifierNode implements NodeAction {
 	public Map<String, Object> apply(OverAllState state) throws Exception {
 		String inputText = state.<String>value(inputTextKey)
 				.orElseThrow(() -> new IllegalArgumentException("Missing classifier input: " + inputTextKey));
-		Map<String, String> renderedCategories = categories.entrySet().stream()
-				.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> renderTemplate(state, e.getValue())));
+		// Keep the declared order of the categories.
+		Map<String, String> renderedCategories = new LinkedHashMap<>();
+		categories.forEach((id, name) -> renderedCategories.put(id, renderTemplate(state, name)));
 		List<String> renderedInstructions = renderTemplates(state, classificationInstructions);
 		if (decisionModel != null) {
 			return classifyWithDecisionModel(state, inputText, renderedCategories, renderedInstructions);
@@ -170,11 +175,7 @@ public class QuestionClassifierNode implements NodeAction {
 				.getOutput()
 				.getText())
 			.orElseThrow(() -> new RuntimeException("chat response text is null"));
-		String result = renderedCategories.entrySet()
-			.stream()
-			.filter(entry -> output.contains(entry.getValue()))
-			.map(Map.Entry::getKey)
-			.findFirst()
+		String result = matchCategory(output, renderedCategories)
 			.orElseThrow(() -> new RuntimeException(
 					"chatClient returns [" + output + "], but it does not belong to the given category."));
 
@@ -184,6 +185,29 @@ public class QuestionClassifierNode implements NodeAction {
 		}
 
 		return updatedState;
+	}
+
+	/**
+	 * Finds the category the model chose. The answer carries it in a
+	 * {@code category_name} field, next to keywords that may name other categories, so
+	 * that field is matched first. Otherwise the longest category name found in the
+	 * answer wins, so that "Pre-Sales" is not read as "Sales".
+	 */
+	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
+		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
+		if (matcher.find()) {
+			String chosen = matcher.group(1).trim();
+			for (Map.Entry<String, String> entry : categories.entrySet()) {
+				if (entry.getValue() != null && entry.getValue().trim().equalsIgnoreCase(chosen)) {
+					return Optional.of(entry.getKey());
+				}
+			}
+		}
+		return categories.entrySet()
+			.stream()
+			.filter(entry -> StringUtils.hasText(entry.getValue()) && output.contains(entry.getValue()))
+			.max(Comparator.comparingInt(entry -> entry.getValue().length()))
+			.map(Map.Entry::getKey);
 	}
 
 	private Map<String, Object> classifyWithDecisionModel(OverAllState state, String inputText,
