@@ -190,17 +190,26 @@ public class QuestionClassifierNode implements NodeAction {
 	/**
 	 * Finds the category the model chose. The answer carries it in a
 	 * {@code category_name} field, next to keywords that may name other categories, so
-	 * that field is matched first. Otherwise the longest category name found in the
-	 * answer wins, so that "Pre-Sales" is not read as "Sales".
+	 * that field is matched first: exactly, or ignoring case when that leaves a single
+	 * category. Otherwise the longest category name found in the answer wins, so that
+	 * "Pre-Sales" is not read as "Sales".
 	 */
 	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
 		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
 		if (matcher.find()) {
 			String chosen = matcher.group(1).trim();
+			List<String> sameIgnoringCase = new ArrayList<>();
 			for (Map.Entry<String, String> entry : categories.entrySet()) {
-				if (entry.getValue() != null && entry.getValue().trim().equalsIgnoreCase(chosen)) {
+				String name = entry.getValue() == null ? null : entry.getValue().trim();
+				if (chosen.equals(name)) {
 					return Optional.of(entry.getKey());
 				}
+				if (chosen.equalsIgnoreCase(name)) {
+					sameIgnoringCase.add(entry.getKey());
+				}
+			}
+			if (sameIgnoringCase.size() == 1) {
+				return Optional.of(sameIgnoringCase.get(0));
 			}
 		}
 		return categories.entrySet()

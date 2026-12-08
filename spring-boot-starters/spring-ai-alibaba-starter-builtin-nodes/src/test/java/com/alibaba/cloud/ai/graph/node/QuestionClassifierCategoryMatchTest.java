@@ -73,6 +73,21 @@ class QuestionClassifierCategoryMatchTest {
 		assertEquals("sales", classify(categories, "Sales"));
 	}
 
+	@Test
+	void prefersTheExactNameWhenNamesDifferOnlyInCase() throws Exception {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("lower", "us");
+		categories.put("upper", "US");
+
+		assertEquals("upper", classify(categories, "{\"category_name\": \"US\"}"));
+		assertEquals("lower", classify(categories, "{\"category_name\": \"us\"}"));
+	}
+
+	@Test
+	void ignoresCaseWhenOnlyOneNameMatches() throws Exception {
+		assertEquals("billing", classify(CATEGORIES, "{\"keywords\": [\"Shipping\"], \"category_name\": \"billing\"}"));
+	}
+
 	private static String classify(Map<String, String> categories, String answer) throws Exception {
 		ChatModel chatModel = new ChatModel() {
 			@Override
