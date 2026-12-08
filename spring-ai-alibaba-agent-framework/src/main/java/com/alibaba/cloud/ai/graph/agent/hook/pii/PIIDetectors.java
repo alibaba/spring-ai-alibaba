@@ -39,18 +39,15 @@ public class PIIDetectors {
 			Pattern.compile("\\b([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})\\b");
 
 	/**
-	 * Matches a URL candidate: host, optional port, then path, query and fragment, up to
-	 * whitespace (Unicode spaces included) or a character that cannot appear unescaped in
-	 * a URL (quotes, angle brackets, backticks, braces, '|', '\', '^'), so that a URL
-	 * inside JSON or markup does not take the text after it. {@link #urlEnd} then cuts
-	 * the candidate to the URL. Redacting only the host would leave tokens and keys in
-	 * the query string in the clear.
-	 * <p>
-	 * Only single characters are repeated, never groups: Java matches a repeated group
-	 * recursively, so a long host or query would overflow the stack.
+	 * Where a URL starts. The rest of the URL is scanned by {@link #urlEnd}, not matched
+	 * by a regex: Java matches a repeated group recursively, so a long host or query
+	 * overflowed the stack, and a greedy match that is cut back afterwards rescans the
+	 * rest of the text for every URL in it.
 	 */
-	private static final Pattern URL_PATTERN = Pattern.compile(
-			"\\bhttps?://[\\w\\-]+\\.[\\w.\\-]*[\\w\\-](?::\\d+)?(?:[/?#][^\\s\\p{Z}\"'<>`{}|\\\\^]*)?");
+	private static final Pattern URL_START = Pattern.compile("\\bhttps?://");
+
+	/** Characters that cannot appear unescaped in a URL. */
+	private static final String URL_STOP_CHARACTERS = "\"'<>`{}|\\^";
 
 	private static final String URL_TRAILING_PUNCTUATION = ".,;:!?";
 
@@ -114,13 +111,16 @@ public class PIIDetectors {
 	public static PIIDetector urlDetector() {
 		return content -> {
 			List<PIIMatch> matches = new ArrayList<>();
-			Matcher matcher = URL_PATTERN.matcher(content);
+			Matcher matcher = URL_START.matcher(content);
 			int from = 0;
 			while (from < content.length() && matcher.find(from)) {
+				int end = urlEnd(content, matcher.end());
+				if (end < 0) {
+					from = matcher.end();
+					continue;
+				}
 				int start = matcher.start();
-				int end = urlEnd(content, start, matcher.end());
 				matches.add(new PIIMatch("url", content.substring(start, end), start, end));
-				// The text cut off the candidate may hold the next URL.
 				from = end;
 			}
 			return matches;
@@ -128,42 +128,103 @@ public class PIIDetectors {
 	}
 
 	/**
-	 * Where the URL in a candidate match ends. A ')' or ']' belongs to the URL only when
-	 * it closes a '(' or '[' opened inside the URL (as in Wikipedia links or
-	 * {@code ids[]=1}), so a URL in a Markdown link or in parentheses ends before the
-	 * closing bracket. Trailing sentence punctuation is not part of the URL. The host
-	 * ends with a letter, digit, '_' or '-', so the cut never reaches it.
+	 * Where the URL whose host starts at {@code hostStart} ends, or -1 if there is no host.
+	 * <ul>
+	 * <li>The host is two or more labels of letters (any script), digits, marks, '_' and
+	 * '-', joined by single dots, then an optional port.</li>
+	 * <li>Path, query and fragment run up to whitespace (Unicode spaces included) or a
+	 * character that cannot appear unescaped in a URL, so that a URL inside JSON or markup
+	 * does not take the text after it. Redacting only the host would leave tokens and keys
+	 * in the query string in the clear.</li>
+	 * <li>A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside
+	 * the URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
+	 * parentheses ends before the closing bracket.</li>
+	 * <li>Trailing sentence punctuation is not part of the URL.</li>
+	 * </ul>
 	 */
-	private static int urlEnd(String text, int start, int candidateEnd) {
-		int openParens = 0;
-		int openBrackets = 0;
-		int end = start;
-		while (end < candidateEnd) {
-			char c = text.charAt(end);
-			if (c == '(') {
-				openParens++;
-			}
-			else if (c == '[') {
-				openBrackets++;
-			}
-			else if (c == ')') {
-				if (openParens == 0) {
-					break;
-				}
-				openParens--;
-			}
-			else if (c == ']') {
-				if (openBrackets == 0) {
-					break;
-				}
-				openBrackets--;
-			}
-			end++;
+	private static int urlEnd(String text, int hostStart) {
+		int end = hostEnd(text, hostStart);
+		if (end < 0) {
+			return -1;
 		}
-		while (URL_TRAILING_PUNCTUATION.indexOf(text.charAt(end - 1)) >= 0) {
+		if (end + 1 < text.length() && text.charAt(end) == ':' && isAsciiDigit(text.charAt(end + 1))) {
+			end++;
+			while (end < text.length() && isAsciiDigit(text.charAt(end))) {
+				end++;
+			}
+		}
+		int authorityEnd = end;
+		if (end < text.length() && "/?#".indexOf(text.charAt(end)) >= 0) {
+			int openParens = 0;
+			int openBrackets = 0;
+			while (end < text.length()) {
+				int c = text.codePointAt(end);
+				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0) {
+					break;
+				}
+				if (c == '(') {
+					openParens++;
+				}
+				else if (c == '[') {
+					openBrackets++;
+				}
+				else if (c == ')') {
+					if (openParens == 0) {
+						break;
+					}
+					openParens--;
+				}
+				else if (c == ']') {
+					if (openBrackets == 0) {
+						break;
+					}
+					openBrackets--;
+				}
+				end += Character.charCount(c);
+			}
+		}
+		while (end > authorityEnd && URL_TRAILING_PUNCTUATION.indexOf(text.charAt(end - 1)) >= 0) {
 			end--;
 		}
 		return end;
+	}
+
+	/**
+	 * End of the host that starts at {@code start}, or -1 unless it has two or more
+	 * labels. A label is never empty, so "example.com...more" ends after "com".
+	 */
+	private static int hostEnd(String text, int start) {
+		int labels = 0;
+		int end = -1;
+		int i = start;
+		while (true) {
+			int labelStart = i;
+			while (i < text.length() && isHostCharacter(text.codePointAt(i))) {
+				i += Character.charCount(text.codePointAt(i));
+			}
+			if (i == labelStart) {
+				break;
+			}
+			labels++;
+			end = i;
+			if (i + 1 < text.length() && text.charAt(i) == '.') {
+				i++;
+			}
+			else {
+				break;
+			}
+		}
+		return labels >= 2 ? end : -1;
+	}
+
+	private static boolean isHostCharacter(int c) {
+		int type = Character.getType(c);
+		return Character.isLetterOrDigit(c) || c == '_' || c == '-' || type == Character.NON_SPACING_MARK
+				|| type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK;
+	}
+
+	private static boolean isAsciiDigit(char c) {
+		return c >= '0' && c <= '9';
 	}
 
 	public static PIIDetector regexDetector(String type, String pattern) {

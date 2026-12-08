@@ -18,9 +18,11 @@ package com.alibaba.cloud.ai.graph.agent.hooks.pii;
 import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIDetectors;
 import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIMatch;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -28,6 +30,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The URL detector must cover the whole URL, so that redaction does not leave the path
@@ -122,6 +126,40 @@ class PIIUrlDetectorTest {
 		List<PIIMatch> matches = PIIDetectors.urlDetector().detect("See " + url + " now");
 
 		assertEquals(List.of(url), matches.stream().map(match -> match.value).toList());
+	}
+
+	/**
+	 * The host is labels joined by single dots, in any script, so the URL neither ends
+	 * inside an internationalized label nor runs on over an ellipsis into the next word.
+	 */
+	@ParameterizedTest
+	@MethodSource("hostsAndTheirUrls")
+	void findsTheWholeHost(String text, String expectedUrl) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(List.of(expectedUrl), matches.stream().map(match -> match.value).toList());
+	}
+
+	static Stream<Arguments> hostsAndTheirUrls() {
+		return Stream.of(Arguments.of("See https://example.com...please retry", "https://example.com"),
+				Arguments.of("https://example.vermögensberater", "https://example.vermögensberater"),
+				Arguments.of("Visit https://www.müller.de/kontakt today", "https://www.müller.de/kontakt"),
+				Arguments.of("Is it https://example.com?", "https://example.com"));
+	}
+
+	/**
+	 * Each URL is scanned once: many URLs in one message must not make detection rescan
+	 * the rest of the message for every URL.
+	 */
+	@Test
+	void findsManyAdjacentLinksInLinearTime() {
+		String text = "[x](https://example.com/x)".repeat(20_000);
+
+		List<PIIMatch> matches = assertTimeoutPreemptively(Duration.ofSeconds(5),
+				() -> PIIDetectors.urlDetector().detect(text));
+
+		assertEquals(20_000, matches.size());
+		assertTrue(matches.stream().allMatch(match -> match.value.equals("https://example.com/x")));
 	}
 
 	static Stream<String> longUrls() {
