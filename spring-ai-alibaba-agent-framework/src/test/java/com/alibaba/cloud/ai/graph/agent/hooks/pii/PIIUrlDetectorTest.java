@@ -74,4 +74,29 @@ class PIIUrlDetectorTest {
 				Arguments.of("Run `curl https://example.com/cmd?x=1` first", "https://example.com/cmd?x=1"));
 	}
 
+	/**
+	 * A closing bracket that was not opened inside the URL ends it, so that each of two
+	 * adjacent Markdown links is redacted on its own and the text between them is kept.
+	 */
+	@ParameterizedTest
+	@MethodSource("urlsNextToBrackets")
+	void stopsAtUnmatchedClosingBrackets(String text, List<String> expectedUrls) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(expectedUrls, matches.stream().map(match -> match.value).toList());
+	}
+
+	static Stream<Arguments> urlsNextToBrackets() {
+		return Stream.of(
+				Arguments.of("[a](https://a.test/x)[b](https://b.test/y)",
+						List.of("https://a.test/x", "https://b.test/y")),
+				Arguments.of("![i](https://a.test/p.png)(note)", List.of("https://a.test/p.png")),
+				Arguments.of("[Java](https://en.wikipedia.org/wiki/Java_(programming_language))",
+						List.of("https://en.wikipedia.org/wiki/Java_(programming_language)")),
+				Arguments.of("See https://en.wikipedia.org/wiki/Java_(programming_language).",
+						List.of("https://en.wikipedia.org/wiki/Java_(programming_language)")),
+				Arguments.of("[ids](https://example.com/q?ids[]=1&ids[]=2)",
+						List.of("https://example.com/q?ids[]=1&ids[]=2")));
+	}
+
 }

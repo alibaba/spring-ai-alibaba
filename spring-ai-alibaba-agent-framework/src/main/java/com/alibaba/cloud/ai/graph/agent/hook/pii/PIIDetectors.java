@@ -44,10 +44,20 @@ public class PIIDetectors {
 	 * in the query string in the clear. The match stops at whitespace and at characters
 	 * that cannot appear unescaped in a URL (quotes, angle brackets, backticks, braces,
 	 * '|', '\', '^'), so that a URL inside JSON or markup does not take the text after it.
+	 * A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside the
+	 * URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
+	 * parentheses ends before the closing bracket.
 	 */
+	private static final String URL_CHAR = "[^\\s\"'<>`{}|\\\\^()\\[\\]]";
+
+	private static final String URL_END_CHAR = "[^\\s\"'<>`{}|\\\\^()\\[\\].,;:!?]";
+
+	private static final String URL_BRACKETED = "\\(" + URL_CHAR + "*\\)|\\[" + URL_CHAR + "*\\]";
+
 	private static final Pattern URL_PATTERN = Pattern.compile(
 			"\\bhttps?://[\\w\\-]+(?:\\.[\\w\\-]+)+(?::\\d+)?"
-					+ "(?:[/?#](?:[^\\s\"'<>`{}|\\\\^]*[^\\s\"'<>`{}|\\\\^.,;:!?)\\]])?)?");
+					+ "(?:[/?#](?:(?:" + URL_CHAR + "|" + URL_BRACKETED + ")*"
+					+ "(?:" + URL_END_CHAR + "|" + URL_BRACKETED + "))?)?");
 
 	public static PIIDetector emailDetector() {
 		return content -> {
