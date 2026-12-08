@@ -39,25 +39,20 @@ public class PIIDetectors {
 			Pattern.compile("\\b([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})\\b");
 
 	/**
-	 * Matches the whole URL: host, optional port, then path, query and fragment, without
-	 * trailing sentence punctuation. Redacting only the host would leave tokens and keys
-	 * in the query string in the clear. The match stops at whitespace and at characters
-	 * that cannot appear unescaped in a URL (quotes, angle brackets, backticks, braces,
-	 * '|', '\', '^'), so that a URL inside JSON or markup does not take the text after it.
-	 * A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside the
-	 * URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
-	 * parentheses ends before the closing bracket.
+	 * Matches a URL candidate: host, optional port, then path, query and fragment, up to
+	 * whitespace (Unicode spaces included) or a character that cannot appear unescaped in
+	 * a URL (quotes, angle brackets, backticks, braces, '|', '\', '^'), so that a URL
+	 * inside JSON or markup does not take the text after it. {@link #urlEnd} then cuts
+	 * the candidate to the URL. Redacting only the host would leave tokens and keys in
+	 * the query string in the clear.
+	 * <p>
+	 * Only single characters are repeated, never groups: Java matches a repeated group
+	 * recursively, so a long host or query would overflow the stack.
 	 */
-	private static final String URL_CHAR = "[^\\s\"'<>`{}|\\\\^()\\[\\]]";
-
-	private static final String URL_END_CHAR = "[^\\s\"'<>`{}|\\\\^()\\[\\].,;:!?]";
-
-	private static final String URL_BRACKETED = "\\(" + URL_CHAR + "*\\)|\\[" + URL_CHAR + "*\\]";
-
 	private static final Pattern URL_PATTERN = Pattern.compile(
-			"\\bhttps?://[\\w\\-]+(?:\\.[\\w\\-]+)+(?::\\d+)?"
-					+ "(?:[/?#](?:(?:" + URL_CHAR + "|" + URL_BRACKETED + ")*"
-					+ "(?:" + URL_END_CHAR + "|" + URL_BRACKETED + "))?)?");
+			"\\bhttps?://[\\w\\-]+\\.[\\w.\\-]*[\\w\\-](?::\\d+)?(?:[/?#][^\\s\\p{Z}\"'<>`{}|\\\\^]*)?");
+
+	private static final String URL_TRAILING_PUNCTUATION = ".,;:!?";
 
 	public static PIIDetector emailDetector() {
 		return content -> {
@@ -120,12 +115,55 @@ public class PIIDetectors {
 		return content -> {
 			List<PIIMatch> matches = new ArrayList<>();
 			Matcher matcher = URL_PATTERN.matcher(content);
-			while (matcher.find()) {
-				matches.add(new PIIMatch("url", matcher.group(),
-						matcher.start(), matcher.end()));
+			int from = 0;
+			while (from < content.length() && matcher.find(from)) {
+				int start = matcher.start();
+				int end = urlEnd(content, start, matcher.end());
+				matches.add(new PIIMatch("url", content.substring(start, end), start, end));
+				// The text cut off the candidate may hold the next URL.
+				from = end;
 			}
 			return matches;
 		};
+	}
+
+	/**
+	 * Where the URL in a candidate match ends. A ')' or ']' belongs to the URL only when
+	 * it closes a '(' or '[' opened inside the URL (as in Wikipedia links or
+	 * {@code ids[]=1}), so a URL in a Markdown link or in parentheses ends before the
+	 * closing bracket. Trailing sentence punctuation is not part of the URL. The host
+	 * ends with a letter, digit, '_' or '-', so the cut never reaches it.
+	 */
+	private static int urlEnd(String text, int start, int candidateEnd) {
+		int openParens = 0;
+		int openBrackets = 0;
+		int end = start;
+		while (end < candidateEnd) {
+			char c = text.charAt(end);
+			if (c == '(') {
+				openParens++;
+			}
+			else if (c == '[') {
+				openBrackets++;
+			}
+			else if (c == ')') {
+				if (openParens == 0) {
+					break;
+				}
+				openParens--;
+			}
+			else if (c == ']') {
+				if (openBrackets == 0) {
+					break;
+				}
+				openBrackets--;
+			}
+			end++;
+		}
+		while (URL_TRAILING_PUNCTUATION.indexOf(text.charAt(end - 1)) >= 0) {
+			end--;
+		}
+		return end;
 	}
 
 	public static PIIDetector regexDetector(String type, String pattern) {

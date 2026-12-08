@@ -25,6 +25,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -97,6 +98,36 @@ class PIIUrlDetectorTest {
 						List.of("https://en.wikipedia.org/wiki/Java_(programming_language)")),
 				Arguments.of("[ids](https://example.com/q?ids[]=1&ids[]=2)",
 						List.of("https://example.com/q?ids[]=1&ids[]=2")));
+	}
+
+	/**
+	 * Java's {@code \s} matches only ASCII whitespace. A URL followed by a no-break, em or
+	 * ideographic space must still end there, or redaction removes the following text.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = { " ", " ", "　" })
+	void stopsAtUnicodeSpaces(String space) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect("https://example.com/x" + space + "role=admin");
+
+		assertEquals(List.of("https://example.com/x"), matches.stream().map(match -> match.value).toList());
+	}
+
+	/**
+	 * Long URLs must be matched, not overflow the stack: the detector runs on every
+	 * message, and an error there fails the agent call.
+	 */
+	@ParameterizedTest
+	@MethodSource("longUrls")
+	void matchesLongUrls(String url) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect("See " + url + " now");
+
+		assertEquals(List.of(url), matches.stream().map(match -> match.value).toList());
+	}
+
+	static Stream<String> longUrls() {
+		return Stream.of("https://example.com/reset?token=" + "a".repeat(100_000),
+				"https://example.com/wiki/" + "(a)".repeat(20_000),
+				"https://a" + ".a".repeat(20_000) + "/p?t=1");
 	}
 
 }
