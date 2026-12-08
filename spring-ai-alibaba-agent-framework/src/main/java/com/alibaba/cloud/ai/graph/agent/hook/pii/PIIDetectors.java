@@ -39,12 +39,15 @@ public class PIIDetectors {
 			Pattern.compile("\\b([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})\\b");
 
 	/**
-	 * Matches the whole URL: host, optional port, then path, query and fragment up to
-	 * the next whitespace, without trailing sentence punctuation. Redacting only the
-	 * host would leave tokens and keys in the query string in the clear.
+	 * Matches the whole URL: host, optional port, then path, query and fragment, without
+	 * trailing sentence punctuation. Redacting only the host would leave tokens and keys
+	 * in the query string in the clear. The match stops at whitespace and at characters
+	 * that cannot appear unescaped in a URL (quotes, angle brackets, backticks, braces,
+	 * '|', '\', '^'), so that a URL inside JSON or markup does not take the text after it.
 	 */
 	private static final Pattern URL_PATTERN = Pattern.compile(
-			"\\bhttps?://[\\w\\-]+(?:\\.[\\w\\-]+)+(?::\\d+)?(?:[/?#](?:\\S*[^\\s.,;:!?'\")\\]}>])?)?");
+			"\\bhttps?://[\\w\\-]+(?:\\.[\\w\\-]+)+(?::\\d+)?"
+					+ "(?:[/?#](?:[^\\s\"'<>`{}|\\\\^]*[^\\s\"'<>`{}|\\\\^.,;:!?)\\]])?)?");
 
 	public static PIIDetector emailDetector() {
 		return content -> {

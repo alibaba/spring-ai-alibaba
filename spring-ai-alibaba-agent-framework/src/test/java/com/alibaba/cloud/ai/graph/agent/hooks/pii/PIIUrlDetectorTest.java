@@ -19,9 +19,12 @@ import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIDetectors;
 import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIMatch;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -45,6 +48,30 @@ class PIIUrlDetectorTest {
 		assertEquals(1, matches.size(), () -> "matches: " + matches);
 		assertEquals(expectedUrl, matches.get(0).value);
 		assertEquals(text.indexOf(expectedUrl), matches.get(0).start);
+	}
+
+	/**
+	 * Quotes, angle brackets and backticks cannot appear unescaped in a URL. The match
+	 * must stop there, or redacting it would also remove the text that follows.
+	 */
+	@ParameterizedTest
+	@MethodSource("urlsInQuotesAndMarkup")
+	void stopsAtQuotesAndMarkup(String text, String expectedUrl) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(1, matches.size(), () -> "matches: " + matches);
+		assertEquals(expectedUrl, matches.get(0).value);
+		assertEquals(text.indexOf(expectedUrl), matches.get(0).start);
+	}
+
+	static Stream<Arguments> urlsInQuotesAndMarkup() {
+		return Stream.of(
+				Arguments.of("{\"url\":\"https://example.com/reset?token=x\",\"role\":\"admin\"}",
+						"https://example.com/reset?token=x"),
+				Arguments.of("{'url': 'https://example.com/a?k=1', 'role': 'admin'}", "https://example.com/a?k=1"),
+				Arguments.of("<a href=\"https://example.com/p?q=1\">link</a>", "https://example.com/p?q=1"),
+				Arguments.of("<https://example.com/x?y=1>", "https://example.com/x?y=1"),
+				Arguments.of("Run `curl https://example.com/cmd?x=1` first", "https://example.com/cmd?x=1"));
 	}
 
 }
