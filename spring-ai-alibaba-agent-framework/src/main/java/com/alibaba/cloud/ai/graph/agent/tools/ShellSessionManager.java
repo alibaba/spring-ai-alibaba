@@ -66,6 +66,12 @@ public class ShellSessionManager {
 	private static final ConcurrentHashMap<String, SessionEntry> SESSION_REGISTRY = new ConcurrentHashMap<>();
 
 	/**
+	 * One lock per threadId, held while {@link #executeCommand} starts a session for the
+	 * thread on first use, so that parallel tool calls of one thread start one session.
+	 */
+	private static final ConcurrentHashMap<String, Object> SESSION_START_LOCKS = new ConcurrentHashMap<>();
+
+	/**
 	 * Entry in the session registry, holding the session, its workspace path and the
 	 * manager that started it (which knows how to shut it down).
 	 */
@@ -191,6 +197,7 @@ public class ShellSessionManager {
 			// Also remove from registry if we found it in context
 			SESSION_REGISTRY.remove(config.threadId().get());
 		}
+		config.threadId().ifPresent(SESSION_START_LOCKS::remove);
 
 		if (session != null) {
 			session.stop(terminationTimeout);
@@ -232,6 +239,26 @@ public class ShellSessionManager {
 	}
 
 	/**
+	 * Start a session for a thread that has none. Parallel tool calls of the thread can
+	 * get here together: under the thread's lock, only the first starts a session and the
+	 * others take it from the registry. Two sessions would both be registered under the
+	 * threadId, and cleanup would stop only the one registered last.
+	 */
+	private ShellSession startSessionOnFirstUse(RunnableConfig config, String threadId) {
+		Object lock = SESSION_START_LOCKS.computeIfAbsent(threadId, key -> new Object());
+		synchronized (lock) {
+			ShellSession session = recoverSessionFromRegistry(config);
+			if (session != null) {
+				return session;
+			}
+			log.warn("Shell session not found in context or registry for threadId {}. " +
+					"Creating new session for HITL recovery.", threadId);
+			initialize(config);
+			return (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+		}
+	}
+
+	/**
 	 * Get session from registry without removing it.
 	 */
 	private ShellSession getSessionFromRegistry(RunnableConfig config) {
@@ -262,10 +289,7 @@ public class ShellSessionManager {
 				// behavior and fail fast rather than starting a new shell process
 				// without lifecycle management.
 				if (config.threadId().isPresent()) {
-					log.warn("Shell session not found in context or registry for threadId {}. " +
-							"Creating new session for HITL recovery.", config.threadId().get());
-					initialize(config);
-					session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+					session = startSessionOnFirstUse(config, config.threadId().get());
 				}
 				else {
 					throw new IllegalStateException(
@@ -330,6 +354,7 @@ public class ShellSessionManager {
 	 */
 	static void clearSessionRegistry() {
 		SESSION_REGISTRY.clear();
+		SESSION_START_LOCKS.clear();
 	}
 
 	/**

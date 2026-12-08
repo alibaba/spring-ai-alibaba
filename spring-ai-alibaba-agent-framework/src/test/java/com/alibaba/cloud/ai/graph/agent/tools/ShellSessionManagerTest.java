@@ -28,6 +28,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -357,6 +359,57 @@ class ShellSessionManagerTest {
 		}
 
 		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * Parallel tool calls of a thread that has no session yet must start one shell
+	 * between them. Each started session is registered under the same threadId, so
+	 * cleanup would stop only the last one and leave the others running.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void concurrentFirstUseOfAThreadStartsOneSession() throws Exception {
+		sessionManager = createSessionManager();
+		long shellsBefore = liveChildProcesses();
+
+		int calls = 4;
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(calls);
+		try {
+			List<Future<ShellSessionManager.CommandResult>> results = new ArrayList<>();
+			for (int i = 0; i < calls; i++) {
+				RunnableConfig callConfig = RunnableConfig.builder().threadId(threadId).build();
+				results.add(executor.submit(() -> {
+					start.await();
+					return sessionManager.executeCommand("echo hi", callConfig);
+				}));
+			}
+			start.countDown();
+			for (Future<ShellSessionManager.CommandResult> result : results) {
+				assertFalse(result.get(30, TimeUnit.SECONDS).isTimedOut());
+			}
+		}
+		catch (ExecutionException e) {
+			throw (e.getCause() instanceof Exception exception) ? exception : e;
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		assertEquals(shellsBefore + 1, liveChildProcesses(), "shells started for the thread");
+
+		ShellSessionManager.releaseSession(threadId);
+
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the session was released");
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+	}
+
+	private static long liveChildProcesses() {
+		return ProcessHandle.current().children().filter(ProcessHandle::isAlive).count();
 	}
 
 	/**
