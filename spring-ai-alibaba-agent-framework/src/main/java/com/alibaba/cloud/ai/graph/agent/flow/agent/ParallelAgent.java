@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -383,9 +384,11 @@ public class ParallelAgent extends FlowAgent {
 		@Override
 		public Object merge(Map<String, Object> subAgentResults, OverAllState overallState) {
 			// A ReactAgent's output is an AssistantMessage: join its text, not its toString() dump.
+			// A message without text (e.g. one that only calls tools) adds nothing.
 			return subAgentResults.values()
 				.stream()
 				.map(value -> value instanceof Message message ? message.getText() : String.valueOf(value))
+				.filter(Objects::nonNull)
 				.reduce("", (a, b) -> a.isEmpty() ? b : a + separator + b);
 		}
 

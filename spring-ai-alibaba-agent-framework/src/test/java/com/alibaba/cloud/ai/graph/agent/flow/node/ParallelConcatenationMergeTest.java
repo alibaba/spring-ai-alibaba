@@ -25,6 +25,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -45,6 +46,20 @@ class ParallelConcatenationMergeTest {
 		Object merged = new ParallelAgent.ConcatenationMergeStrategy(" | ").merge(results, new OverAllState());
 
 		assertEquals("Intro | Body", merged);
+	}
+
+	@Test
+	void concatenationSkipsMessagesWithoutText() {
+		// A tool-calling AssistantMessage can have no text.
+		Message noText = mock(Message.class);
+		Map<String, Object> results = new LinkedHashMap<>();
+		results.put("tools", noText);
+		results.put("body", "Body");
+		results.put("end", new AssistantMessage("End"));
+
+		Object merged = new ParallelAgent.ConcatenationMergeStrategy(" | ").merge(results, new OverAllState());
+
+		assertEquals("Body | End", merged);
 	}
 
 	@Test
