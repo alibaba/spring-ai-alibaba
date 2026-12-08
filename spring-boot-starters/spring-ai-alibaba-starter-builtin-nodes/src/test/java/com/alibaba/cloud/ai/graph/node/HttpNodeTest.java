@@ -32,6 +32,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -257,6 +258,21 @@ public class HttpNodeTest {
 		List<String> files = (List<String>) messages.get("files");
 		assertArrayEquals(fileBytes, InMemoryFileStorage.get(files.get(0)).getContent());
 		InMemoryFileStorage.clear();
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void applicationResponseInItsDeclaredCharsetStaysText() throws Exception {
+		String sql = "select 'é' from dual";
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_TYPE, "application/sql; charset=UTF-16")
+			.setBody(new okio.Buffer().write(sql.getBytes(StandardCharsets.UTF_16))));
+
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/query").toString()).build();
+
+		Map<String, Object> messages = (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+
+		assertEquals(sql, messages.get("body"));
 	}
 
 	@Test
