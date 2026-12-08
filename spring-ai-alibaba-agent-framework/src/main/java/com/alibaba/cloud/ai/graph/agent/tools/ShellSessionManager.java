@@ -253,6 +253,12 @@ public class ShellSessionManager {
 	private ShellSession startSessionOnFirstUse(RunnableConfig config, String threadId) {
 		Object lock = SESSION_START_LOCKS.computeIfAbsent(threadId, key -> new Object());
 		synchronized (lock) {
+			if (SESSION_START_LOCKS.get(threadId) != lock) {
+				// Cleanup dropped the lock while this call waited for it: the thread was
+				// released, and a session started now would have no one to stop it.
+				throw new IllegalStateException("Shell session for threadId " + threadId
+						+ " was cleaned up while this command waited for it");
+			}
 			ShellSession session = recoverSessionFromRegistry(config);
 			if (session != null) {
 				return session;
@@ -376,9 +382,24 @@ public class ShellSessionManager {
 	 * their own and then discard the thread, such as sub-agent tasks: without a
 	 * {@code ShellToolAgentHook}, {@link #executeCommand} starts a session for the thread
 	 * on first use and nothing else stops it.
+	 * <p>If such a start is in flight, for example because a parallel tool call timed out
+	 * while the startup commands ran, this waits for it and stops the session it started.
+	 * Calls of the thread that wait for that start fail instead of starting another.</p>
 	 * @param threadId the thread whose session to stop
 	 */
 	public static void releaseSession(String threadId) {
+		Object startLock = SESSION_START_LOCKS.get(threadId);
+		if (startLock == null) {
+			releaseRegisteredSession(threadId);
+			return;
+		}
+		synchronized (startLock) {
+			releaseRegisteredSession(threadId);
+			SESSION_START_LOCKS.remove(threadId, startLock);
+		}
+	}
+
+	private static void releaseRegisteredSession(String threadId) {
 		SessionEntry entry = SESSION_REGISTRY.get(threadId);
 		if (entry != null) {
 			entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());

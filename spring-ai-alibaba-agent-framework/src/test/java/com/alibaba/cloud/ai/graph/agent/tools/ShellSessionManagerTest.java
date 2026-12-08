@@ -484,6 +484,53 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	/**
+	 * A thread can be released while its session still runs the startup commands, for
+	 * example when a parallel tool call timed out. The session that the start publishes
+	 * afterwards must be stopped too, since no one else will.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void releaseDuringStartupStopsTheSessionTheStartPublishes() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(3000)
+				.startupTimeout(10000)
+				.terminationTimeout(1000)
+				.addStartupCommand(windows ? "New-Item -ItemType File starting | Out-Null" : "touch starting")
+				.addStartupCommand(windows ? "Start-Sleep -Milliseconds 1000" : "sleep 1")
+				.build();
+		long shellsBefore = liveChildProcesses();
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			Future<ShellSessionManager.CommandResult> command = executor.submit(() -> sessionManager
+				.executeCommand("echo hi", RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("starting"));
+
+			ShellSessionManager.releaseSession(threadId);
+
+			try {
+				command.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				// The session may be stopped before the command runs on it.
+			}
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered after release");
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after release");
+		config = null; // Prevent tearDown cleanup
+	}
+
 	private static boolean isWindows() {
 		return System.getProperty("os.name").toLowerCase().contains("win");
 	}
