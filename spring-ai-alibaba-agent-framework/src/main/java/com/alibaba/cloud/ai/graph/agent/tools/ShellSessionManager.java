@@ -66,9 +66,10 @@ public class ShellSessionManager {
 	private static final ConcurrentHashMap<String, SessionEntry> SESSION_REGISTRY = new ConcurrentHashMap<>();
 
 	/**
-	 * Entry in the session registry, holding both the session and its workspace path.
+	 * Entry in the session registry, holding the session, its workspace path and the
+	 * manager that started it (which knows how to shut it down).
 	 */
-	private record SessionEntry(ShellSession session, Path workspacePath) {
+	private record SessionEntry(ShellSession session, Path workspacePath, ShellSessionManager owner) {
 	}
 
 	private final Path workspaceRoot;
@@ -127,7 +128,7 @@ public class ShellSessionManager {
 			// Register in global registry for HITL recovery
 			final Path finalWorkspace = workspace;
 			config.threadId().ifPresent(threadId -> {
-				SESSION_REGISTRY.put(threadId, new SessionEntry(session, finalWorkspace));
+				SESSION_REGISTRY.put(threadId, new SessionEntry(session, finalWorkspace, this));
 				log.debug("Registered shell session in global registry with threadId: {}", threadId);
 			});
 
@@ -336,6 +337,21 @@ public class ShellSessionManager {
 	 */
 	static boolean isSessionInRegistry(String threadId) {
 		return SESSION_REGISTRY.containsKey(threadId);
+	}
+
+	/**
+	 * Stops the shell session registered for a thread, if there is one, as
+	 * {@link #cleanup(RunnableConfig)} would. For callers that run an agent on a thread of
+	 * their own and then discard the thread, such as sub-agent tasks: without a
+	 * {@code ShellToolAgentHook}, {@link #executeCommand} starts a session for the thread
+	 * on first use and nothing else stops it.
+	 * @param threadId the thread whose session to stop
+	 */
+	public static void releaseSession(String threadId) {
+		SessionEntry entry = SESSION_REGISTRY.get(threadId);
+		if (entry != null) {
+			entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());
+		}
 	}
 
 	public Long getMaxOutputBytes() {
