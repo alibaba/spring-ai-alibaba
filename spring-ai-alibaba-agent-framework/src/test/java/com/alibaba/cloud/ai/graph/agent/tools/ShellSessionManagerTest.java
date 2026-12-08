@@ -408,6 +408,94 @@ class ShellSessionManagerTest {
 		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
 	}
 
+	/**
+	 * A command still running when its thread's session is released times out later.
+	 * The timeout must not restart the shell, since nothing would stop the new one.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void commandTimingOutAfterReleaseDoesNotRestartTheShell() throws Exception {
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(1500)
+				.terminationTimeout(1000)
+				.build();
+		long shellsBefore = liveChildProcesses();
+		String command = isWindows() ? "New-Item -ItemType File running | Out-Null; Start-Sleep -Seconds 30"
+				: "touch running; sleep 30";
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			Future<ShellSessionManager.CommandResult> result = executor.submit(() -> sessionManager
+				.executeCommand(command, RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("running"));
+
+			ShellSessionManager.releaseSession(threadId);
+
+			assertTrue(result.get(30, TimeUnit.SECONDS).isTimedOut());
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the command timed out");
+		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * A session started on first use is published only after its startup commands ran,
+	 * so that a parallel tool call of the thread cannot run a command before them.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void sessionIsPublishedOnlyAfterItsStartupCommands() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(10000)
+				.startupTimeout(10000)
+				.terminationTimeout(5000)
+				.addStartupCommand(windows ? "New-Item -ItemType File starting | Out-Null" : "touch starting")
+				.addStartupCommand(windows ? "Start-Sleep -Milliseconds 1000" : "sleep 1")
+				.addStartupCommand(windows ? "$env:LC_READY = 'yes'" : "export LC_READY=yes")
+				.build();
+		String readReady = windows ? "Write-Output \"ready=$env:LC_READY\"" : "echo \"ready=$LC_READY\"";
+
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<ShellSessionManager.CommandResult> first = executor.submit(() -> sessionManager
+				.executeCommand(readReady, RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("starting"));
+
+			assertFalse(ShellSessionManager.isSessionInRegistry(threadId),
+					"session registered before its startup commands ran");
+			Future<ShellSessionManager.CommandResult> second = executor.submit(() -> sessionManager
+				.executeCommand(readReady, RunnableConfig.builder().threadId(threadId).build()));
+
+			assertTrue(first.get(30, TimeUnit.SECONDS).getOutput().contains("ready=yes"));
+			assertTrue(second.get(30, TimeUnit.SECONDS).getOutput().contains("ready=yes"));
+		}
+		finally {
+			executor.shutdownNow();
+		}
+	}
+
+	private static boolean isWindows() {
+		return System.getProperty("os.name").toLowerCase().contains("win");
+	}
+
+	private static void awaitFile(Path file) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (!Files.exists(file) && System.nanoTime() < deadline) {
+			Thread.sleep(20);
+		}
+		assertTrue(Files.exists(file), () -> file + " was not created");
+	}
+
 	private static long liveChildProcesses() {
 		return ProcessHandle.current().children().filter(ProcessHandle::isAlive).count();
 	}
