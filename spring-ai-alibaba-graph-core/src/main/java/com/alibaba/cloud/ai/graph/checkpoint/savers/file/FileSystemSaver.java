@@ -39,6 +39,7 @@ import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -126,7 +127,12 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			throw new IllegalArgumentException(format("targetFolder '%s' cannot be created", this.targetFolder), ex);
 		}
 		boolean hasManagedDirectory = Files.isDirectory(targetFolder.resolve(".managed-checkpoints"));
-		boolean canUseDirectory = targetFolder.getFileSystem().supportedFileAttributeViews().contains("posix");
+		// Managed storage can persist parallel checkpoints, which the legacy layout cannot. Its file
+		// contents are fsynced and the manifest is published by rename, but the directory entry is
+		// only durable on filesystems that allow fsyncing a directory; Windows cannot, so the store
+		// is accepted there instead of silently dropping back to the legacy layout.
+		boolean canUseDirectory = targetFolder.getFileSystem().equals(FileSystems.getDefault())
+				|| targetFolder.getFileSystem().supportedFileAttributeViews().contains("posix");
 		this.bridgeDatabase = hasManagedDirectory || canUseDirectory && !Boolean.FALSE.equals(builder.managedCheckpoints)
 				|| Boolean.TRUE.equals(builder.managedCheckpoints) ? new FileCheckpointDatabase(targetFolder) : null;
 		String mode = bridgeDatabase == null ? null : CheckpointCutover.mode(bridgeDatabase);

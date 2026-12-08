@@ -110,6 +110,7 @@ class LocalManagedCheckpointTest {
 
 	@Test
 	void tenMebibyteColdResumeCanRunWithoutPermissionToReadTheBodyFile() throws Exception {
+		assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
 		var payload = new byte[10 * 1024 * 1024];
 		payload[0] = 27;
 		payload[payload.length - 1] = 36;
@@ -405,7 +406,6 @@ class LocalManagedCheckpointTest {
 	}
 
 	private ManagedCheckpointSaver saver(boolean files) {
-		assumeTrue(!files || directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
 		return files ? FileSystemSaver.builder().targetFolder(directory).managedCheckpoints(true).build()
 				: MemorySaver.builder().managedCheckpoints(true).build();
 	}

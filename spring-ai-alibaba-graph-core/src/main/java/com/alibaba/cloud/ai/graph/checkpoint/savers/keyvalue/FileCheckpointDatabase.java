@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -32,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -51,6 +54,8 @@ import static java.nio.file.StandardOpenOption.WRITE;
 public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 
 	private static final Logger logger = LoggerFactory.getLogger(FileCheckpointDatabase.class);
+
+	private static final AtomicBoolean DIRECTORY_SYNC_UNSUPPORTED_LOGGED = new AtomicBoolean();
 
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -169,7 +174,12 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 			}
 			Path initial = temporaryManifest();
 			writeForced(initial, JSON.writeValueAsBytes(Map.of()));
-			Files.move(initial, manifest, ATOMIC_MOVE, REPLACE_EXISTING);
+			try {
+				Files.move(initial, manifest, ATOMIC_MOVE, REPLACE_EXISTING);
+			}
+			catch (AtomicMoveNotSupportedException notSupported) {
+				Files.move(initial, manifest, REPLACE_EXISTING);
+			}
 			forceDirectory(directory);
 			return Map.of();
 		}
@@ -220,7 +230,14 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 		Path temporary = temporaryManifest();
 		writeForced(temporary, JSON.writeValueAsBytes(index));
 		publicationObserver.accept(PublishPoint.BEFORE_RENAME);
-		Files.move(temporary, manifest, ATOMIC_MOVE, REPLACE_EXISTING);
+		try {
+			Files.move(temporary, manifest, ATOMIC_MOVE, REPLACE_EXISTING);
+		}
+		catch (AtomicMoveNotSupportedException ex) {
+			// Filesystems without atomic rename (FAT32/exFAT, some network shares) still need the
+			// manifest replaced; the rename is then not crash-atomic, as in the legacy layout.
+			Files.move(temporary, manifest, REPLACE_EXISTING);
+		}
 		publicationObserver.accept(PublishPoint.AFTER_RENAME);
 		forceDirectory(directory);
 		superseded.forEach(this::removeObsolete);
@@ -236,9 +253,27 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 		}
 	}
 
+	/**
+	 * Fsyncs the directory so that a rename survives a power loss. Windows refuses to open a
+	 * directory as a {@link FileChannel}, so on platforms without an fsync-able directory the fsync
+	 * is skipped and only the file fsync plus the rename protect the manifest. A power loss inside
+	 * that window can lose the manifest entry while payload files survive; {@link #openManifest()}
+	 * then fails loudly instead of silently dropping checkpoints. An access denial on a POSIX
+	 * platform is a real permission problem and is propagated.
+	 */
 	private static void forceDirectory(Path path) throws IOException {
 		try (var dir = FileChannel.open(path, READ)) {
 			dir.force(true);
+		}
+		catch (AccessDeniedException ex) {
+			if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+				throw ex;
+			}
+			if (DIRECTORY_SYNC_UNSUPPORTED_LOGGED.compareAndSet(false, true)) {
+				logger.warn(
+						"Directory fsync is unsupported on this platform; checkpoint commits rely on file fsync and atomic rename only",
+						ex);
+			}
 		}
 	}
 
