@@ -531,6 +531,41 @@ class ShellSessionManagerTest {
 		config = null; // Prevent tearDown cleanup
 	}
 
+	/**
+	 * A session whose startup fails is never published, so cleanup cannot find it. The
+	 * shutdown commands must still run on it before it is closed, to remove what the
+	 * startup commands that succeeded created.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void failedStartupStillRunsTheShutdownCommands() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(10000)
+				.startupTimeout(10000)
+				.terminationTimeout(5000)
+				.addStartupCommand(windows ? "New-Item -ItemType File resource | Out-Null" : "touch resource")
+				// Fails with a non-zero exit code but leaves the shell running.
+				.addStartupCommand(windows ? "cmd.exe /c \"exit /b 3\"" : "false")
+				// Moving the resource aside shows both that it was created and that this ran.
+				.addShutdownCommand(windows ? "Move-Item resource released" : "mv resource released")
+				.build();
+		long shellsBefore = liveChildProcesses();
+
+		assertThrows(RuntimeException.class, () -> sessionManager.initialize(config));
+
+		assertTrue(Files.exists(tempDir.resolve("released")), "shutdown command did not run");
+		assertFalse(Files.exists(tempDir.resolve("resource")), "resource left behind");
+		assertNull(config.context().get(SESSION_INSTANCE_CONTEXT_KEY), "failed session published in the context");
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "failed session published in the registry");
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the failed startup");
+	}
+
 	private static boolean isWindows() {
 		return System.getProperty("os.name").toLowerCase().contains("win");
 	}

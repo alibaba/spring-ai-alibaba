@@ -141,6 +141,9 @@ public class ShellSessionManager {
 					}
 				}
 			} catch (RuntimeException e) {
+				// The session is not published, so cleanup(config) cannot find it: run the
+				// shutdown commands here, as cleanup would, to undo what the startup did.
+				runShutdownCommands(session);
 				session.close(terminationTimeout);
 				throw e;
 			}
@@ -171,17 +174,24 @@ public class ShellSessionManager {
 				session = getSessionFromRegistry(config);
 			}
 			if (session != null) {
-				// Run shutdown commands
-				for (String command : shutdownCommands) {
-					try {
-						session.execute(command, commandTimeout, maxOutputLines, maxOutputBytes);
-					} catch (Exception e) {
-						log.warn("Shutdown command failed: {}", command, e);
-					}
-				}
+				runShutdownCommands(session);
 			}
 		} finally {
 			doCleanup(config);
+		}
+	}
+
+	/**
+	 * Run the shutdown commands on a session, best effort: a failing command is logged and
+	 * the next one still runs.
+	 */
+	private void runShutdownCommands(ShellSession session) {
+		for (String command : shutdownCommands) {
+			try {
+				session.execute(command, commandTimeout, maxOutputLines, maxOutputBytes);
+			} catch (Exception e) {
+				log.warn("Shutdown command failed: {}", command, e);
+			}
 		}
 	}
 
