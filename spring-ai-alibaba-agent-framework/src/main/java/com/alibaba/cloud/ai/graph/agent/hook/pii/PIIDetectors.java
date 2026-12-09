@@ -132,10 +132,11 @@ public class PIIDetectors {
 	 * <ul>
 	 * <li>The host is two or more labels of letters (any script), digits, marks, '_' and
 	 * '-', joined by single dots, then an optional port.</li>
-	 * <li>Path, query and fragment run up to whitespace (Unicode spaces included) or a
-	 * character that cannot appear unescaped in a URL, so that a URL inside JSON or markup
-	 * does not take the text after it. Redacting only the host would leave tokens and keys
-	 * in the query string in the clear.</li>
+	 * <li>Path, query and fragment run up to whitespace (Unicode spaces included), a
+	 * character that cannot appear unescaped in a URL, or non-ASCII punctuation such as
+	 * '。', '，' or '」', so that a URL inside JSON, markup or CJK prose does not take the
+	 * text after it. Redacting only the host would leave tokens and keys in the query
+	 * string in the clear.</li>
 	 * <li>A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside
 	 * the URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
 	 * parentheses ends before the closing bracket.</li>
@@ -159,7 +160,8 @@ public class PIIDetectors {
 			int openBrackets = 0;
 			while (end < text.length()) {
 				int c = text.codePointAt(end);
-				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0) {
+				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0
+						|| isNonAsciiPunctuation(c)) {
 					break;
 				}
 				if (c == '(') {
@@ -221,6 +223,25 @@ public class PIIDetectors {
 		int type = Character.getType(c);
 		return Character.isLetterOrDigit(c) || c == '_' || c == '-' || type == Character.NON_SPACING_MARK
 				|| type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK;
+	}
+
+	/**
+	 * Fullwidth and other non-ASCII punctuation, such as '。', '、', '（', '“', '…' or '—'.
+	 * CJK prose puts no space between a URL and the next sentence, so the URL ends here.
+	 * This also cuts a URL whose path holds such a character unescaped (a Japanese
+	 * Wikipedia title with '・', say): losing the end of that path is better than redacting
+	 * the sentence after the URL. ASCII punctuation is left to the other rules.
+	 */
+	private static boolean isNonAsciiPunctuation(int c) {
+		if (c <= 0x7F) {
+			return false;
+		}
+		return switch (Character.getType(c)) {
+			case Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION, Character.START_PUNCTUATION,
+					Character.END_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION,
+					Character.FINAL_QUOTE_PUNCTUATION, Character.OTHER_PUNCTUATION -> true;
+			default -> false;
+		};
 	}
 
 	private static boolean isAsciiDigit(char c) {

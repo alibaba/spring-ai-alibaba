@@ -87,6 +87,19 @@ class PIIMessagePartsTest {
 	}
 
 	@Test
+	void keepsTheSentenceAfterARedactedUrlInCjkProse() {
+		var user = UserMessage.builder().parts(List.of(TextPart.of("访问 https://example.com/docs。请继续下一步。"))).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
+
+		var state = new OverAllState(Map.of("messages", List.of(user)));
+		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
+		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
+
+		assertEquals(List.of(TextPart.of("访问 [REDACTED_URL]。请继续下一步。")),
+				assertInstanceOf(UserMessage.class, messages.get(0)).getParts());
+	}
+
+	@Test
 	void keepsAssistantReasoningAndTheSignedToolCallDuringOutputRedaction() {
 		var reasoning = ReasoningPart.of("thinking");
 		var signed = new ToolCallPart(new AssistantMessage.ToolCall("c", "function", "lookup", "{}"),

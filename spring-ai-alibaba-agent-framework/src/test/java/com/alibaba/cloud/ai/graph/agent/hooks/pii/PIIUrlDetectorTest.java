@@ -117,6 +117,40 @@ class PIIUrlDetectorTest {
 	}
 
 	/**
+	 * CJK prose puts no space between a URL and the next sentence. The URL must end at
+	 * fullwidth and other non-ASCII punctuation, or redacting it also removes that sentence.
+	 */
+	@ParameterizedTest
+	@MethodSource("urlsBeforeNonAsciiPunctuation")
+	void stopsAtNonAsciiPunctuation(String text, String expectedUrl) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(1, matches.size(), () -> "matches: " + matches);
+		assertEquals(expectedUrl, matches.get(0).value);
+		assertEquals(text.indexOf(expectedUrl), matches.get(0).start);
+	}
+
+	static Stream<Arguments> urlsBeforeNonAsciiPunctuation() {
+		return Stream.of(Arguments.of("访问 https://example.com/docs。请继续下一步。", "https://example.com/docs"),
+				Arguments.of("打开 https://example.com/login，然后输入工号", "https://example.com/login"),
+				Arguments.of("参考 https://example.com/a?x=1、文档和手册", "https://example.com/a?x=1"),
+				Arguments.of("快看 https://example.com/new！很有用", "https://example.com/new"),
+				Arguments.of("是 https://example.com/faq?id=7？对吗", "https://example.com/faq?id=7"),
+				Arguments.of("主站 https://example.com/home；备用站点见下", "https://example.com/home"),
+				Arguments.of("https://example.com/login?next=/home：请用工号登录", "https://example.com/login?next=/home"),
+				Arguments.of("（https://example.com/docs）里有说明", "https://example.com/docs"),
+				Arguments.of("见「https://example.com/guide」一节", "https://example.com/guide"),
+				Arguments.of("他说“https://example.com/share?id=42”就是链接", "https://example.com/share?id=42"),
+				Arguments.of("详见 https://example.com/docs…稍后再看", "https://example.com/docs"),
+				Arguments.of("链接 https://example.com/docs—请勿外传", "https://example.com/docs"),
+				Arguments.of("https://example.com。请继续", "https://example.com"),
+				Arguments.of("搜索 https://example.com/search?q=1&lang=zh。然后翻页",
+						"https://example.com/search?q=1&lang=zh"),
+				Arguments.of("见 https://example.com/docs#安装，下一步", "https://example.com/docs#安装"),
+				Arguments.of("维基 https://zh.wikipedia.org/wiki/北京。下一段", "https://zh.wikipedia.org/wiki/北京"));
+	}
+
+	/**
 	 * Long URLs must be matched, not overflow the stack: the detector runs on every
 	 * message, and an error there fails the agent call.
 	 */
