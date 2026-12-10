@@ -21,8 +21,8 @@ import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.HasVersions;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -114,16 +114,22 @@ public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
 	}
 
 	/**
-	 * Returns a collection of versions associated with the specified thread ID.
+	 * Returns an immutable snapshot of the versions associated with the specified thread ID.
 	 * @param threadId the ID of the thread to retrieve versions for; if {@code null},
 	 * uses a default value
 	 * @return a collection of versions, or an empty collection if no versions are found
 	 */
 	@Override
 	public Collection<Integer> versionsByThreadId(String threadId) {
-		return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
-				.map(history -> (Collection<Integer>) history.keySet())
-				.orElse(Collections.emptyList());
+		_lock.lock();
+		try {
+			return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
+				.map(history -> List.copyOf(history.keySet()))
+				.orElseGet(List::of);
+		}
+		finally {
+			_lock.unlock();
+		}
 	}
 
 	/**
@@ -135,7 +141,15 @@ public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
 	 */
 	@Override
 	public Optional<Integer> lastVersionByThreadId(String threadId) {
-		return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT)).map(TreeMap::lastKey);
+		_lock.lock();
+		try {
+			return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
+				.map(TreeMap::lastEntry)
+				.map(Map.Entry::getKey);
+		}
+		finally {
+			_lock.unlock();
+		}
 	}
 
 	/**
