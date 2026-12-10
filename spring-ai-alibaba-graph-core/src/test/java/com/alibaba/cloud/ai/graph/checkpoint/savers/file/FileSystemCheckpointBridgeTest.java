@@ -19,7 +19,10 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.Map;
 
@@ -28,10 +31,13 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @EnabledOnOs({ OS.LINUX, OS.MAC })
 class FileSystemCheckpointBridgeTest {
@@ -80,6 +86,49 @@ class FileSystemCheckpointBridgeTest {
 			assertEquals("managed", managed.get(config).orElseThrow().getState().get("progress"));
 			assertEquals("late old write", published.read(rolledBack, "bridge", "progress"));
 		}
+	}
+
+	@Test
+	void failedBatchedCopyLeavesLegacyReadableAndCanBeRetried() throws Exception {
+		assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
+		var legacy = FileSystemSaver.builder().targetFolder(directory).managedCheckpoints(false).build();
+		for (int i = 0; i < 66; i++) {
+			legacy.put(thread(i), checkpoint("progress-" + i));
+		}
+		var large = new byte[9 * 1024 * 1024];
+		large[large.length - 1] = 42;
+		var largeThread = thread(66);
+		legacy.put(largeThread, Checkpoint.builder().nodeId("prepare").nextNodeId("finish")
+			.state(Map.of("large", large)).build());
+
+		var bridge = saver();
+		assertFalse(bridge.managedCheckpointsEnabled());
+		Path inaccessible = directory.resolve("thread-cutover-65.saver");
+		var permissions = Files.getPosixFilePermissions(inaccessible);
+		try {
+			Files.setPosixFilePermissions(inaccessible, PosixFilePermissions.fromString("---------"));
+			assumeFalse(Files.isReadable(inaccessible));
+			assertThrows(UncheckedIOException.class, bridge::activateManagedCheckpointWrites);
+			var reopened = saver();
+			assertFalse(reopened.managedCheckpointsEnabled());
+			assertEquals("progress-0", reopened.get(thread(0)).orElseThrow().getState().get("progress"));
+		}
+		finally {
+			Files.setPosixFilePermissions(inaccessible, permissions);
+		}
+
+		bridge.activateManagedCheckpointWrites();
+		var managed = saver();
+		assertTrue(managed.managedCheckpointsEnabled());
+		for (int i = 0; i < 66; i++) {
+			assertEquals("progress-" + i, managed.get(thread(i)).orElseThrow().getState().get("progress"));
+		}
+		assertArrayEquals(large, (byte[]) managed.get(largeThread).orElseThrow().getState().get("large"));
+		assertThrows(IllegalStateException.class, () -> bridge.get(thread(0)));
+	}
+
+	private static RunnableConfig thread(int index) {
+		return RunnableConfig.builder().threadId("cutover-" + index).build();
 	}
 
 	private FileSystemSaver saver() {
