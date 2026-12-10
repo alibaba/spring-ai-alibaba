@@ -479,8 +479,12 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		lock.lock();
 		try {
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
-			if (!checkpoints.isEmpty()) {
-				cacheLatest(getThreadId(config), checkpoints.peek());
+			String threadId = getThreadId(config);
+			if (checkpoints.isEmpty()) {
+				removeCachedLatest(threadId);
+			}
+			else {
+				cacheLatest(threadId, checkpoints.peek());
 			}
 			return Collections.unmodifiableCollection(checkpoints);
 		}
