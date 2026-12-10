@@ -37,6 +37,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -264,6 +265,35 @@ class LocalManagedCheckpointTest {
 		}
 		assertEquals(1, collectTwice(store));
 		assertThrows(IllegalStateException.class, () -> store.get("live"));
+	}
+
+	@Test
+	void fileArchivePruneChecksAllBatchesBeforeDeletingOldest() {
+		var storage = (KeyValueCheckpointStorage) saver(true).checkpointStorage(null);
+		var database = storage.database();
+		String prefix = CheckpointKeyValueDatabase.PREFIX + "archive:";
+		long now = database.nowMillis();
+		database.transaction(tx -> {
+			for (int i = 0; i < 70; i++) {
+				String generation = "archive-" + i;
+				long age = i == 0 ? 2 : (i == 69 ? 3 : 0);
+				tx.put(prefix + CheckpointKeyValueDatabase.component(generation),
+						Map.of("generation", generation, "archivedAt", now - Duration.ofDays(age).toMillis()));
+			}
+			return null;
+		});
+		var keys = new ArrayList<String>();
+		database.scan(prefix).forEach(keys::add);
+		assertEquals(70, keys.size());
+
+		assertEquals(1, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
+		var remaining = new ArrayList<String>();
+		database.scan(prefix).forEach(remaining::add);
+		keys.remove(prefix + CheckpointKeyValueDatabase.component("archive-69"));
+		assertEquals(new HashSet<>(keys), new HashSet<>(remaining));
+
+		assertEquals(1, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
+		assertEquals(0, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
 	}
 
 	@ParameterizedTest
