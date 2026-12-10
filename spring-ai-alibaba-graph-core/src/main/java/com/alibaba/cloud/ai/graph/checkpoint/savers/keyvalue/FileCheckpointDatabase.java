@@ -91,7 +91,13 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 	FileCheckpointDatabase(Path targetFolder, Consumer<PublishPoint> publicationObserver) {
 		this.publicationObserver = publicationObserver;
 		try {
-			directory = Files.createDirectories(targetFolder.resolve(".managed-checkpoints")).toRealPath();
+			var managedDirectory = targetFolder.resolve(".managed-checkpoints");
+			if (Files.notExists(managedDirectory)) {
+				// Do not expose the managed marker if the parent cannot be synced.
+				// Legacy savers treat that marker as a reason to open this database.
+				forceDirectory(Files.createDirectories(targetFolder));
+			}
+			directory = Files.createDirectories(managedDirectory).toRealPath();
 			manifest = directory.resolve("manifest.json");
 			jvmLock = JVM_LOCKS[Math.floorMod(directory.hashCode(), JVM_LOCKS.length)];
 			locked(() -> {
