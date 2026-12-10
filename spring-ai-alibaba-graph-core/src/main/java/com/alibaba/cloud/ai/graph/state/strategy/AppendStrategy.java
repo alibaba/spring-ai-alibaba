@@ -121,11 +121,9 @@ public class AppendStrategy implements KeyStrategy {
 	}
 
 	private static void removeFromList(List<Object> result, AppenderChannel.RemoveIdentifier<Object> removeIdentifier) {
-		for (int i = 0; i < result.size(); i++) {
-			if (removeIdentifier.compareTo(result.get(i), i) == 0) {
-				result.remove(i);
-				break;
-			}
+		int index = removeIdentifier.indexToRemove(result);
+		if (index >= 0) {
+			result.remove(index);
 		}
 	}
 
