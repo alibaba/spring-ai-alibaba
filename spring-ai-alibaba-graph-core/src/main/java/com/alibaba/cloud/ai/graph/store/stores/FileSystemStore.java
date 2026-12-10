@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -85,7 +86,7 @@ public class FileSystemStore extends BaseStore {
 			ensureDirectoryExists(itemPath.getParent());
 
 			String itemJson = objectMapper.writeValueAsString(item);
-			Files.write(itemPath, itemJson.getBytes());
+			Files.writeString(itemPath, itemJson, StandardCharsets.UTF_8);
 		}
 		catch (Exception e) {
 			throw new RuntimeException("Failed to store item to file system", e);
