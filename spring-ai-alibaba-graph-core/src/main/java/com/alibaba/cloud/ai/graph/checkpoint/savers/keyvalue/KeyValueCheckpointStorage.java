@@ -384,9 +384,10 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		long sequence;
 		long revision;
 		if (replacing == null) {
-			head = head == null || head.released() ? new ThreadHead(UUID.randomUUID().toString(), 1, false)
-					: new ThreadHead(head.generation(), head.sequence() + 1, false);
-			sequence = head.sequence();
+			// History cursors are scoped to the thread name, not to a generation.
+			sequence = head == null ? 1 : head.sequence() + 1;
+			String generation = head == null || head.released() ? UUID.randomUUID().toString() : head.generation();
+			head = new ThreadHead(generation, sequence, false);
 			revision = 0;
 			tx.put(threadKey(thread), head);
 		}
