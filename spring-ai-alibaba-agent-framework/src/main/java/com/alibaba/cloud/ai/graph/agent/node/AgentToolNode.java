@@ -50,6 +50,8 @@ import com.alibaba.cloud.ai.graph.agent.tool.ToolStateCollector;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.state.RemoveByHash;
 
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -65,7 +67,12 @@ import org.springframework.ai.tool.execution.ToolExecutionException;
 import org.springframework.ai.tool.execution.ToolExecutionExceptionProcessor;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallback;
+import org.springframework.ai.tool.observation.DefaultToolCallingObservationConvention;
+import org.springframework.ai.tool.observation.ToolCallingObservationContext;
+import org.springframework.ai.tool.observation.ToolCallingObservationConvention;
+import org.springframework.ai.tool.observation.ToolCallingObservationDocumentation;
 import org.springframework.ai.tool.resolution.ToolCallbackResolver;
+import org.springframework.util.StringUtils;
 
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -90,6 +97,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import static com.alibaba.cloud.ai.graph.RunnableConfig.AGENT_TOOL_NAME;
@@ -126,6 +134,9 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 	private static final Logger logger = LoggerFactory.getLogger(AgentToolNode.class);
 
+	private static final ToolCallingObservationConvention DEFAULT_OBSERVATION_CONVENTION =
+			new DefaultToolCallingObservationConvention();
+
 	private final String agentName;
 
 	private final ToolResultArchive toolResultArchive;
@@ -146,6 +157,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	private final Duration toolExecutionTimeout;
 
 	private final boolean wrapSyncToolsAsAsync;
+
+	private final ObservationRegistry observationRegistry;
 
 	private volatile List<ToolCallback> toolCallbacks;
 
@@ -177,6 +190,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 		this.maxParallelTools = builder.maxParallelTools;
 		this.toolExecutionTimeout = builder.toolExecutionTimeout;
 		this.wrapSyncToolsAsAsync = builder.wrapSyncToolsAsAsync;
+		this.observationRegistry = builder.observationRegistry;
 	}
 
 	public void setToolCallbacks(List<ToolCallback> toolCallbacks) {
@@ -232,7 +246,12 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 	public CompletableFuture<Map<String, Object>> applyAsync(OverAllState state, RunnableConfig config) {
 		var cancellation = new DefaultCancellationToken();
-		return Mono.fromCallable(() -> apply(state, config, cancellation))
+		Observation parentObservation = observationRegistry.getCurrentObservation();
+		return Mono.fromCallable(() -> {
+			try (Observation.Scope scope = parentObservation != null ? parentObservation.openScope() : null) {
+				return apply(state, config, cancellation);
+			}
+		})
 				.subscribeOn(Schedulers.boundedElastic()).doOnCancel(cancellation::cancel).toFuture();
 	}
 
@@ -326,7 +345,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			// If this tool times out, clear() only affects this map, not mergedUpdates
 			Map<String, Object> toolSpecificUpdate = new ConcurrentHashMap<>();
 			var outcome = executeToolCallWithInterceptors(dispatch, state, config, toolSpecificUpdate,
-					false, execution, null, -1);
+					false, execution, null, -1, null);
 			outcomes.put(dispatch.key(), outcome);
 			// Merge immediately - subsequent timeout clear() won't affect already-merged data
 			mergedUpdates.putAll(toolSpecificUpdate);
@@ -380,6 +399,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 		}
 
 		Executor executor = getToolExecutor(config);
+		Observation parentObservation = observationRegistry.getCurrentObservation();
 
 		ToolStateCollector stateCollector = new ToolStateCollector(toolCalls.size(), state.keyStrategies());
 
@@ -399,11 +419,13 @@ public class AgentToolNode implements NodeActionWithConfig {
 			var dispatch = toolCalls.get(index);
 			var toolCall = dispatch.call();
 			Map<String, Object> toolSpecificUpdate = stateCollector.createToolUpdateMap(index);
+			ToolObservationTracker observationTracker = new ToolObservationTracker();
 			Executor dispatchExecutor = AgentTool.isAgentTool(execution.resolve().apply(toolCall.name()))
 					? Schedulers.boundedElastic()::schedule : executor;
 
 			var task = CompletableFuture.runAsync(() -> {
-				try {
+				try (Observation.Scope parentScope =
+						parentObservation != null ? parentObservation.openScope() : null) {
 					// Acquire permit to limit concurrent executions
 					semaphore.acquire();
 					try {
@@ -412,7 +434,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 						}
 						var response = executeToolCallWithInterceptors(dispatch,
 								state.snapShot().orElseThrow(), config,
-								toolSpecificUpdate, true, execution, cancellationTokens, index);
+								toolSpecificUpdate, true, execution, cancellationTokens, index, observationTracker);
 						// CAS: only set if still null (not already timed out)
 						orderedResponses.compareAndSet(index, null, response);
 					}
@@ -424,8 +446,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 					Thread.currentThread().interrupt();
 					failures.add(e);
 					// CAS: only set error if still null
-					orderedResponses.compareAndSet(index, null,
-							ToolOutcome.completed(ToolCallResponse.error(toolCall.id(), toolCall.name(), "Tool execution was interrupted")));
+					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(
+							ToolCallResponse.error(toolCall.id(), toolCall.name(), "Tool execution was interrupted")))) {
+						observationTracker.abort(e);
+					}
 				}
 			}, dispatchExecutor)
 				.orTimeout(toolExecutionTimeout.toMillis(), TimeUnit.MILLISECONDS)
@@ -435,6 +459,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
+						observationTracker.abort(cause);
 						if (cause instanceof TimeoutException) {
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
@@ -565,11 +590,14 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * execution (may be null)
 	 * @param toolIndex the index of this tool in the parallel execution (used as key in
 	 * cancellationTokens)
+	 * @param observationTracker optional tracker that lets the parallel timeout path
+	 * complete the observation
 	 * @return the tool call response
 	 */
 	private ToolOutcome executeToolCallWithInterceptors(ToolDispatch dispatch, OverAllState state,
 			RunnableConfig config, Map<String, Object> extraStateFromToolCall, boolean inParallelExecution,
-			ToolExecution execution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
+			ToolExecution execution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
+			ToolObservationTracker observationTracker) {
 
 		var toolCall = dispatch.call();
 		var pause = new AtomicReference<AgentToolContinuations.PausedCall>();
@@ -661,8 +689,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 				toolEvents.emit(RunEvent.Type.TOOL_STARTED, scope.options().includeToolArguments() ? req.getArguments() : null);
 			}
 			try {
-				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig, extraStateFromToolCall,
-						inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
+				var response = observeToolCall(toolCallback, req,
+						() -> executeToolByType(toolCallback, req, toolContextMap, scopedConfig, extraStateFromToolCall,
+								inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents),
+						observationTracker);
 				boolean cancelled = execution.cancellation().isCancelled() || Thread.currentThread().isInterrupted();
 				boolean failed = response.isError() || toolEvents.failure != null;
 				if (failed || cancelled) {
@@ -743,6 +773,90 @@ public class AgentToolNode implements NodeActionWithConfig {
 		}
 		return metadataRequiresReview || configuredToolReview.test(ToolCallRequest.builder(request)
 				.executionContext(new ToolCallExecutionContext(config, state)).build());
+	}
+
+	private ToolCallResponse observeToolCall(ToolCallback toolCallback, ToolCallRequest request,
+			Supplier<ToolCallResponse> execution, ToolObservationTracker observationTracker) {
+		String arguments = StringUtils.hasText(request.getArguments()) ? request.getArguments() : "{}";
+		ToolCallingObservationContext observationContext = ToolCallingObservationContext.builder()
+				.toolDefinition(toolCallback.getToolDefinition())
+				.toolMetadata(toolCallback.getToolMetadata())
+				.toolCallArguments(arguments)
+				.build();
+
+		Observation observation = ToolCallingObservationDocumentation.TOOL_CALL
+			.observation(null, DEFAULT_OBSERVATION_CONVENTION, () -> observationContext, observationRegistry);
+		observation.start();
+		if (observationTracker != null) {
+			observationTracker.register(observation);
+		}
+		ToolCallResponse response = null;
+		Throwable error = null;
+		try (Observation.Scope scope = observation.openScope()) {
+			response = execution.get();
+			return response;
+		}
+		catch (AgentTool.Interrupted paused) {
+			throw paused;
+		}
+		catch (RuntimeException | Error failure) {
+			error = failure;
+			throw failure;
+		}
+		finally {
+			if (observationTracker == null) {
+				finishToolObservation(observation, response, error);
+			}
+			else {
+				observationTracker.finish(observation, response, error);
+			}
+		}
+	}
+
+	private static void finishToolObservation(Observation observation, ToolCallResponse response, Throwable error) {
+		if (response != null && observation.getContext() instanceof ToolCallingObservationContext context) {
+			context.setToolCallResult(response.getResult());
+			if (response.isError()) {
+				error = new IllegalStateException(response.getResult());
+			}
+		}
+		if (error != null) {
+			observation.error(error);
+		}
+		observation.stop();
+	}
+
+	private static final class ToolObservationTracker {
+
+		private Observation active;
+
+		private Throwable terminalError;
+
+		private synchronized void register(Observation observation) {
+			if (this.terminalError == null) {
+				this.active = observation;
+			}
+			else {
+				finishToolObservation(observation, null, this.terminalError);
+			}
+		}
+
+		private synchronized void finish(Observation observation, ToolCallResponse response, Throwable error) {
+			if (this.active == observation) {
+				this.active = null;
+				finishToolObservation(observation, response, error);
+			}
+		}
+
+		private synchronized void abort(Throwable error) {
+			this.terminalError = error;
+			if (this.active != null) {
+				Observation observation = this.active;
+				this.active = null;
+				finishToolObservation(observation, null, error);
+			}
+		}
+
 	}
 
 	/**
@@ -909,8 +1023,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 				events.failed(toolExecutionException);
 				logger.error("Async tool {} execution failed, handling with processor: {}", request.getToolName(),
 						toolExecutionExceptionProcessor.getClass().getName(), toolExecutionException);
-				String result = toolExecutionExceptionProcessor.process(toolExecutionException);
-				return ToolCallResponse.of(request.getToolCallId(), request.getToolName(), result);
+				return handledToolFailure(request, toolExecutionException);
 			}
 			else {
 				logger.error("Async tool {} execution failed: {}", request.getToolName(), cause.getMessage(), cause);
@@ -958,13 +1071,23 @@ public class AgentToolNode implements NodeActionWithConfig {
 			events.failed(e);
 			logger.error("Tool {} execution failed, handling with processor: {}", request.getToolName(),
 					toolExecutionExceptionProcessor.getClass().getName(), e);
-			String result = toolExecutionExceptionProcessor.process(e);
-			return ToolCallResponse.of(request.getToolCallId(), request.getToolName(), result);
+			return handledToolFailure(request, e);
 		}
 		catch (Exception e) {
 			logger.error("Tool {} execution failed: {}", request.getToolName(), e.getMessage(), e);
 			return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), e);
 		}
+	}
+
+	private ToolCallResponse handledToolFailure(ToolCallRequest request, ToolExecutionException exception) {
+		String result = toolExecutionExceptionProcessor.process(exception);
+		return ToolCallResponse.builder()
+			.content(result)
+			.toolName(request.getToolName())
+			.toolCallId(request.getToolCallId())
+			.status("error")
+			.metadata(Map.of("error", true, "errorMessage", extractErrorMessage(exception)))
+			.build();
 	}
 
 	/**
@@ -1174,6 +1297,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		private boolean wrapSyncToolsAsAsync = false;
 
+		private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
 		private List<ToolCallback> toolCallbacks = new ArrayList<>();
 
 		private Map<String, Object> toolContext = new HashMap<>();
@@ -1209,6 +1334,12 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		public Builder enableActingLog(boolean enableActingLog) {
 			this.enableActingLog = enableActingLog;
+			return this;
+		}
+
+		public Builder observationRegistry(ObservationRegistry observationRegistry) {
+			this.observationRegistry = Objects.requireNonNull(observationRegistry,
+					"observationRegistry must not be null");
 			return this;
 		}
 
