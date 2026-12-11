@@ -34,6 +34,22 @@ public class MessageIdStrategy extends AppendStrategy {
 
 	@Override
 	public Object apply(Object oldValue, Object newValue) {
+		AppendStrategy.RemovalObserver observer = AppendStrategy.activeObserver();
+		if (observer == null) {
+			return applyInternal(oldValue, newValue);
+		}
+		observer.onEnterApply(oldValue);
+		Object result = null;
+		try {
+			result = applyInternal(oldValue, newValue);
+			return result;
+		}
+		finally {
+			observer.onExitApply(result);
+		}
+	}
+
+	private Object applyInternal(Object oldValue, Object newValue) {
 		if (newValue == null) {
 			return oldValue;
 		}
@@ -42,13 +58,14 @@ public class MessageIdStrategy extends AppendStrategy {
 		var combined = (List<?>) super.apply(oldValue == null ? List.of() : oldValue, newValue);
 		var messages = new LinkedHashMap<Object, Object>();
 		int anonymous = 0;
+		AppendStrategy.notifyMessageIdEvaluated();
 		for (Object value : combined) {
 			if (value instanceof RemoveMessage remove) {
-				messages.remove(remove.id());
+				AppendStrategy.notifyMessageIdRemoved(messages.remove(remove.id()));
 			}
 			else if (value instanceof Message message
 					&& message.getMetadata().get(MESSAGE_ID) instanceof String id && !id.isBlank()) {
-				messages.put(id, message);
+				AppendStrategy.notifyMessageIdRemoved(messages.put(id, message));
 			}
 			else {
 				messages.put(anonymous++, value);
