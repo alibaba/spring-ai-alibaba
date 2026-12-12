@@ -16,7 +16,15 @@
 
 package com.alibaba.cloud.ai.a2a.registry.nacos.discovery;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.alibaba.cloud.ai.graph.agent.a2a.AgentCardWrapper;
 import com.alibaba.nacos.api.ai.A2aService;
@@ -217,11 +225,238 @@ class NacosAgentCardProviderTest {
 	}
 
 	@Test
+	void shouldApplyNewerAnswerWhenLookupsOfSameNameOverlap() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		AtomicReference<String> registeredUrl = new AtomicReference<>("http://host-a:8080/a2a");
+		AtomicInteger queries = new AtomicInteger();
+		CountDownLatch firstRefreshAnswered = new CountDownLatch(1);
+		CountDownLatch deliverFirstRefreshAnswer = new CountDownLatch(1);
+		CountDownLatch secondRefreshAnswered = new CountDownLatch(1);
+		CountDownLatch firstLookupDone = new CountDownLatch(1);
+		when(a2aService.getAgentCard("A")).thenAnswer(invocation -> {
+			// Nacos answers with the card that is registered at this moment.
+			AgentCardDetailInfo answer = createNacosCard("A", registeredUrl.get());
+			int query = queries.incrementAndGet();
+			if (query == 2) {
+				// The answer to the first refresh is delayed on its way back.
+				firstRefreshAnswered.countDown();
+				await(deliverFirstRefreshAnswer);
+			}
+			else if (query == 3) {
+				// The answer to the second refresh arrives after the first lookup ended.
+				secondRefreshAnswered.countDown();
+				await(firstLookupDone);
+			}
+			return answer;
+		});
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper held = provider.getAgentCard("A");
+
+		AtomicReference<Object> firstOutcome = new AtomicReference<>();
+		Thread first = start(() -> {
+			try {
+				return provider.getAgentCard("A");
+			}
+			finally {
+				firstLookupDone.countDown();
+			}
+		}, firstOutcome);
+		await(firstRefreshAnswered);
+
+		// The card moves after Nacos answered the first refresh.
+		registeredUrl.set("http://host-a-moved:9090/a2a");
+		AtomicReference<Object> secondOutcome = new AtomicReference<>();
+		Thread second = start(() -> provider.getAgentCard("A").url(), secondOutcome);
+		awaitQueryAnsweredOrBlockedBy(secondRefreshAnswered, second, first);
+
+		deliverFirstRefreshAnswer.countDown();
+		join(first);
+		join(second);
+
+		assertThat(firstOutcome.get()).isSameAs(held);
+		assertThat(secondOutcome.get()).isEqualTo("http://host-a-moved:9090/a2a");
+		assertThat(held.url()).isEqualTo("http://host-a-moved:9090/a2a");
+		assertThat(queries).hasValue(3);
+	}
+
+	@Test
+	void shouldNotMakeListenerWaitForLookupThatIsQueryingNacos() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper held = provider.getAgentCard("A");
+
+		ArgumentCaptor<AbstractNacosAgentCardListener> listenerCaptor = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		verify(a2aService).subscribeAgentCard(eq("A"), listenerCaptor.capture());
+
+		CountDownLatch queryAnswered = new CountDownLatch(1);
+		CountDownLatch deliverAnswer = new CountDownLatch(1);
+		doAnswer(invocation -> {
+			AgentCardDetailInfo previous = createNacosCard("A", "http://host-a:8080/a2a");
+			queryAnswered.countDown();
+			await(deliverAnswer);
+			return previous;
+		}).when(a2aService).getAgentCard("A");
+
+		NacosAgentCardEvent pushed = mock(NacosAgentCardEvent.class);
+		when(pushed.getAgentCard()).thenReturn(createNacosCard("A", "http://host-a-pushed:8080/a2a"));
+
+		AtomicReference<Object> lookupOutcome = new AtomicReference<>();
+		Thread lookup = start(() -> provider.getAgentCard("A"), lookupOutcome);
+		try {
+			await(queryAnswered);
+
+			// Nacos pushes a newer card from its own thread while the query is in flight.
+			Thread push = start(() -> {
+				listenerCaptor.getValue().onEvent(pushed);
+				return null;
+			}, new AtomicReference<>());
+			join(push);
+			assertThat(held.url()).isEqualTo("http://host-a-pushed:8080/a2a");
+		}
+		finally {
+			deliverAnswer.countDown();
+		}
+		join(lookup);
+
+		assertThat(lookupOutcome.get()).isSameAs(held);
+		assertThat(held.url()).isEqualTo("http://host-a-pushed:8080/a2a");
+	}
+
+	@Test
+	void shouldNotMakeLookupOfAnotherNameWaitForLookupThatIsQueryingNacos() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+		when(a2aService.getAgentCard("B")).thenReturn(createNacosCard("B", "http://host-b:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper cardA = provider.getAgentCard("A");
+		AgentCardWrapper cardB = provider.getAgentCard("B");
+
+		CountDownLatch queryAnswered = new CountDownLatch(1);
+		CountDownLatch deliverAnswer = new CountDownLatch(1);
+		doAnswer(invocation -> {
+			AgentCardDetailInfo moved = createNacosCard("A", "http://host-a-moved:9090/a2a");
+			queryAnswered.countDown();
+			await(deliverAnswer);
+			return moved;
+		}).when(a2aService).getAgentCard("A");
+		doReturn(createNacosCard("B", "http://host-b-moved:9090/a2a")).when(a2aService).getAgentCard("B");
+
+		AtomicReference<Object> outcomeA = new AtomicReference<>();
+		Thread lookupA = start(() -> provider.getAgentCard("A"), outcomeA);
+		try {
+			await(queryAnswered);
+
+			AtomicReference<Object> outcomeB = new AtomicReference<>();
+			Thread lookupB = start(() -> provider.getAgentCard("B"), outcomeB);
+			join(lookupB);
+			assertThat(outcomeB.get()).isSameAs(cardB);
+			assertThat(cardB.url()).isEqualTo("http://host-b-moved:9090/a2a");
+			assertThat(cardA.url()).isEqualTo("http://host-a:8080/a2a");
+		}
+		finally {
+			deliverAnswer.countDown();
+		}
+		join(lookupA);
+
+		assertThat(outcomeA.get()).isSameAs(cardA);
+		assertThat(cardA.url()).isEqualTo("http://host-a-moved:9090/a2a");
+	}
+
+	@Test
+	void shouldRemoveListenerWhenSubscriptionFails() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+		when(a2aService.subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class)))
+			.thenThrow(new NacosException(NacosException.SERVER_ERROR, "subscription timed out"))
+			.thenThrow(new NacosException(NacosException.SERVER_ERROR, "subscription timed out"))
+			.thenReturn(null);
+		// Removing the listener of the first attempt fails too; the lookup still
+		// reports the subscription failure.
+		doThrow(new NacosException(NacosException.CLIENT_DISCONNECT, "not connected")).doNothing()
+			.when(a2aService)
+			.unsubscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		for (int attempt = 0; attempt < 2; attempt++) {
+			assertThatThrownBy(() -> provider.getAgentCard("A")).isInstanceOfSatisfying(NacosRuntimeException.class,
+					e -> assertThat(e.getErrCode()).isEqualTo(NacosException.SERVER_ERROR));
+		}
+		AgentCardWrapper wrapper = provider.getAgentCard("A");
+
+		ArgumentCaptor<AbstractNacosAgentCardListener> subscribed = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		ArgumentCaptor<AbstractNacosAgentCardListener> unsubscribed = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		verify(a2aService, times(3)).subscribeAgentCard(eq("A"), subscribed.capture());
+		verify(a2aService, times(2)).unsubscribeAgentCard(eq("A"), unsubscribed.capture());
+		// Exactly the listeners of the two failed attempts were removed.
+		assertThat(unsubscribed.getAllValues()).hasSize(2);
+		assertThat(unsubscribed.getAllValues().get(0)).isSameAs(subscribed.getAllValues().get(0));
+		assertThat(unsubscribed.getAllValues().get(1)).isSameAs(subscribed.getAllValues().get(1));
+
+		// The listener of the successful attempt stays and updates the wrapper.
+		NacosAgentCardEvent pushed = mock(NacosAgentCardEvent.class);
+		when(pushed.getAgentCard()).thenReturn(createNacosCard("A", "http://host-a-pushed:8080/a2a"));
+		subscribed.getAllValues().get(2).onEvent(pushed);
+		assertThat(wrapper.url()).isEqualTo("http://host-a-pushed:8080/a2a");
+	}
+
+	@Test
 	void shouldThrowWhenGetAgentCardCalledWithoutPriorLookup() {
 		A2aService a2aService = mock(A2aService.class);
 		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
 
 		assertThatThrownBy(provider::getAgentCard).isInstanceOf(IllegalStateException.class);
+	}
+
+	private static Thread start(Callable<Object> task, AtomicReference<Object> outcome) {
+		Thread thread = new Thread(() -> {
+			try {
+				outcome.set(task.call());
+			}
+			catch (Throwable t) {
+				outcome.set(t);
+			}
+		});
+		thread.setDaemon(true);
+		thread.start();
+		return thread;
+	}
+
+	private static void await(CountDownLatch latch) throws InterruptedException {
+		if (!latch.await(10, TimeUnit.SECONDS)) {
+			throw new IllegalStateException("The expected step was not reached");
+		}
+	}
+
+	private static void join(Thread thread) throws InterruptedException {
+		thread.join(TimeUnit.SECONDS.toMillis(10));
+		assertThat(thread.isAlive()).as("thread is still running").isFalse();
+	}
+
+	/**
+	 * Returns once the lookup has had its query answered or is blocked on a lock held by
+	 * the other lookup, whichever the provider lets happen.
+	 */
+	private static void awaitQueryAnsweredOrBlockedBy(CountDownLatch queryAnswered, Thread lookup, Thread owner) {
+		ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (queryAnswered.getCount() > 0 && lookup.isAlive()) {
+			ThreadInfo info = threads.getThreadInfo(lookup.getId());
+			if (info != null && info.getLockOwnerId() == owner.getId()) {
+				return;
+			}
+			if (System.nanoTime() - deadline > 0) {
+				throw new IllegalStateException("The lookup neither queried Nacos nor waited for the other lookup");
+			}
+			Thread.onSpinWait();
+		}
 	}
 
 	private static AgentCardDetailInfo createNacosCard(String name, String url) {
