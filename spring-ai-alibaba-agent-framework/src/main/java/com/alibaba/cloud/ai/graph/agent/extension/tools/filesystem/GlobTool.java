@@ -57,20 +57,42 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 	public String apply(
 			@ToolParam(description = "The glob pattern to match files") String pattern,
 			ToolContext toolContext) {
+		return apply(pattern, Paths.get(System.getProperty("user.dir")));
+	}
+
+	/**
+	 * Visible for tests, so that a scratch directory can stand in for the working
+	 * directory.
+	 */
+	String apply(String pattern, Path basePathObj) {
 		try {
-			Path basePathObj = Paths.get(System.getProperty("user.dir"));
 			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+			// The documented form '/src/**/*.xml' means "under src of the working
+			// directory". Compile the pattern without the leading separator so it can also
+			// be matched against paths relative to the working directory.
+			PathMatcher rootedMatcher = pattern.length() > 1 && pattern.startsWith("/")
+					? FileSystems.getDefault().getPathMatcher("glob:" + pattern.substring(1)) : null;
 
-			List<String> matchedFiles = new ArrayList<>();
-
+			List<String> absoluteMatches = new ArrayList<>();
+			List<String> relativeMatches = new ArrayList<>();
 			try (Stream<Path> paths = Files.walk(basePathObj)) {
-				paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-						.filter(path -> {
-							Path relativePath = basePathObj.relativize(path);
-							return matcher.matches(relativePath) || matcher.matches(path);
-						})
-						.forEach(path -> matchedFiles.add(path.toString()));
+				paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).forEach(path -> {
+					Path relativePath = basePathObj.relativize(path);
+					if (matcher.matches(relativePath) || matcher.matches(path)) {
+						absoluteMatches.add(path.toString());
+					}
+					else if (rootedMatcher != null && rootedMatcher.matches(relativePath)) {
+						relativeMatches.add(path.toString());
+					}
+				});
 			}
+
+			// A pattern that already matched as an absolute path keeps exactly that
+			// meaning; reading it a second way would widen an existing result set. The
+			// working-directory reading is only used when the first one matched nothing,
+			// and both candidate sets are collected in the single walk above so a fallback
+			// never costs a second traversal.
+			List<String> matchedFiles = absoluteMatches.isEmpty() ? relativeMatches : absoluteMatches;
 
 			if (matchedFiles.isEmpty()) {
 				return "No files found matching pattern: " + pattern;
