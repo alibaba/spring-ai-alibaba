@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collector;
 import java.util.stream.Collectors;
 
 import static com.alibaba.cloud.ai.graph.GraphRunnerContext.INTERRUPT_AFTER;
@@ -883,7 +884,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					.filter(e -> !(e.getValue() instanceof Flux) 
 							&& !(e.getValue() instanceof GraphFlux)
 							&& !(e.getValue() instanceof ParallelGraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			Map<String, Object> updateState = new HashMap<>();
 			if (nodeResultValue.isPresent()) {
@@ -1071,7 +1072,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			Map<String, Object> partialStateWithoutGraphFlux = partialState.entrySet()
 					.stream()
 					.filter(e -> !(e.getValue() instanceof GraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			Map<String, Object> combinedUpdateState = new HashMap<>(partialStateWithoutGraphFlux);
 			combinedUpdateState.putAll(resultMap);
@@ -1206,7 +1207,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			Map<String, Object> partialStateWithoutParallelGraphFlux = partialState.entrySet()
 					.stream()
 					.filter(e -> !(e.getValue() instanceof ParallelGraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			// Check interruptAfter hook for streaming nodes using the pre-merge state.
 			Map<String, Object> combinedUpdateState = new HashMap<>(partialStateWithoutParallelGraphFlux);
@@ -1235,5 +1236,17 @@ public class NodeExecutor extends BaseGraphExecutor {
 		return checkpointAfterTransition(context, partialState, true)
 				.flatMapMany(output -> Flux.just(GraphResponse.of(output),
 						GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue))));
+	}
+
+	/**
+	 * Collects state entries into a map that keeps null values. A null value clears the
+	 * key, as it does for non-streaming nodes; {@code Collectors.toMap} would throw a
+	 * NullPointerException on it.
+	 */
+	private static Collector<Map.Entry<String, Object>, ?, Map<String, Object>> toStateMap() {
+		return Collector.of(HashMap::new, (map, entry) -> map.put(entry.getKey(), entry.getValue()), (left, right) -> {
+			left.putAll(right);
+			return left;
+		});
 	}
 }
