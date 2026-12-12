@@ -206,7 +206,7 @@ public class NacosReactAgentBuilder extends NacosAgentPromptBuilder {
 			String promptKey, ReactAgent reactAgent) {
 		try {
 			PromptListener promptListener = new PromptListener(nacosContextHolder, reactAgent);
-			String dataId = (nacosOptions.isPromptEncrypted() ? "cipher-kms-aes-256-" : "") + String.format("prompt-%s.json", promptKey);
+			String dataId = NacosPromptInjector.promptDataId(nacosOptions, promptKey);
 
 			nacosOptions.getNacosConfigService().addListener(dataId,
 					"nacos-ai-meta", promptListener);
@@ -363,7 +363,7 @@ class AgentBaseListener extends AbstractListener {
 		}
 		if (nacosContextHolder.getPromptListeners().containsKey(currentPromptKey)) {
 			Listener listener = nacosContextHolder.getPromptListeners().remove(currentPromptKey);
-			String dataId = (nacosOptions.isPromptEncrypted() ? "cipher-kms-aes-256-" : "") + String.format("prompt-%s.json", currentPromptKey);
+			String dataId = NacosPromptInjector.promptDataId(nacosOptions, currentPromptKey);
 			nacosOptions.getNacosConfigService().removeListener(dataId,
 					"nacos-ai-meta", listener);
 		}
