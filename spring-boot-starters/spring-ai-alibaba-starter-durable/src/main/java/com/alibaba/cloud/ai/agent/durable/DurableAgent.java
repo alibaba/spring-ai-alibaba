@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static com.alibaba.cloud.ai.agent.durable.DurableTask.JSON;
 
@@ -180,9 +181,18 @@ public final class DurableAgent {
 	}
 
 	Optional<DurableTask> pending(InterruptionMetadata pause) {
+		return pendingTasks(pause).findFirst();
+	}
+
+	Stream<DurableTask> pendingTasks(InterruptionMetadata pause) {
+		// A parallel interruption copies its first child's metadata. Visit the
+		// individual pauses so a matching task is neither missed nor queried twice.
+		if (!pause.pendingInterruptions().isEmpty()) {
+			return pause.pendingInterruptions().stream().flatMap(this::pendingTasks);
+		}
 		return pause.metadata(this.taskKey).map(value -> JSON.readValue((String) value, DurableTask.class))
 				.filter(task -> this.namespace.equals(task.namespace()) && this.definition.equals(task.definition()))
-				.filter(task -> pause.interruptionId().filter(interruptionId(task)::equals).isPresent());
+				.filter(task -> pause.interruptionId().filter(interruptionId(task)::equals).isPresent()).stream();
 	}
 
 	public DurableTask refresh(DurableTask task) {

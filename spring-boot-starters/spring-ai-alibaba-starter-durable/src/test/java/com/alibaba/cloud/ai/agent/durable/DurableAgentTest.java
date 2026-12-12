@@ -155,19 +155,46 @@ class DurableAgentTest {
 		}
 	}
 
+	private CompiledGraph parallel(DurableAgent left, DurableAgent right) throws Exception {
+		var saver = FileSystemSaver.builder().targetFolder(directory.resolve("parallel")).build();
+		return new StateGraph().addNode("left", left.asNode()).addNode("right", right.asNode())
+				.addNode("done", state -> CompletableFuture.completedFuture(Map.of("count", notifications.incrementAndGet())))
+				.addEdge(StateGraph.START, "left").addEdge(StateGraph.START, "right").addEdge(StateGraph.START, "done")
+				.addEdge("left", StateGraph.END).addEdge("right", StateGraph.END).addEdge("done", StateGraph.END)
+				.compile(CompileConfig.builder().taskCheckpoints(true)
+						.saverConfig(SaverConfig.builder().register(saver).build()).build());
+	}
+
+	@Test
+	void cancelsOnlyTheOptedInSecondBranchFromTheParentInterruption() throws Exception {
+		try (var runtime = host(false)) {
+			var gateway = new EmbeddedDurable(runtime);
+			var left = DurableAgent.builder().name("left").gateway(gateway).definition("refund").outputKey("a").build();
+			var right = DurableAgent.builder().name("right").gateway(gateway).definition("refund").outputKey("b")
+					.cancelWithParent(true).build();
+			var graph = parallel(left, right);
+			graph.invokeAndGetOutput(Map.of("input", "order-42"), parent);
+			var pause = graph.getPendingInterruption(parent).orElseThrow();
+			assertThat(pause.pendingInterruptions()).hasSize(2);
+			var first = left.pending(pause.pendingInterruptions().get(0)).orElseThrow();
+			var second = right.pending(pause.pendingInterruptions().get(1)).orElseThrow();
+			assertThat(left.cancelChild(pause, "cancel-left")).isEmpty();
+			assertThat(right.cancelChild(pause, "cancel-right")).isPresent();
+			runtime.tick(key(second));
+			runtime.tick(key(first));
+			assertThat(right.refresh(second).status()).isEqualTo(DurableTask.Status.CANCELLED);
+			assertThat(left.refresh(first).status()).isEqualTo(DurableTask.Status.SUCCEEDED);
+			assertThat(effects).hasValue(1);
+		}
+	}
+
 	@Test
 	void wakesOnlyTheReadyParallelBranchAndJoinsWithoutReplayingItsSibling() throws Exception {
 		try (var runtime = host(false)) {
 			var gateway = new EmbeddedDurable(runtime);
 			var left = DurableAgent.builder().name("left").gateway(gateway).definition("refund").outputKey("a").build();
 			var right = DurableAgent.builder().name("right").gateway(gateway).definition("refund").outputKey("b").build();
-			var saver = FileSystemSaver.builder().targetFolder(directory.resolve("parallel")).build();
-			var graph = new StateGraph().addNode("left", left.asNode()).addNode("right", right.asNode())
-					.addNode("done", state -> CompletableFuture.completedFuture(Map.of("count", notifications.incrementAndGet())))
-					.addEdge(StateGraph.START, "left").addEdge(StateGraph.START, "right").addEdge(StateGraph.START, "done")
-					.addEdge("left", StateGraph.END).addEdge("right", StateGraph.END).addEdge("done", StateGraph.END)
-					.compile(CompileConfig.builder().taskCheckpoints(true)
-							.saverConfig(SaverConfig.builder().register(saver).build()).build());
+			var graph = parallel(left, right);
 			graph.invokeAndGetOutput(Map.of("input", "order-42"), parent);
 			var pauses = graph.getPendingInterruption(parent).orElseThrow().pendingInterruptions();
 			assertThat(pauses).hasSize(2);

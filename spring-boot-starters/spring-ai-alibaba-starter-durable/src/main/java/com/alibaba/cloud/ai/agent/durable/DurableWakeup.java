@@ -41,11 +41,8 @@ public record DurableWakeup(CompiledGraph graph, DurableAgent agent) {
 	}
 
 	private Optional<String> ready(InterruptionMetadata pause) {
-		var current = agent.pending(pause);
-		if (current.isPresent() && agent.refresh(current.get()).status().terminal()) {
-			return pause.interruptionId();
-		}
-		return pause.pendingInterruptions().stream().map(this::ready).flatMap(Optional::stream).findFirst();
+		return agent.pendingTasks(pause).filter(task -> agent.refresh(task).status().terminal())
+				.map(agent::interruptionId).findFirst();
 	}
 
 	public ScheduledFuture<?> watch(ScheduledExecutorService scheduler,
