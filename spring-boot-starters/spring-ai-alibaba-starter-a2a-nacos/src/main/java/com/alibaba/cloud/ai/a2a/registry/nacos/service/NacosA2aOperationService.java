@@ -50,12 +50,30 @@ public class NacosA2aOperationService {
 
 	private final NacosA2aRegistryProperties nacosA2aRegistryProperties;
 
+	private final boolean multiAgentMode;
+
+	/**
+	 * Create a service for single-agent mode, where the agent is served on the configured
+	 * {@code messageUrl}.
+	 */
 	public NacosA2aOperationService(A2aService a2aService, NacosA2aProperties nacosA2aProperties,
 			A2aServerProperties a2aServerProperties, NacosA2aRegistryProperties nacosA2aRegistryProperties) {
+		this(a2aService, nacosA2aProperties, a2aServerProperties, nacosA2aRegistryProperties, false);
+	}
+
+	/**
+	 * Create a service for single-agent or multi-agent mode.
+	 * @param multiAgentMode whether each agent is served on its own path, taken from the
+	 * agent card URL, instead of the single configured {@code messageUrl}
+	 */
+	public NacosA2aOperationService(A2aService a2aService, NacosA2aProperties nacosA2aProperties,
+			A2aServerProperties a2aServerProperties, NacosA2aRegistryProperties nacosA2aRegistryProperties,
+			boolean multiAgentMode) {
 		this.a2aService = a2aService;
 		this.nacosA2aProperties = nacosA2aProperties;
 		this.a2aServerProperties = a2aServerProperties;
 		this.nacosA2aRegistryProperties = nacosA2aRegistryProperties;
+		this.multiAgentMode = multiAgentMode;
 	}
 
 	public void registerAgent(io.a2a.spec.AgentCard agentCard) {
@@ -89,7 +107,16 @@ public class NacosA2aOperationService {
 		a2aService.registerAgentEndpoint(agentCard.getName(), endpoint);
 	}
 
+	/**
+	 * The endpoint is registered with this service's own address and port, so its path
+	 * must be the route served locally. A single agent is served on the configured
+	 * {@code messageUrl}, whatever public URL its card advertises (e.g. a gateway). In
+	 * multi-agent mode each agent has its own route, which is the path of its card URL.
+	 */
 	private String resolveEndpointPath(AgentCard agentCard) {
+		if (!multiAgentMode) {
+			return a2aServerProperties.getMessageUrl();
+		}
 		String url = agentCard.getUrl();
 		if (StringUtils.hasText(url)) {
 			try {

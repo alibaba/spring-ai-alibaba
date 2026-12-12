@@ -40,7 +40,7 @@ class NacosA2aOperationServiceTest {
 		A2aService a2aService = mock(A2aService.class);
 		A2aServerProperties serverProperties = createServerProperties();
 		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
-				serverProperties, new NacosA2aRegistryProperties());
+				serverProperties, new NacosA2aRegistryProperties(), true);
 
 		AgentCard card = createAgentCard("weather", "http://127.0.0.1:8080/a2a/weather");
 		service.registerAgent(card);
@@ -53,7 +53,7 @@ class NacosA2aOperationServiceTest {
 	}
 
 	@Test
-	void registerAgentUsesCardUrlPathForSingleAgent() throws Exception {
+	void registerAgentUsesMessageUrlForSingleAgent() throws Exception {
 		A2aService a2aService = mock(A2aService.class);
 		A2aServerProperties serverProperties = createServerProperties();
 		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
@@ -72,7 +72,7 @@ class NacosA2aOperationServiceTest {
 		A2aService a2aService = mock(A2aService.class);
 		A2aServerProperties serverProperties = createServerProperties();
 		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
-				serverProperties, new NacosA2aRegistryProperties());
+				serverProperties, new NacosA2aRegistryProperties(), true);
 
 		AgentCard card = createAgentCard("weather", "http://127.0.0.1:8080/a2a/acme%2Fweather%20cn");
 		service.registerAgent(card);
@@ -80,6 +80,39 @@ class NacosA2aOperationServiceTest {
 		ArgumentCaptor<AgentEndpoint> endpointCaptor = ArgumentCaptor.forClass(AgentEndpoint.class);
 		verify(a2aService).registerAgentEndpoint(eq("weather"), endpointCaptor.capture());
 		assertThat(endpointCaptor.getValue().getPath()).isEqualTo("/a2a/acme%2Fweather%20cn");
+	}
+
+	@Test
+	void registerAgentUsesLocalMessageUrlWhenSingleAgentCardAdvertisesPublicPath() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		A2aServerProperties serverProperties = createServerProperties();
+		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
+				serverProperties, new NacosA2aRegistryProperties());
+
+		AgentCard card = createAgentCard("single-agent", "https://gateway.example.com/public/a2a");
+		service.registerAgent(card);
+
+		ArgumentCaptor<AgentEndpoint> endpointCaptor = ArgumentCaptor.forClass(AgentEndpoint.class);
+		verify(a2aService).registerAgentEndpoint(eq("single-agent"), endpointCaptor.capture());
+		assertThat(endpointCaptor.getValue().getPath()).isEqualTo("/a2a");
+		assertThat(endpointCaptor.getValue().getAddress()).isEqualTo("127.0.0.1");
+		assertThat(endpointCaptor.getValue().getPort()).isEqualTo(8080);
+	}
+
+	@Test
+	void registerAgentUsesConfiguredMessageUrlWhenSingleAgentCardAdvertisesPublicPath() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		A2aServerProperties serverProperties = createServerProperties();
+		serverProperties.setMessageUrl("/internal/a2a");
+		NacosA2aOperationService service = new NacosA2aOperationService(a2aService, new NacosA2aProperties(),
+				serverProperties, new NacosA2aRegistryProperties());
+
+		AgentCard card = createAgentCard("single-agent", "https://gateway.example.com/public/a2a");
+		service.registerAgent(card);
+
+		ArgumentCaptor<AgentEndpoint> endpointCaptor = ArgumentCaptor.forClass(AgentEndpoint.class);
+		verify(a2aService).registerAgentEndpoint(eq("single-agent"), endpointCaptor.capture());
+		assertThat(endpointCaptor.getValue().getPath()).isEqualTo("/internal/a2a");
 	}
 
 	private static A2aServerProperties createServerProperties() {
