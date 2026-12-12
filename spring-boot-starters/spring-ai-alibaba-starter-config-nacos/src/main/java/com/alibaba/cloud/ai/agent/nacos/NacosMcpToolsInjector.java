@@ -45,9 +45,10 @@ public class NacosMcpToolsInjector {
 	}
 
 	public static List<ToolCallback> convert(NacosOptions nacosOptions, McpServersVO mcpServersVO) {
-
+		List<McpServersVO.McpServerVO> mcpServers = (mcpServersVO != null && mcpServersVO.getMcpServers() != null)
+				? mcpServersVO.getMcpServers() : List.of();
 		NacosMcpGatewayToolsInitializer nacosMcpGatewayToolsInitializer = new NacosMcpGatewayToolsInitializer(
-				nacosOptions.mcpOperationService, mcpServersVO.getMcpServers(),
+				nacosOptions.mcpOperationService, mcpServers,
 				nacosOptions.getMcpGatewayToolTimeout());
 		return Collections.unmodifiableList(nacosMcpGatewayToolsInitializer.initializeTools());
 	}

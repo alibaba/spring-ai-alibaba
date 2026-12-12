@@ -52,13 +52,13 @@ public class NacosMcpGatewayToolsInitializer {
 	public NacosMcpGatewayToolsInitializer(NacosMcpOperationService nacosMcpOperationService, List<McpServersVO.McpServerVO> mcpServers,
 			Duration requestTimeout) {
 		this.nacosMcpOperationService = nacosMcpOperationService;
-		this.mcpServers = mcpServers;
+		this.mcpServers = (mcpServers != null) ? mcpServers : List.of();
 		this.requestTimeout = requestTimeout;
 	}
 
 	public List<ToolCallback> initializeTools() {
 		List<String> serviceNames = mcpServers.stream().map(McpServersVO.McpServerVO::getMcpServerName).toList();
-		if (serviceNames == null || serviceNames.isEmpty()) {
+		if (serviceNames.isEmpty()) {
 			logger.warn("No service names configured, no tools will be initialized");
 			return new ArrayList<>();
 		}
