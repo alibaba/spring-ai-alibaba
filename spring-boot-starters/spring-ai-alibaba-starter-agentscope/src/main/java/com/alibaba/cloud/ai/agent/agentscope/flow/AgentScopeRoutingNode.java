@@ -96,7 +96,19 @@ public class AgentScopeRoutingNode implements MultiCommandAction {
 		@SuppressWarnings("unchecked")
 		List<Message> messages = (List<Message>) state.value("messages").orElse(List.of());
 		List<Message> messagesWithInstruction = prepareMessagesWithInstruction(messages);
-		RoutingNode.RoutingDecision decision = getDecisionWithRetry(messagesWithInstruction, DEFAULT_MAX_RETRIES);
+		RoutingNode.RoutingDecision decision;
+		try {
+			decision = getDecisionWithRetry(messagesWithInstruction, DEFAULT_MAX_RETRIES);
+		}
+		catch (Exception e) {
+			MultiCommand fallbackCommand = createFallbackCommand(state, messages);
+			if (fallbackCommand != null) {
+				logger.warn("AgentScopeRoutingAgent {} exhausted routing retries. Routing to fallback agent {}.",
+						rootAgent.name(), fallbackCommand.gotoNodes().get(0));
+				return fallbackCommand;
+			}
+			throw e;
+		}
 		List<String> decisionValues = decision.getAgentNames();
 
 		List<String> invalidAgents = decisionValues.stream()
@@ -113,10 +125,34 @@ public class AgentScopeRoutingNode implements MultiCommandAction {
 			Map<String, Object> stateUpdate = new HashMap<>();
 			decision.getAgentQueries().forEach((agentName, query) ->
 					stateUpdate.put(agentName + "_input", query));
+			stateUpdate.put(RoutingNode.selectionKey(rootAgent.name()), List.copyOf(decisionValues));
 			return new MultiCommand(decisionValues, stateUpdate);
 		}
 		throw new IllegalStateException(
 				"AgentScopeRoutingAgent " + rootAgent.name() + " failed to get valid decision after retries. Invalid agents: " + invalidAgents + ".");
+	}
+
+	private MultiCommand createFallbackCommand(OverAllState state, List<Message> messages) {
+		if (!(rootAgent instanceof AgentScopeRoutingAgent scopeAgent)) {
+			return null;
+		}
+
+		String fallbackAgent = scopeAgent.getFallbackAgent();
+		if (!StringUtils.hasText(fallbackAgent)
+				|| subAgents.stream().noneMatch(agent -> agent.name().equals(fallbackAgent))) {
+			return null;
+		}
+
+		String fallbackInput = state.value("input").map(Object::toString).orElseGet(() -> {
+			for (int i = messages.size() - 1; i >= 0; i--) {
+				if (messages.get(i) instanceof UserMessage userMessage) {
+					return userMessage.getText();
+				}
+			}
+			return "";
+		});
+		return new MultiCommand(List.of(fallbackAgent), Map.of(fallbackAgent + "_input", fallbackInput,
+				RoutingNode.selectionKey(rootAgent.name()), List.of(fallbackAgent)));
 	}
 
 	private List<Message> prepareMessagesWithInstruction(List<Message> messages) {

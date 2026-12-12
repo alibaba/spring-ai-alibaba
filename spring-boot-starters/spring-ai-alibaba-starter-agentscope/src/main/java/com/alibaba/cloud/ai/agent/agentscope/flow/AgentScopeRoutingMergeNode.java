@@ -32,6 +32,7 @@ import io.agentscope.core.message.MsgRole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 
 /**
  * Merge node for routing results that uses an AgentScope {@link ReActAgent} (assembled
@@ -56,6 +57,7 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 	private final io.agentscope.core.model.Model model;
 	private final List<BaseAgent> subAgents;
 	private final String mergedOutputKey;
+	private final String selectionKey;
 
 	public AgentScopeRoutingMergeNode(io.agentscope.core.model.Model model, List<BaseAgent> subAgents) {
 		this(model, subAgents, RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY);
@@ -63,9 +65,15 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 
 	public AgentScopeRoutingMergeNode(io.agentscope.core.model.Model model, List<BaseAgent> subAgents,
 			String mergedOutputKey) {
+		this(model, subAgents, mergedOutputKey, null);
+	}
+
+	public AgentScopeRoutingMergeNode(io.agentscope.core.model.Model model, List<BaseAgent> subAgents,
+			String mergedOutputKey, String selectionKey) {
 		this.model = model;
 		this.subAgents = subAgents;
 		this.mergedOutputKey = mergedOutputKey != null ? mergedOutputKey : RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY;
+		this.selectionKey = selectionKey;
 	}
 
 	@Override
@@ -74,7 +82,13 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 
 		List<String> formattedResults = new ArrayList<>();
 		String lastResult = null;
+		List<String> selected = selectionKey == null
+				? List.of()
+				: state.<List<String>>value(selectionKey).orElseGet(List::of);
 		for (BaseAgent subAgent : subAgents) {
+			if (!selected.isEmpty() && !selected.contains(subAgent.name())) {
+				continue;
+			}
 			String outputKey = subAgent.getOutputKey();
 			if (outputKey == null) {
 				continue;
@@ -107,11 +121,12 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 	private String extractOriginalQuery(OverAllState state) {
 		@SuppressWarnings("unchecked")
 		List<Message> messages = (List<Message>) state.value("messages").orElse(List.of());
-		if (messages.isEmpty()) {
-			return "";
+		for (int i = messages.size() - 1; i >= 0; i--) {
+			if (messages.get(i) instanceof UserMessage user) {
+				return user.getText() != null ? user.getText() : "";
+			}
 		}
-		Message last = messages.get(messages.size() - 1);
-		return last.getText() != null ? last.getText() : "";
+		return state.<String>value("input").orElse("");
 	}
 
 	private String synthesize(String query, List<String> formattedResults) {
