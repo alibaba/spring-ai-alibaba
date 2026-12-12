@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -529,6 +530,78 @@ class ShellSessionManagerTest {
 		}
 		assertEquals(shellsBefore, liveChildProcesses(), "shells left after release");
 		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * A tool call can still be queued on a saturated executor when its task times out
+	 * and releases the thread: the thread has no session and no start in flight yet, so
+	 * the release finds nothing to stop. The call must fail when it runs afterwards,
+	 * instead of starting a shell that nothing would stop.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void callQueuedUntilAfterReleaseStartsNoShell() throws Exception {
+		sessionManager = createSessionManager();
+		long shellsBefore = liveChildProcesses();
+		ShellSessionManager.prepareForRelease(config);
+		// A run hands each tool call a copy of the config it was started with.
+		RunnableConfig callConfig = RunnableConfig.builder(config).build();
+
+		CountDownLatch workerBusy = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		Throwable failure = null;
+		try {
+			executor.submit(() -> {
+				workerBusy.await();
+				return null;
+			});
+			Future<ShellSessionManager.CommandResult> lateCall = executor
+				.submit(() -> sessionManager.executeCommand("echo hi", callConfig));
+
+			// The task gives up on the queued call and releases its thread.
+			ShellSessionManager.releaseSession(config);
+			workerBusy.countDown();
+
+			try {
+				lateCall.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				failure = e.getCause();
+			}
+		}
+		finally {
+			workerBusy.countDown();
+			executor.shutdownNow();
+		}
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered for a released thread");
+		assertEquals(shellsBefore, liveChildProcesses(), "shells started for a released thread");
+		assertInstanceOf(IllegalStateException.class, failure, "the late call must fail");
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+	}
+
+	/**
+	 * Only a release keeps a thread from starting its shell: a run whose config was
+	 * prepared for a release starts one on first use, and so does a later run on the
+	 * threadId of a released run, as a HITL resume with a config of its own would.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void onlyTheReleasedRunIsKeptFromStartingAShell() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+
+		assertTrue(sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()).isSuccess());
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "prepared thread did not start its shell");
+
+		ShellSessionManager.releaseSession(config);
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+		assertThrows(IllegalStateException.class,
+				() -> sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()));
+
+		config = RunnableConfig.builder().threadId(threadId).build();
+		assertTrue(sessionManager.executeCommand("echo hi", config).isSuccess());
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "later run did not start its shell");
 	}
 
 	/**

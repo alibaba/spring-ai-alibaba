@@ -24,11 +24,18 @@ import com.alibaba.cloud.ai.graph.agent.tools.task.TaskTool;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -111,10 +118,73 @@ class TaskShellSessionReleaseTest {
 	}
 
 	/**
-	 * The shell tool, recording the thread each command runs on. It is state-aware, as
-	 * the shell tool's own callback is, so that it gets the run config.
+	 * With sync tools wrapped as async and the tool executor saturated, the task's shell
+	 * call is still queued when it times out and the task ends: the thread has no session
+	 * and no start in flight yet, so the release finds nothing to stop. When the executor
+	 * gets to the call afterwards, it must fail instead of starting a shell for the
+	 * discarded thread, which nothing would stop.
 	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void shellCallQueuedUntilAfterTheTaskEndedStartsNoShell() throws Exception {
+		CountDownLatch workerBusy = new CountDownLatch(1);
+		ExecutorService toolExecutor = Executors.newSingleThreadExecutor();
+		CompletableFuture<String> lateCall = new CompletableFuture<>();
+		try {
+			// Keep the only worker busy, so that the shell call waits in the queue.
+			toolExecutor.submit(() -> {
+				workerBusy.await();
+				return null;
+			});
+			ReactAgent subAgent = ReactAgent.builder()
+				.name("worker")
+				.model(chatModel)
+				.tools(recordingShell(lateCall))
+				.saver(new MemorySaver())
+				.executor(toolExecutor)
+				.wrapSyncToolsAsAsync(true)
+				.toolExecutionTimeout(Duration.ofMillis(200))
+				.build();
+			TaskTool taskTool = new TaskTool(Map.of("Worker", subAgent), new DefaultTaskRepository());
+			long shellsBefore = liveChildProcesses();
+
+			String result = taskTool.apply(new TaskTool.Request("run", "run echo", "Worker", false),
+					new ToolContext(Map.of()));
+
+			assertThat(result).isEqualTo("done");
+			assertThat(shellThreadIds).as("shell calls that ran before the task ended").isEmpty();
+
+			workerBusy.countDown();
+			String lateResult = lateCall.get(30, TimeUnit.SECONDS);
+
+			assertThat(shellThreadIds).hasSize(1);
+			assertThat(ShellSessionManager.isSessionInRegistry(shellThreadIds.get(0)))
+				.as("shell session registered for the thread of the finished task")
+				.isFalse();
+			assertThat(liveChildProcesses()).as("shells running after the late call").isEqualTo(shellsBefore);
+			assertThat(lateResult).contains("Error:").contains("was released before this command started");
+		}
+		finally {
+			workerBusy.countDown();
+			toolExecutor.shutdownNow();
+			shellThreadIds.forEach(ShellSessionManager::releaseSession);
+		}
+	}
+
+	private static long liveChildProcesses() {
+		return ProcessHandle.current().children().filter(ProcessHandle::isAlive).count();
+	}
+
 	private ToolCallback recordingShell() {
+		return recordingShell(new CompletableFuture<>());
+	}
+
+	/**
+	 * The shell tool, recording the thread each command runs on and completing
+	 * {@code callResult} with what a command returned. It is state-aware, as the shell
+	 * tool's own callback is, so that it gets the run config.
+	 */
+	private ToolCallback recordingShell(CompletableFuture<String> callResult) {
 		ToolCallback shell = ShellTool.builder(workspace.toString()).build();
 		return new StateAwareToolCallback() {
 			@Override
@@ -137,7 +207,15 @@ class TaskShellSessionReleaseTest {
 				RunnableConfig config = (RunnableConfig) toolContext.getContext()
 					.get(ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY);
 				config.threadId().ifPresent(shellThreadIds::add);
-				return shell.call(toolInput, toolContext);
+				try {
+					String result = shell.call(toolInput, toolContext);
+					callResult.complete(result);
+					return result;
+				}
+				catch (RuntimeException e) {
+					callResult.completeExceptionally(e);
+					throw e;
+				}
 			}
 		};
 	}

@@ -111,9 +111,10 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 	private String executeSubAgent(ReactAgent subAgent, String prompt) {
 		// Run each task on a thread of its own, so a sub-agent with a checkpoint saver
 		// does not resume the context of an earlier task.
-		String threadId = "task-" + UUID.randomUUID();
+		RunnableConfig config = RunnableConfig.builder().threadId("task-" + UUID.randomUUID()).build();
+		// Lets the release below reach a shell call of the task that runs after it.
+		ShellSessionManager.prepareForRelease(config);
 		try {
-			RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
 			AssistantMessage result = subAgent.call(prompt, config);
 			return result != null ? result.getText() : "Sub-agent returned empty response";
 		}
@@ -122,8 +123,9 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 			return "Error executing sub-agent: " + e.getMessage();
 		}
 		finally {
-			// The thread is discarded with the task: stop a shell session started on it.
-			ShellSessionManager.releaseSession(threadId);
+			// The thread is discarded with the task: stop a shell session started on it,
+			// and keep a shell call that is still queued from starting one later.
+			ShellSessionManager.releaseSession(config);
 		}
 	}
 

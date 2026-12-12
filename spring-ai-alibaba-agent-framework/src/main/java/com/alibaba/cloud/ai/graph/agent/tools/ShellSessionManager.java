@@ -39,6 +39,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -57,6 +58,15 @@ public class ShellSessionManager {
 	private static final String DONE_MARKER_PREFIX = "__LC_SHELL_DONE__";
 	private static final String SESSION_INSTANCE_CONTEXT_KEY = "_SHELL_SESSION_";
 	private static final String SESSION_PATH_CONTEXT_KEY = "_SHELL_PATH_";
+
+	/**
+	 * Context key of the flag that {@link #prepareForRelease} adds to the config of a run
+	 * and {@link #releaseSession(RunnableConfig)} sets. The configs handed to the tool
+	 * calls of the run are copies of that config and share the flag, so the record that a
+	 * thread was released lives exactly as long as the run's configs: nothing is kept
+	 * for the many threads that are released and gone.
+	 */
+	private static final String SESSION_RELEASED_CONTEXT_KEY = "_SHELL_RELEASED_";
 
 	/**
 	 * Global registry of shell sessions, keyed by threadId.
@@ -269,6 +279,16 @@ public class ShellSessionManager {
 				throw new IllegalStateException("Shell session for threadId " + threadId
 						+ " was cleaned up while this command waited for it");
 			}
+			if (isReleased(config)) {
+				// The thread was released before this call got to run, for example because
+				// the call was still queued on a busy tool executor when its task timed out.
+				// The release found nothing to stop then, and nothing would stop a session
+				// started now. Checked under the lock: a release that sets the flag after
+				// this point finds the lock and waits for the start.
+				SESSION_START_LOCKS.remove(threadId, lock);
+				throw new IllegalStateException("Shell session for threadId " + threadId
+						+ " was released before this command started");
+			}
 			ShellSession session = recoverSessionFromRegistry(config);
 			if (session != null) {
 				return session;
@@ -395,6 +415,9 @@ public class ShellSessionManager {
 	 * <p>If such a start is in flight, for example because a parallel tool call timed out
 	 * while the startup commands ran, this waits for it and stops the session it started.
 	 * Calls of the thread that wait for that start fail instead of starting another.</p>
+	 * <p>A call of the thread that gets to run only after this returned is not rejected:
+	 * nothing is remembered about a thread that had no session. Use
+	 * {@link #prepareForRelease} and {@link #releaseSession(RunnableConfig)} for that.</p>
 	 * @param threadId the thread whose session to stop
 	 */
 	public static void releaseSession(String threadId) {
@@ -407,6 +430,46 @@ public class ShellSessionManager {
 			releaseRegisteredSession(threadId);
 			SESSION_START_LOCKS.remove(threadId, startLock);
 		}
+	}
+
+	/**
+	 * Prepares the config of a run whose thread the caller will discard with
+	 * {@link #releaseSession(RunnableConfig)}. Call it before the run starts: the run
+	 * hands its tool calls copies of this config, which share the flag added here, and
+	 * that flag is how a tool call that gets to run only after the release learns of it.
+	 * @param config the config the run is started with
+	 */
+	public static void prepareForRelease(RunnableConfig config) {
+		releaseFlag(config);
+	}
+
+	/**
+	 * Releases the thread of a run, as {@link #releaseSession(String)} does, and makes
+	 * the release final for the run: a tool call of the run that reaches
+	 * {@link #executeCommand} afterwards fails instead of starting a session. Such a call
+	 * can be left behind when it timed out while still queued on a busy tool executor;
+	 * the thread then has no session and no start in flight for the release to stop.
+	 * <p>This covers the calls whose config carries the flag of
+	 * {@link #prepareForRelease}, which are those of the run the prepared config was
+	 * passed to. A call with a config built without that context is not rejected, and
+	 * neither is a later run on the same threadId with a config of its own.</p>
+	 * @param config the config that was prepared and passed to the run
+	 */
+	public static void releaseSession(RunnableConfig config) {
+		// Set the flag before looking for a start in flight: a start that read the flag
+		// earlier has registered its lock by now, and one that reads it later fails.
+		releaseFlag(config).set(true);
+		config.threadId().ifPresent(ShellSessionManager::releaseSession);
+	}
+
+	private static AtomicBoolean releaseFlag(RunnableConfig config) {
+		return (AtomicBoolean) config.context()
+			.computeIfAbsent(SESSION_RELEASED_CONTEXT_KEY, key -> new AtomicBoolean());
+	}
+
+	private static boolean isReleased(RunnableConfig config) {
+		return config.context().get(SESSION_RELEASED_CONTEXT_KEY) instanceof AtomicBoolean released
+				&& released.get();
 	}
 
 	private static void releaseRegisteredSession(String threadId) {

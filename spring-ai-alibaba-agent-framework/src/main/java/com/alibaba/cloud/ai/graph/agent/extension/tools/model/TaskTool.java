@@ -58,9 +58,10 @@ public class TaskTool implements BiFunction<TaskTool.TaskRequest, ToolContext, S
 
 		// Invoke the subagent with the task description on a thread of its own, so it
 		// does not resume the checkpoint of an earlier task (or another user's task).
-		String threadId = "task-" + UUID.randomUUID();
+		RunnableConfig config = RunnableConfig.builder().threadId("task-" + UUID.randomUUID()).build();
+		// Lets the release below reach a shell call of the task that runs after it.
+		ShellSessionManager.prepareForRelease(config);
 		try {
-			RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
 			AssistantMessage result = subAgent.call(request.description, config);
 
 			// Return the subagent's response
@@ -70,8 +71,9 @@ public class TaskTool implements BiFunction<TaskTool.TaskRequest, ToolContext, S
 			return "Error executing subagent task: " + e.getMessage();
 		}
 		finally {
-			// The thread is discarded with the task: stop a shell session started on it.
-			ShellSessionManager.releaseSession(threadId);
+			// The thread is discarded with the task: stop a shell session started on it,
+			// and keep a shell call that is still queued from starting one later.
+			ShellSessionManager.releaseSession(config);
 		}
 	}
 
