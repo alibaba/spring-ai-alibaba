@@ -16,8 +16,10 @@
 package com.alibaba.cloud.ai.graph.agent;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -25,6 +27,7 @@ import java.util.regex.Pattern;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.context.ToolResultArchive;
 import com.alibaba.cloud.ai.graph.agent.interceptor.contextediting.ContextEditingInterceptor;
+import com.alibaba.cloud.ai.graph.agent.tool.ContextSourceTool;
 import com.alibaba.cloud.ai.graph.store.StoreItem;
 import com.alibaba.cloud.ai.graph.store.stores.FileSystemStore;
 import com.alibaba.cloud.ai.graph.store.stores.MemoryStore;
@@ -40,6 +43,7 @@ import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 
@@ -94,7 +98,7 @@ class ToolResultArchiveTest {
 		var store = new MemoryStore() {
 			@Override
 			public void putItem(StoreItem item) {
-				if (failWrite.get() && item.getKey().endsWith(":manifest")) {
+				if (failWrite.get() && item.getKey().endsWith("-manifest")) {
 					throw new IllegalStateException("interrupted write");
 				}
 				super.putItem(item);
@@ -173,6 +177,75 @@ class ToolResultArchiveTest {
 			.isEqualTo(new ObjectMapper().writeValueAsString(CONTENT));
 		assertThat(calls).hasValue(1);
 		assertThat(store.isEmpty()).isTrue();
+	}
+
+	@Test
+	void archivesUnderKeysThatFileBackedStoresCanPersist() {
+		var keys = new ArrayList<String>();
+		var store = new MemoryStore() {
+			@Override
+			public void putItem(StoreItem item) {
+				keys.add(item.getKey());
+				super.putItem(item);
+			}
+		};
+		var archive = ToolResultArchive.builder(store).thresholdChars(30).pageSizeChars(40).build();
+
+		reference(archive.archive(config("tenant-a", "thread"), AGENT, "call", original()));
+
+		assertThat(keys).isNotEmpty().allSatisfy(key -> assertThat(key).doesNotContain(":"));
+	}
+
+	@Test
+	void readsArchivesWrittenBeforeTheKeySeparatorChange() {
+		var namespaces = new ArrayList<List<String>>();
+		var store = new MemoryStore() {
+			@Override
+			public void putItem(StoreItem item) {
+				if (namespaces.isEmpty()) {
+					namespaces.add(item.getNamespace());
+				}
+				super.putItem(item);
+			}
+		};
+		var archive = ToolResultArchive.builder(store).thresholdChars(30).pageSizeChars(40).build();
+		var scope = config("tenant-a", "thread");
+		reference(archive.archive(scope, AGENT, "call", original()));
+
+		String legacyReference = "a".repeat(64);
+		var namespace = namespaces.get(0);
+		store.putItem(StoreItem.of(namespace, legacyReference + ":page:1", Map.of("text", "legacy")));
+		store.putItem(StoreItem.of(namespace, legacyReference + ":manifest", Map.of("pages", 1)));
+
+		var page = archive.readPage(scope, AGENT, legacyReference, 1).orElseThrow();
+		assertThat(page.text()).isEqualTo("legacy");
+		assertThat(page.nextPage()).isNull();
+	}
+
+	@Test
+	void treatsAnUnrepresentableLegacyKeyAsAMissingArchive() {
+		var store = new MemoryStore() {
+			@Override
+			public Optional<StoreItem> getItem(List<String> namespace, String key) {
+				if (key.contains(":")) {
+					throw new IllegalArgumentException("Illegal char <:> at index " + key.indexOf(':'));
+				}
+				return super.getItem(namespace, key);
+			}
+		};
+		var archive = ToolResultArchive.builder(store).build();
+
+		assertThat(archive.readPage(config("tenant-a", "thread"), AGENT, "a".repeat(64), 1)).isEmpty();
+	}
+
+	@Test
+	void pageReaderIsKeptWhenOtherToolsAreSelected() {
+		var archive = ToolResultArchive.builder(new MemoryStore()).build();
+
+		ToolCallback reader = archive.createReadTool(AGENT);
+
+		assertThat(reader).isInstanceOf(ContextSourceTool.class);
+		assertThat(reader.getToolDefinition().name()).isEqualTo(ToolResultArchive.READ_TOOL_NAME);
 	}
 
 	private static ToolResultArchive scopedArchive(FileSystemStore store) {
