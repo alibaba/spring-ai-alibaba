@@ -15,7 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.model;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.tools.ShellSessionManager;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ToolContext;
@@ -23,6 +25,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.BiFunction;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -53,15 +56,22 @@ public class TaskTool implements BiFunction<TaskTool.TaskRequest, ToolContext, S
 		// Get the subagent
 		ReactAgent subAgent = subAgents.get(request.subagentType);
 
+		// Invoke the subagent with the task description on a thread of its own, so it
+		// does not resume the checkpoint of an earlier task (or another user's task).
+		String threadId = "task-" + UUID.randomUUID();
 		try {
-			// Invoke the subagent with the task description
-			AssistantMessage result = subAgent.call(request.description);
+			RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+			AssistantMessage result = subAgent.call(request.description, config);
 
 			// Return the subagent's response
 			return result.getText();
 		}
 		catch (Exception e) {
 			return "Error executing subagent task: " + e.getMessage();
+		}
+		finally {
+			// The thread is discarded with the task: stop a shell session started on it.
+			ShellSessionManager.releaseSession(threadId);
 		}
 	}
 

@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools.task;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -27,6 +28,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -84,7 +86,7 @@ class TaskToolTest {
 		@Test
 		@DisplayName("Should execute sub-agent synchronously and return result")
 		void shouldExecuteSubAgentSynchronouslyAndReturnResult() throws Exception {
-			when(mockSubAgent.call(anyString())).thenReturn(new AssistantMessage("Exploration result"));
+			when(mockSubAgent.call(anyString(), any(RunnableConfig.class))).thenReturn(new AssistantMessage("Exploration result"));
 
 			TaskTool taskTool = new TaskTool(Map.of("Explore", mockSubAgent), taskRepository);
 			TaskTool.Request request = new TaskTool.Request("Explore codebase", "Find all REST controllers",
@@ -132,7 +134,7 @@ class TaskToolTest {
 		@Test
 		@DisplayName("Should return error message when sub-agent throws")
 		void shouldReturnErrorMessageWhenSubAgentThrows() throws Exception {
-			when(mockSubAgent.call(anyString())).thenThrow(new RuntimeException("Sub-agent failed"));
+			when(mockSubAgent.call(anyString(), any(RunnableConfig.class))).thenThrow(new RuntimeException("Sub-agent failed"));
 
 			TaskTool taskTool = new TaskTool(Map.of("Explore", mockSubAgent), taskRepository);
 			TaskTool.Request request = new TaskTool.Request("Explore", "Find files", "Explore", false);
@@ -164,7 +166,7 @@ class TaskToolTest {
 		@Test
 		@DisplayName("Should store task in repository for background execution")
 		void shouldStoreTaskInRepositoryForBackgroundExecution() throws Exception {
-			when(mockSubAgent.call(anyString())).thenReturn(new AssistantMessage("Done"));
+			when(mockSubAgent.call(anyString(), any(RunnableConfig.class))).thenReturn(new AssistantMessage("Done"));
 
 			TaskTool taskTool = new TaskTool(Map.of("Explore", mockSubAgent), taskRepository);
 			TaskTool.Request request = new TaskTool.Request("Explore", "Find files", "Explore", true);

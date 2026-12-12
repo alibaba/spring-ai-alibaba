@@ -66,9 +66,16 @@ public class ShellSessionManager {
 	private static final ConcurrentHashMap<String, SessionEntry> SESSION_REGISTRY = new ConcurrentHashMap<>();
 
 	/**
-	 * Entry in the session registry, holding both the session and its workspace path.
+	 * One lock per threadId, held while {@link #executeCommand} starts a session for the
+	 * thread on first use, so that parallel tool calls of one thread start one session.
 	 */
-	private record SessionEntry(ShellSession session, Path workspacePath) {
+	private static final ConcurrentHashMap<String, Object> SESSION_START_LOCKS = new ConcurrentHashMap<>();
+
+	/**
+	 * Entry in the session registry, holding the session, its workspace path and the
+	 * manager that started it (which knows how to shut it down).
+	 */
+	private record SessionEntry(ShellSession session, Path workspacePath, ShellSessionManager owner) {
 	}
 
 	private final Path workspaceRoot;
@@ -122,24 +129,33 @@ public class ShellSessionManager {
 
 			ShellSession session = new ShellSession(workspace, shellCommand, environment, terminationTimeout);
 			session.start();
+			log.info("Started shell session in workspace: {}", workspace);
+
+			// Run startup commands before the session is published in the context and the
+			// registry, so that no other tool call of the thread runs a command before them.
+			try {
+				for (String command : startupCommands) {
+					CommandResult result = session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
+					if (result.isTimedOut() || (result.getExitCode() != null && result.getExitCode() != 0)) {
+						throw new RuntimeException("Startup command failed: " + command + ", exit code: " + result.getExitCode());
+					}
+				}
+			} catch (RuntimeException e) {
+				// The session is not published, so cleanup(config) cannot find it: run the
+				// shutdown commands here, as cleanup would, to undo what the startup did.
+				runShutdownCommands(session);
+				session.close(terminationTimeout);
+				throw e;
+			}
+
 			config.context().put(SESSION_INSTANCE_CONTEXT_KEY, session);
 
 			// Register in global registry for HITL recovery
 			final Path finalWorkspace = workspace;
 			config.threadId().ifPresent(threadId -> {
-				SESSION_REGISTRY.put(threadId, new SessionEntry(session, finalWorkspace));
+				SESSION_REGISTRY.put(threadId, new SessionEntry(session, finalWorkspace, this));
 				log.debug("Registered shell session in global registry with threadId: {}", threadId);
 			});
-
-			log.info("Started shell session in workspace: {}", workspace);
-
-			// Run startup commands
-			for (String command : startupCommands) {
-				CommandResult result = session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
-				if (result.isTimedOut() || (result.getExitCode() != null && result.getExitCode() != 0)) {
-					throw new RuntimeException("Startup command failed: " + command + ", exit code: " + result.getExitCode());
-				}
-			}
 		} catch (Exception e) {
 			cleanup(config);
 			throw new RuntimeException("Failed to initialize shell session", e);
@@ -158,17 +174,24 @@ public class ShellSessionManager {
 				session = getSessionFromRegistry(config);
 			}
 			if (session != null) {
-				// Run shutdown commands
-				for (String command : shutdownCommands) {
-					try {
-						session.execute(command, commandTimeout, maxOutputLines, maxOutputBytes);
-					} catch (Exception e) {
-						log.warn("Shutdown command failed: {}", command, e);
-					}
-				}
+				runShutdownCommands(session);
 			}
 		} finally {
 			doCleanup(config);
+		}
+	}
+
+	/**
+	 * Run the shutdown commands on a session, best effort: a failing command is logged and
+	 * the next one still runs.
+	 */
+	private void runShutdownCommands(ShellSession session) {
+		for (String command : shutdownCommands) {
+			try {
+				session.execute(command, commandTimeout, maxOutputLines, maxOutputBytes);
+			} catch (Exception e) {
+				log.warn("Shutdown command failed: {}", command, e);
+			}
 		}
 	}
 
@@ -190,9 +213,10 @@ public class ShellSessionManager {
 			// Also remove from registry if we found it in context
 			SESSION_REGISTRY.remove(config.threadId().get());
 		}
+		config.threadId().ifPresent(SESSION_START_LOCKS::remove);
 
 		if (session != null) {
-			session.stop(terminationTimeout);
+			session.close(terminationTimeout);
 			config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
 		}
 
@@ -231,6 +255,32 @@ public class ShellSessionManager {
 	}
 
 	/**
+	 * Start a session for a thread that has none. Parallel tool calls of the thread can
+	 * get here together: under the thread's lock, only the first starts a session and the
+	 * others take it from the registry. Two sessions would both be registered under the
+	 * threadId, and cleanup would stop only the one registered last.
+	 */
+	private ShellSession startSessionOnFirstUse(RunnableConfig config, String threadId) {
+		Object lock = SESSION_START_LOCKS.computeIfAbsent(threadId, key -> new Object());
+		synchronized (lock) {
+			if (SESSION_START_LOCKS.get(threadId) != lock) {
+				// Cleanup dropped the lock while this call waited for it: the thread was
+				// released, and a session started now would have no one to stop it.
+				throw new IllegalStateException("Shell session for threadId " + threadId
+						+ " was cleaned up while this command waited for it");
+			}
+			ShellSession session = recoverSessionFromRegistry(config);
+			if (session != null) {
+				return session;
+			}
+			log.warn("Shell session not found in context or registry for threadId {}. " +
+					"Creating new session for HITL recovery.", threadId);
+			initialize(config);
+			return (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+		}
+	}
+
+	/**
 	 * Get session from registry without removing it.
 	 */
 	private ShellSession getSessionFromRegistry(RunnableConfig config) {
@@ -261,10 +311,7 @@ public class ShellSessionManager {
 				// behavior and fail fast rather than starting a new shell process
 				// without lifecycle management.
 				if (config.threadId().isPresent()) {
-					log.warn("Shell session not found in context or registry for threadId {}. " +
-							"Creating new session for HITL recovery.", config.threadId().get());
-					initialize(config);
-					session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
+					session = startSessionOnFirstUse(config, config.threadId().get());
 				}
 				else {
 					throw new IllegalStateException(
@@ -329,6 +376,7 @@ public class ShellSessionManager {
 	 */
 	static void clearSessionRegistry() {
 		SESSION_REGISTRY.clear();
+		SESSION_START_LOCKS.clear();
 	}
 
 	/**
@@ -336,6 +384,36 @@ public class ShellSessionManager {
 	 */
 	static boolean isSessionInRegistry(String threadId) {
 		return SESSION_REGISTRY.containsKey(threadId);
+	}
+
+	/**
+	 * Stops the shell session registered for a thread, if there is one, as
+	 * {@link #cleanup(RunnableConfig)} would. For callers that run an agent on a thread of
+	 * their own and then discard the thread, such as sub-agent tasks: without a
+	 * {@code ShellToolAgentHook}, {@link #executeCommand} starts a session for the thread
+	 * on first use and nothing else stops it.
+	 * <p>If such a start is in flight, for example because a parallel tool call timed out
+	 * while the startup commands ran, this waits for it and stops the session it started.
+	 * Calls of the thread that wait for that start fail instead of starting another.</p>
+	 * @param threadId the thread whose session to stop
+	 */
+	public static void releaseSession(String threadId) {
+		Object startLock = SESSION_START_LOCKS.get(threadId);
+		if (startLock == null) {
+			releaseRegisteredSession(threadId);
+			return;
+		}
+		synchronized (startLock) {
+			releaseRegisteredSession(threadId);
+			SESSION_START_LOCKS.remove(threadId, startLock);
+		}
+	}
+
+	private static void releaseRegisteredSession(String threadId) {
+		SessionEntry entry = SESSION_REGISTRY.get(threadId);
+		if (entry != null) {
+			entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());
+		}
 	}
 
 	public Long getMaxOutputBytes() {
@@ -377,6 +455,8 @@ public class ShellSessionManager {
 		private BufferedWriter stdin;
 		private BlockingQueue<OutputLine> outputQueue;
 		private volatile boolean terminated;
+		private volatile boolean closed;
+		private final Object lifecycleLock = new Object();
 
 		ShellSession(Path workspace, List<String> command, Map<String, String> env, long terminationTimeout) {
 			this.workspace = workspace;
@@ -428,12 +508,33 @@ public class ShellSessionManager {
 			}, "shell-stderr-reader").start();
 		}
 
+		/**
+		 * Restart the shell, unless the session was closed: a command that times out
+		 * after its session was cleaned up must not start a shell that nothing stops.
+		 */
 		void restart() {
-			stop(this.terminationTimeout);
-			try {
-				start();
-			} catch (IOException e) {
-				throw new RuntimeException("Failed to restart shell session", e);
+			synchronized (lifecycleLock) {
+				stop(this.terminationTimeout);
+				if (closed) {
+					log.debug("Not restarting a closed shell session");
+					return;
+				}
+				try {
+					start();
+				} catch (IOException e) {
+					throw new RuntimeException("Failed to restart shell session", e);
+				}
+			}
+		}
+
+		/**
+		 * Stop the shell for good. A command still running on the session does not
+		 * restart it when it times out.
+		 */
+		void close(long timeoutMs) {
+			synchronized (lifecycleLock) {
+				closed = true;
+				stop(timeoutMs);
 			}
 		}
 
