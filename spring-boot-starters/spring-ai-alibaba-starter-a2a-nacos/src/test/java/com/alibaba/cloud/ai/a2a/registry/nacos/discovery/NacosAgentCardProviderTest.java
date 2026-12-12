@@ -24,6 +24,8 @@ import com.alibaba.nacos.api.ai.listener.AbstractNacosAgentCardListener;
 import com.alibaba.nacos.api.ai.listener.NacosAgentCardEvent;
 import com.alibaba.nacos.api.ai.model.a2a.AgentCapabilities;
 import com.alibaba.nacos.api.ai.model.a2a.AgentCardDetailInfo;
+import com.alibaba.nacos.api.exception.NacosException;
+import com.alibaba.nacos.api.exception.runtime.NacosRuntimeException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -31,7 +33,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -86,8 +92,128 @@ class NacosAgentCardProviderTest {
 		AgentCardWrapper second = provider.getAgentCard("A");
 
 		assertThat(second).isSameAs(first);
-		verify(a2aService, times(1)).getAgentCard("A");
+		// Nacos is consulted on every lookup, the subscription is made only once.
+		verify(a2aService, times(2)).getAgentCard("A");
 		verify(a2aService, times(1)).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+	}
+
+	@Test
+	void shouldStopReturningRemovedCardAndDiscoverReRegistrationOnSingleSubscription() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		AgentCardWrapper beforeRemoval = provider.getAgentCard("A");
+		assertThat(beforeRemoval.url()).isEqualTo("http://host-a:8080/a2a");
+
+		ArgumentCaptor<AbstractNacosAgentCardListener> listenerCaptor = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		verify(a2aService).subscribeAgentCard(eq("A"), listenerCaptor.capture());
+
+		// The card is removed: a notification without a card arrives and Nacos no
+		// longer finds the name.
+		NacosAgentCardEvent removal = mock(NacosAgentCardEvent.class);
+		when(removal.getAgentCard()).thenReturn(null);
+		listenerCaptor.getValue().onEvent(removal);
+		doThrow(new NacosException(NacosException.NOT_FOUND, "agent card A not found")).when(a2aService)
+			.getAgentCard("A");
+
+		assertThatThrownBy(() -> provider.getAgentCard("A")).isInstanceOfSatisfying(NacosRuntimeException.class,
+				e -> assertThat(e.getErrCode()).isEqualTo(NacosException.NOT_FOUND));
+
+		// The same name is registered again at another endpoint.
+		doReturn(createNacosCard("A", "http://host-a-moved:9090/a2a")).when(a2aService).getAgentCard("A");
+
+		AgentCardWrapper afterReRegistration = provider.getAgentCard("A");
+		assertThat(afterReRegistration.url()).isEqualTo("http://host-a-moved:9090/a2a");
+		assertThat(afterReRegistration).isSameAs(beforeRemoval);
+
+		verify(a2aService, times(1)).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+		verify(a2aService, never()).unsubscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+	}
+
+	@Test
+	void shouldFollowRemovalAndReRegistrationWhenNoNotificationArrives() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		AgentCardWrapper held = provider.getAgentCard("A");
+
+		doThrow(new NacosException(NacosException.NOT_FOUND, "agent card A not found")).when(a2aService)
+			.getAgentCard("A");
+
+		assertThatThrownBy(() -> provider.getAgentCard("A")).isInstanceOfSatisfying(NacosRuntimeException.class,
+				e -> assertThat(e.getErrCode()).isEqualTo(NacosException.NOT_FOUND));
+
+		doReturn(createNacosCard("A", "http://host-a-moved:9090/a2a")).when(a2aService).getAgentCard("A");
+
+		assertThat(provider.getAgentCard("A").url()).isEqualTo("http://host-a-moved:9090/a2a");
+		// A wrapper handed out before the removal follows the card as well.
+		assertThat(held.url()).isEqualTo("http://host-a-moved:9090/a2a");
+
+		verify(a2aService, times(1)).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+		verify(a2aService, never()).unsubscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+	}
+
+	@Test
+	void shouldReturnCurrentEndpointWhenRefreshNotificationIsMissed() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		provider.getAgentCard("A");
+
+		// The endpoint changes in Nacos, but the listener is never notified.
+		doReturn(createNacosCard("A", "http://host-a-moved:9090/a2a")).when(a2aService).getAgentCard("A");
+
+		assertThat(provider.getAgentCard("A").url()).isEqualTo("http://host-a-moved:9090/a2a");
+		verify(a2aService, times(1)).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+	}
+
+	@Test
+	void shouldReportMissingCardFromNacosAsNotFoundAndKeepHeldWrapperUsable() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		AgentCardWrapper held = provider.getAgentCard("A");
+
+		doReturn(null).when(a2aService).getAgentCard("A");
+
+		assertThatThrownBy(() -> provider.getAgentCard("A")).isInstanceOfSatisfying(NacosRuntimeException.class,
+				e -> assertThat(e.getErrCode()).isEqualTo(NacosException.NOT_FOUND));
+		assertThat(held.url()).isEqualTo("http://host-a:8080/a2a");
+	}
+
+	@Test
+	void shouldKeepCardPushedWhileLookupIsQueryingNacos() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		provider.getAgentCard("A");
+
+		ArgumentCaptor<AbstractNacosAgentCardListener> listenerCaptor = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		verify(a2aService).subscribeAgentCard(eq("A"), listenerCaptor.capture());
+
+		// Nacos pushes a newer card while the query of the lookup, which was answered
+		// with the previous card, is still in flight.
+		NacosAgentCardEvent pushed = mock(NacosAgentCardEvent.class);
+		when(pushed.getAgentCard()).thenReturn(createNacosCard("A", "http://host-a-pushed:8080/a2a"));
+		AgentCardDetailInfo previous = createNacosCard("A", "http://host-a:8080/a2a");
+		doAnswer(invocation -> {
+			listenerCaptor.getValue().onEvent(pushed);
+			return previous;
+		}).when(a2aService).getAgentCard("A");
+
+		assertThat(provider.getAgentCard("A").url()).isEqualTo("http://host-a-pushed:8080/a2a");
 	}
 
 	@Test

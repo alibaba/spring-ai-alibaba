@@ -64,33 +64,84 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 		return current;
 	}
 
+	/**
+	 * Get the agent card registered in Nacos under the given name.
+	 *
+	 * <p>
+	 * Nacos is queried on every call: its client does not notify listeners when a card
+	 * is removed, and it pushes a changed card only after its next poll. A card that is
+	 * no longer registered is therefore reported like an unknown name, and a card that
+	 * is registered again is returned with its current endpoints. The wrapper and the
+	 * Nacos subscription are created once per name and kept, so a wrapper handed out
+	 * earlier follows the card too.
+	 * </p>
+	 * @param agentName agent name
+	 * @return agent card, the same wrapper for the same name
+	 * @throws NacosRuntimeException if Nacos has no card for the name or the query fails
+	 */
 	@Override
 	public AgentCardWrapper getAgentCard(String agentName) {
-		AgentCardWrapper wrapper = this.agentCards.computeIfAbsent(agentName, name -> {
-			try {
-				AgentCard nacosAgentCard = a2aService.getAgentCard(name);
-				AgentCardWrapper cardWrapper = new NacosAgentCardWrapper(
-						AgentCardConverterUtil.convertToA2aAgentCard(nacosAgentCard));
-				a2aService.subscribeAgentCard(name, new AbstractNacosAgentCardListener() {
-					@Override
-					public void onEvent(NacosAgentCardEvent event) {
-						AgentCard newAgentCard = event.getAgentCard();
-						if (LOGGER.isDebugEnabled()) {
-							LOGGER.debug("Received new Agent Card: {}", JSON.toJson(newAgentCard));
+		AgentCardWrapper wrapper = this.agentCards.get(agentName);
+		if (null == wrapper) {
+			wrapper = this.agentCards.computeIfAbsent(agentName, name -> {
+				AgentCardWrapper cardWrapper = new NacosAgentCardWrapper(queryAgentCard(name));
+				try {
+					a2aService.subscribeAgentCard(name, new AbstractNacosAgentCardListener() {
+						@Override
+						public void onEvent(NacosAgentCardEvent event) {
+							AgentCard newAgentCard = event.getAgentCard();
+							if (LOGGER.isDebugEnabled()) {
+								LOGGER.debug("Received new Agent Card: {}", JSON.toJson(newAgentCard));
+							}
+							if (null != newAgentCard) {
+								synchronized (cardWrapper) {
+									cardWrapper
+										.setAgentCard(AgentCardConverterUtil.convertToA2aAgentCard(newAgentCard));
+								}
+							}
 						}
-						if (null != newAgentCard) {
-							cardWrapper.setAgentCard(AgentCardConverterUtil.convertToA2aAgentCard(newAgentCard));
-						}
-					}
-				});
-				return cardWrapper;
-			}
-			catch (NacosException e) {
-				throw new NacosRuntimeException(e.getErrCode(), e.getErrMsg());
-			}
-		});
+					});
+					return cardWrapper;
+				}
+				catch (NacosException e) {
+					throw new NacosRuntimeException(e.getErrCode(), e.getErrMsg());
+				}
+			});
+		}
+		else {
+			refreshAgentCard(agentName, wrapper);
+		}
 		this.agentCard = wrapper;
 		return wrapper;
+	}
+
+	private void refreshAgentCard(String agentName, AgentCardWrapper wrapper) {
+		io.a2a.spec.AgentCard known;
+		synchronized (wrapper) {
+			known = wrapper.getAgentCard();
+		}
+		io.a2a.spec.AgentCard current = queryAgentCard(agentName);
+		synchronized (wrapper) {
+			// Keep a card the listener applied while the query was in flight: Nacos does
+			// not push that card again, but it does push whatever is newer than it.
+			if (wrapper.getAgentCard() == known) {
+				wrapper.setAgentCard(current);
+			}
+		}
+	}
+
+	private io.a2a.spec.AgentCard queryAgentCard(String agentName) {
+		AgentCard nacosAgentCard;
+		try {
+			nacosAgentCard = a2aService.getAgentCard(agentName);
+		}
+		catch (NacosException e) {
+			throw new NacosRuntimeException(e.getErrCode(), e.getErrMsg());
+		}
+		if (null == nacosAgentCard) {
+			throw new NacosRuntimeException(NacosException.NOT_FOUND, "Agent card not found: " + agentName);
+		}
+		return AgentCardConverterUtil.convertToA2aAgentCard(nacosAgentCard);
 	}
 
 	@Override
