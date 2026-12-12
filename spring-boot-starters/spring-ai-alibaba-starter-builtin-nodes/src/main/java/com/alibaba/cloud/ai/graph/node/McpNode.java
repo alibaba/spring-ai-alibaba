@@ -164,7 +164,7 @@ public class McpNode implements NodeAction {
 		}
 	}
 
-	private String replaceVariables(String template, OverAllState state) {
+	String replaceVariables(String template, OverAllState state) {
 		if (template == null)
 			return null;
 		Matcher matcher = VARIABLE_PATTERN.matcher(template);
@@ -173,7 +173,7 @@ public class McpNode implements NodeAction {
 			String key = matcher.group(1);
 			Object value = state.value(key).orElse("");
 			log.info("[McpNode] replace param: {} -> {}", key, value);
-			matcher.appendReplacement(result, value.toString());
+			matcher.appendReplacement(result, Matcher.quoteReplacement(value.toString()));
 		}
 		matcher.appendTail(result);
 		return result.toString();
