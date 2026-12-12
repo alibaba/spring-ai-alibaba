@@ -962,10 +962,23 @@ public class CompiledGraph {
 		Objects.requireNonNull(config, "config cannot be null");
 		try {
 			GraphRunner runner = new GraphRunner(this, config);
-			return runner.run(state);
+			return runner.run(ensureExecutionId(state));
 		} catch (Exception e) {
 			return Flux.error(e);
 		}
+	}
+
+	/**
+	 * Entry points that accept a caller-built state bypass {@link #stateCreate(Map)} and so
+	 * would run without the execution identity that run-scoped features (for example the
+	 * tool and model call limits) use to tell one run from the next. Give such a state a
+	 * fresh identity; a restored checkpoint already carries the identity of its run.
+	 */
+	private static OverAllState ensureExecutionId(OverAllState state) {
+		if (state.value(GraphLifecycleListener.EXECUTION_ID_KEY).isEmpty()) {
+			state.updateState(Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, java.util.UUID.randomUUID().toString()));
+		}
+		return state;
 	}
 
 	/**
@@ -1014,7 +1027,7 @@ public class CompiledGraph {
 		Objects.requireNonNull(config, "config cannot be null");
 		try {
 			GraphRunner runner = new GraphRunner(this, config);
-			return flattenGraphResponsesPreservingOrder(runner.run(overAllState));
+			return flattenGraphResponsesPreservingOrder(runner.run(ensureExecutionId(overAllState)));
 		} catch (Exception e) {
 			return Flux.error(e);
 		}
