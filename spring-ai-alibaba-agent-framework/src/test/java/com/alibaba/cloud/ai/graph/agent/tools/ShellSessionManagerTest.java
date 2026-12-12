@@ -26,16 +26,25 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -772,6 +781,195 @@ class ShellSessionManagerTest {
 			Thread.sleep(50);
 		}
 		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the failed startup");
+	}
+
+	/**
+	 * A call of a released run can pass the release check of executeCommand just before
+	 * the release, and reach the start lock of the thread only once a later run on the
+	 * same threadId holds it to start its shell. Rejecting the late call must leave that
+	 * lock to the later run: its calls waiting for the start run in the session it starts.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	// The startup gate of this test has only been exercised on Windows.
+	@EnabledOnOs(OS.WINDOWS)
+	void lateCallRejectedAtTheStartLockOfALaterRunLeavesTheLockToThatRun() throws Exception {
+		try (ServerSocket gate = openGate()) {
+			sessionManager = gatedBuilder(gate).commandTimeout(10000).addStartupCommand(setOwner("later")).build();
+			RunnableConfig releasedRun = config;
+			ShellSessionManager.prepareForRelease(releasedRun);
+			RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+			config = laterRun; // tearDown stops the session of the later run
+
+			Running<ShellSessionManager.CommandResult> starter = startCall("starter", readOwner(),
+					RunnableConfig.builder(laterRun).build());
+			try (Socket startup = gate.accept()) {
+				// The starter holds the start lock until its startup command passes the gate.
+				// The late call queues for the lock between two calls of the later run, so
+				// that waking the waiters in arrival order or in reverse lets it in before one.
+				Running<ShellSessionManager.CommandResult> waitingFirst = startCall("waiting-first", readOwner(),
+						RunnableConfig.builder(laterRun).build());
+				awaitBlockedBy(waitingFirst, starter);
+				Running<ShellSessionManager.CommandResult> lateCall = startCall("late-call", setOwner("released"),
+						RunnableConfig.builder(releasedRun).build());
+				awaitBlockedBy(lateCall, starter);
+				Running<ShellSessionManager.CommandResult> waitingLast = startCall("waiting-last", readOwner(),
+						RunnableConfig.builder(laterRun).build());
+				awaitBlockedBy(waitingLast, starter);
+
+				// The release of the late call's run came after the call passed the release
+				// check and before the later run took the lock, so its lookup of the threadId
+				// found nothing to stop. Only the flag of that release is set here, through a
+				// copy of the config without the threadId: the lookup would now find the start
+				// of the later run.
+				ShellSessionManager.releaseSession(RunnableConfig.builder(releasedRun).threadId(null).build());
+				passGate(startup);
+
+				assertTrue(resultOf(starter).getOutput().contains("owner=later"));
+				assertTrue(resultOf(waitingFirst).getOutput().contains("owner=later"),
+						"a call of the later run did not run in the session of its start");
+				assertTrue(resultOf(waitingLast).getOutput().contains("owner=later"),
+						"a call of the later run did not run in the session of its start");
+				ExecutionException failure = assertThrows(ExecutionException.class,
+						() -> lateCall.result().get(30, TimeUnit.SECONDS));
+				assertInstanceOf(IllegalStateException.class, failure.getCause(), "the late call must fail");
+				assertTrue(failure.getCause().getMessage().contains("was released"), failure.getCause().getMessage());
+			}
+		}
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "the session of the later run was unregistered");
+	}
+
+	/**
+	 * A late call can also wait for the start lock of a start of its own run that the
+	 * release waits for too. The call fails, and the release stops the session that the
+	 * start publishes, whichever of the two gets the lock first.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	// The startup gate of this test has only been exercised on Windows.
+	@EnabledOnOs(OS.WINDOWS)
+	void lateCallWaitingForAStartOfItsOwnRunFailsAndTheReleaseStopsTheSession() throws Exception {
+		List<ProcessHandle> shellsBefore = ProcessHandle.current().children().toList();
+		RunnableConfig run = config;
+		config = null; // The release stops the session; prevent tearDown cleanup
+		try (ServerSocket gate = openGate()) {
+			sessionManager = gatedBuilder(gate).commandTimeout(3000).build();
+			ShellSessionManager.prepareForRelease(run);
+
+			Running<ShellSessionManager.CommandResult> starter = startCall("starter", "echo hi",
+					RunnableConfig.builder(run).build());
+			try (Socket startup = gate.accept()) {
+				List<ProcessHandle> shells = ProcessHandle.current()
+					.children()
+					.filter(shell -> !shellsBefore.contains(shell))
+					.toList();
+				assertEquals(1, shells.size(), "shells started for the thread");
+				Running<ShellSessionManager.CommandResult> lateCall = startCall("late-call", "echo hi",
+						RunnableConfig.builder(run).build());
+				awaitBlockedBy(lateCall, starter);
+				// The release sets the flag of the run, finds the start in flight and waits for it.
+				Running<Void> release = startOnThread("release", () -> {
+					ShellSessionManager.releaseSession(run);
+					return null;
+				});
+				awaitBlockedBy(release, starter);
+				passGate(startup);
+
+				resultOf(release);
+				ExecutionException failure = assertThrows(ExecutionException.class,
+						() -> lateCall.result().get(30, TimeUnit.SECONDS));
+				assertInstanceOf(IllegalStateException.class, failure.getCause(), "the late call must fail");
+				try {
+					starter.result().get(30, TimeUnit.SECONDS);
+				}
+				catch (ExecutionException e) {
+					// The session may be stopped before the command runs on it.
+				}
+				assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered after release");
+				shells.get(0).onExit().get(10, TimeUnit.SECONDS);
+			}
+		}
+	}
+
+	/**
+	 * A session manager whose first startup command waits at the gate, so that the call
+	 * starting the session holds the start lock of the thread until the test passes it.
+	 */
+	private ShellSessionManager.Builder gatedBuilder(ServerSocket gate) {
+		ShellSessionManager.Builder builder = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.startupTimeout(30000)
+				.terminationTimeout(5000)
+				.addStartupCommand(awaitGate(gate.getLocalPort()));
+		if (!isWindows()) {
+			// The gate command reads from /dev/tcp, which bash provides and zsh does not.
+			builder.shellCommand(List.of("/bin/bash"));
+		}
+		return builder;
+	}
+
+	private static ServerSocket openGate() throws IOException {
+		ServerSocket gate = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+		gate.setSoTimeout(30000);
+		return gate;
+	}
+
+	/** A command that waits until the test writes a byte to the connection it opens to the gate. */
+	private static String awaitGate(int port) {
+		return isWindows()
+				? "$gate = New-Object System.Net.Sockets.TcpClient('127.0.0.1', " + port + "); "
+						+ "[void]$gate.GetStream().ReadByte(); $gate.Close()"
+				: "read -r -n 1 _ < /dev/tcp/127.0.0.1/" + port;
+	}
+
+	private static void passGate(Socket startup) throws IOException {
+		startup.getOutputStream().write('g');
+		startup.getOutputStream().flush();
+	}
+
+	/** Work running on a thread of its own, so that the test can see it wait for a lock. */
+	private record Running<T>(Thread thread, FutureTask<T> result) {
+	}
+
+	private static <T> Running<T> startOnThread(String name, Callable<T> work) {
+		FutureTask<T> result = new FutureTask<>(work);
+		Thread thread = new Thread(result, name);
+		thread.setDaemon(true);
+		thread.start();
+		return new Running<>(thread, result);
+	}
+
+	private Running<ShellSessionManager.CommandResult> startCall(String name, String command,
+			RunnableConfig callConfig) {
+		ShellSessionManager manager = sessionManager;
+		return startOnThread(name, () -> manager.executeCommand(command, callConfig));
+	}
+
+	/** Waits until the waiter is blocked on a monitor that the owner holds. */
+	private static void awaitBlockedBy(Running<?> waiter, Running<?> owner) {
+		ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (true) {
+			if (waiter.thread().getState() == Thread.State.BLOCKED) {
+				ThreadInfo info = threads.getThreadInfo(waiter.thread().getId());
+				if (info != null && info.getLockOwnerId() == owner.thread().getId()) {
+					return;
+				}
+			}
+			assertFalse(waiter.result().isDone(), () -> waiter.thread().getName() + " ended instead of waiting");
+			assertTrue(System.nanoTime() < deadline,
+					() -> waiter.thread().getName() + " did not wait for a lock of " + owner.thread().getName());
+			Thread.onSpinWait();
+		}
+	}
+
+	private static <T> T resultOf(Running<T> running) throws Exception {
+		try {
+			return running.result().get(30, TimeUnit.SECONDS);
+		}
+		catch (ExecutionException e) {
+			throw new AssertionError(running.thread().getName() + " failed: " + e.getCause(), e.getCause());
+		}
 	}
 
 	private static boolean isWindows() {

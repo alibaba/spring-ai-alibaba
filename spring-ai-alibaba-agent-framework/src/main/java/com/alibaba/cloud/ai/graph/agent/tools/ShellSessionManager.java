@@ -288,7 +288,8 @@ public class ShellSessionManager {
 	 * threadId, and cleanup would stop only the one registered last.
 	 */
 	private ShellSession startSessionOnFirstUse(RunnableConfig config, String threadId) {
-		Object lock = SESSION_START_LOCKS.computeIfAbsent(threadId, key -> new Object());
+		Object newLock = new Object();
+		Object lock = SESSION_START_LOCKS.computeIfAbsent(threadId, key -> newLock);
 		synchronized (lock) {
 			if (SESSION_START_LOCKS.get(threadId) != lock) {
 				// Cleanup dropped the lock while this call waited for it: the thread was
@@ -301,7 +302,12 @@ public class ShellSessionManager {
 				// found nothing to stop then, and nothing would stop a session started now.
 				// Checked under the lock: a release that sets the flag after this point finds
 				// the lock and waits for the start.
-				SESSION_START_LOCKS.remove(threadId, lock);
+				// Remove the lock only if this call registered it. A lock registered by another
+				// call is removed by that call or by the release or cleanup of its run, which
+				// can be a later run on the threadId whose calls are waiting for this lock.
+				if (lock == newLock) {
+					SESSION_START_LOCKS.remove(threadId, lock);
+				}
 				throw new IllegalStateException("Shell session for threadId " + threadId
 						+ " was released before this command started");
 			}
