@@ -102,16 +102,19 @@ public class AgentScopeRoutingNode implements MultiCommandAction {
 					messages.isEmpty() ? List.of(new UserMessage(query)) : messages), DEFAULT_MAX_RETRIES);
 		}
 		catch (Exception ex) {
-			if (!(rootAgent instanceof AgentScopeRoutingAgent router) || !StringUtils.hasText(router.getFallbackAgent())) {
+			if (!(rootAgent instanceof AgentScopeRoutingAgent router) || !StringUtils.hasText(router.getFallbackAgent())
+					|| subAgents.stream().noneMatch(agent -> agent.name().equals(router.getFallbackAgent()))) {
 				throw ex;
 			}
 			logger.warn("Routing failed for {}, using {}", rootAgent.name(), router.getFallbackAgent(), ex);
 			decision = new RoutingNode.RoutingDecision(List.of(new RoutingNode.AgentRouting(router.getFallbackAgent(), query)));
 		}
-		List<String> selected = decision.getAgentNames();
+		List<String> selected = List.copyOf(decision.getAgentNames());
 		Map<String, Object> update = new HashMap<>();
 		update.put(ORIGINAL_QUERY, query);
+		// The native input mapper has no parent name. The merge node uses the router-specific key.
 		update.put(SELECTED, selected);
+		update.put(RoutingNode.selectionKey(rootAgent.name()), selected);
 		// Never satisfy this turn's merge from a previous checkpoint, including a repeated branch.
 		for (Agent branch : subAgents) {
 			if (branch instanceof BaseAgent base && state.value(base.getOutputKey()).isPresent()) {

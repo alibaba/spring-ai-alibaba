@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.agent.flow.node.RoutingNode;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.AgentRun;
@@ -225,12 +226,16 @@ class AgentScopeContractTest {
 		assertThat(tools.finishRound()).containsExactlyEntriesOf(Map.of("total", 5));
 		assertThat(AgentScopeToolState.staged(tools.get(ToolContext.class))).containsEntry("total", 5);
 		assertThat(state.value("total")).isEmpty();
-		for (String key : List.of("answer", "messages", "duplicate")) {
-			var conflict = new AgentScopeToolState(state, config, "answer", Map.of());
-			ToolContextHelper.getStateForUpdate(conflict.get(ToolContext.class)).orElseThrow().put(key, 1);
-			ToolContextHelper.getStateForUpdate(conflict.get(ToolContext.class)).orElseThrow().put(key, 2);
-			assertThatThrownBy(conflict::finishRound).hasMessageContaining(key);
+		for (String key : List.of("answer", "messages", "_agentscope_selected", RoutingNode.selectionKey("router"))) {
+			var reserved = new AgentScopeToolState(state, config, "answer", Map.of());
+			ToolContextHelper.getStateForUpdate(reserved.get(ToolContext.class)).orElseThrow().put(key, 1);
+			assertThatThrownBy(reserved::finishRound).hasMessageContaining("Reserved tool update key " + key);
 		}
+		String key = "duplicate";
+		var conflict = new AgentScopeToolState(state, config, "answer", Map.of());
+		ToolContextHelper.getStateForUpdate(conflict.get(ToolContext.class)).orElseThrow().put(key, 1);
+		ToolContextHelper.getStateForUpdate(conflict.get(ToolContext.class)).orElseThrow().put(key, 2);
+		assertThatThrownBy(conflict::finishRound).hasMessageContaining(key);
 	}
 
 }

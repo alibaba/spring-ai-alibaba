@@ -67,7 +67,7 @@ public class NacosAgentPromptBuilder extends DefaultBuilder {
 
 		try {
 			nacosOptions.getNacosConfigService()
-					.addListener(String.format("prompt-%s.json", promptKey), "nacos-ai-meta", listener);
+					.addListener(NacosPromptInjector.promptDataId(nacosOptions, promptKey), "nacos-ai-meta", listener);
 		}
 		catch (NacosException e) {
 			throw new RuntimeException(e);

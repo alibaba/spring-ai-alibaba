@@ -56,6 +56,7 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 	private final Model model;
 	private final List<BaseAgent> subAgents;
 	private final String mergedOutputKey;
+	private final String selectionKey;
 
 	public AgentScopeRoutingMergeNode(Model model, List<BaseAgent> subAgents) {
 		this(model, subAgents, RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY);
@@ -63,9 +64,15 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 
 	public AgentScopeRoutingMergeNode(Model model, List<BaseAgent> subAgents,
 			String mergedOutputKey) {
+		this(model, subAgents, mergedOutputKey, null);
+	}
+
+	public AgentScopeRoutingMergeNode(Model model, List<BaseAgent> subAgents,
+			String mergedOutputKey, String selectionKey) {
 		this.model = model;
 		this.subAgents = subAgents;
 		this.mergedOutputKey = mergedOutputKey != null ? mergedOutputKey : RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY;
+		this.selectionKey = selectionKey != null ? selectionKey : AgentScopeRoutingNode.SELECTED;
 	}
 
 	@Override
@@ -73,7 +80,7 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 		logger.debug("AgentScopeRoutingMergeNode: merging results from {} sub-agents", subAgents.size());
 
 		List<String> formattedResults = new ArrayList<>();
-		List<?> selected = state.value(AgentScopeRoutingNode.SELECTED, List.class)
+		List<?> selected = state.value(this.selectionKey, List.class)
 				.orElseGet(() -> subAgents.stream().map(BaseAgent::name).toList());
 		for (var agentName : selected) {
 			var branch = subAgents.stream().filter(agent -> agent.name().equals(agentName)).findFirst()

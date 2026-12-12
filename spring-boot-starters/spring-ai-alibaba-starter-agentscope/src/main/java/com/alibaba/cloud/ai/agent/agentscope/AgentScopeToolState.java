@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.agent.agentscope;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.flow.node.RoutingNode;
 import io.agentscope.core.tool.ContextStore;
 import org.springframework.ai.chat.model.ToolContext;
 
@@ -91,7 +92,8 @@ public final class AgentScopeToolState implements ContextStore {
 		Map<String, Object> round = new HashMap<>();
 		for (var writes : pending) {
 			writes.forEach((key, value) -> {
-				if ("messages".equals(key) || key.equals(outputKey) || key.startsWith("_agentscope_")) {
+				if ("messages".equals(key) || key.equals(outputKey) || key.startsWith("_agentscope_")
+						|| key.startsWith(RoutingNode.selectionKey(""))) {
 					throw new IllegalArgumentException("Reserved tool update key " + key);
 				}
 				round.merge(key, value, (left, right) -> {
