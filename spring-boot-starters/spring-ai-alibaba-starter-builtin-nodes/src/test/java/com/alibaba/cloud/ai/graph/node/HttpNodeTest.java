@@ -33,6 +33,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -49,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -257,7 +259,93 @@ public class HttpNodeTest {
 		assertTrue(messages.containsKey("files"), "binary application/* body should be stored as a file");
 		List<String> files = (List<String>) messages.get("files");
 		assertArrayEquals(fileBytes, InMemoryFileStorage.get(files.get(0)).getContent());
-		InMemoryFileStorage.clear();
+
+		HttpNode.releaseFiles(messages);
+		assertNull(InMemoryFileStorage.get(files.get(0)), "a released file should no longer be stored");
+	}
+
+	@Test
+	void repeatedDownloadsLeaveNothingStoredOnceTheirResponsesAreReleased() throws Exception {
+		byte[] fileBytes = testPng();
+		int downloads = 5;
+		List<Map<String, Object>> responses = new ArrayList<>();
+		List<String> fileIds = new ArrayList<>();
+		for (int i = 0; i < downloads; i++) {
+			Map<String, Object> response = download(fileBytes);
+			responses.add(response);
+			fileIds.addAll(fileIdsOf(response));
+		}
+		assertEquals(downloads, fileIds.stream().distinct().count(), "every download should get its own file id");
+		for (String fileId : fileIds) {
+			assertArrayEquals(fileBytes, InMemoryFileStorage.get(fileId).getContent());
+		}
+
+		responses.forEach(HttpNode::releaseFiles);
+
+		for (String fileId : fileIds) {
+			assertNull(InMemoryFileStorage.get(fileId), "a released file should no longer be stored");
+		}
+	}
+
+	@Test
+	void releasingOneResponseKeepsTheFilesOfOtherResponses() throws Exception {
+		byte[] fileBytes = testPng();
+		Map<String, Object> first = download(fileBytes);
+		Map<String, Object> second = download(fileBytes);
+		String firstId = fileIdsOf(first).get(0);
+		String secondId = fileIdsOf(second).get(0);
+
+		HttpNode.releaseFiles(first);
+
+		assertNull(InMemoryFileStorage.get(firstId), "the released response's file should be gone");
+		assertArrayEquals(fileBytes, InMemoryFileStorage.get(secondId).getContent(),
+				"the other response's file should still be available");
+
+		// Releasing the same response again changes nothing for the other response.
+		HttpNode.releaseFiles(first);
+		assertNotNull(InMemoryFileStorage.get(secondId));
+
+		HttpNode.releaseFiles(second);
+		assertNull(InMemoryFileStorage.get(secondId));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void releasingAResponseWithoutFilesDoesNothing() throws Exception {
+		mockWebServer
+			.enqueue(new MockResponse().setBody("plain response").setHeader(HttpHeaders.CONTENT_TYPE, "text/plain"));
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/plain").toString()).build();
+		Map<String, Object> messages = (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+
+		assertDoesNotThrow(() -> HttpNode.releaseFiles(messages));
+		assertDoesNotThrow(() -> HttpNode.releaseFiles(null));
+		assertEquals("plain response", messages.get("body"));
+	}
+
+	private byte[] testPng() throws IOException {
+		try (InputStream is = getClass().getResourceAsStream("/test.png")) {
+			assertNotNull(is);
+			return is.readAllBytes();
+		}
+	}
+
+	/**
+	 * Downloads a binary body whose content type does not mark it as a file, and returns
+	 * the response map the node produced.
+	 */
+	@SuppressWarnings("unchecked")
+	private Map<String, Object> download(byte[] fileBytes) throws Exception {
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_TYPE, "application/pdf")
+			.setBody(new okio.Buffer().write(fileBytes)));
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/report").toString()).build();
+		return (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<String> fileIdsOf(Map<String, Object> response) {
+		assertTrue(response.containsKey("files"), "binary application/* body should be stored as a file");
+		return (List<String>) response.get("files");
 	}
 
 	@Test

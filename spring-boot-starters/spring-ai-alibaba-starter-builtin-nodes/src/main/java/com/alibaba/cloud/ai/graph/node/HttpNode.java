@@ -64,7 +64,34 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import static java.lang.String.format;
 
+/**
+ * Sends an HTTP request and returns the response as a map with the keys {@code status},
+ * {@code headers} and either {@code body} (text or parsed JSON) or {@code files}.
+ *
+ * <p>
+ * A response is a file when the server labels it as one (a {@code Content-Disposition}
+ * attachment or file name, or an image, audio or video content type) or when an
+ * {@code application/*} body is not valid text in its declared charset. The node stores
+ * the bytes of a file response with {@link InMemoryFileStorage#save} and returns the
+ * ids under {@code files}, so that later nodes can read the content by id, for example
+ * a {@code FORM_DATA} body that refers to a file id.
+ *
+ * <p>
+ * <b>Ownership of stored files.</b> {@link InMemoryFileStorage} is shared by the whole
+ * JVM and never evicts, and the node cannot tell when the last reader of a file is done.
+ * The node therefore does not release the files itself: they belong to the caller that
+ * consumes the response. That caller must pass the response to
+ * {@link #releaseFiles(Map)} once nothing needs its files any more; a caller that has no
+ * use for the files must release them as well. Otherwise the bytes stay in memory for
+ * the lifetime of the JVM. Releasing one response does not affect the files of any other
+ * response.
+ */
 public class HttpNode implements NodeAction {
+
+	/**
+	 * Key of the response map under which the ids of the stored files are returned.
+	 */
+	private static final String FILES_KEY = "files";
 
 	private static final Logger logger = LoggerFactory.getLogger(HttpNode.class);
 
@@ -351,7 +378,7 @@ public class HttpNode implements NodeAction {
 
 			InMemoryFileStorage.FileRecord record = InMemoryFileStorage.save(body, mimeType, filename);
 
-			result.put("files", Collections.singletonList(record.getId()));
+			result.put(FILES_KEY, Collections.singletonList(record.getId()));
 		}
 		else {
 			String text = new String(body, charsetOf(responseEntity.getHeaders()));
@@ -364,6 +391,26 @@ public class HttpNode implements NodeAction {
 			}
 		}
 		return result;
+	}
+
+	/**
+	 * Releases the files that this node stored for one response. This is the release
+	 * point of a file response: the caller that consumes the response calls it once
+	 * nothing needs the files any more. Only the files listed in the given response are
+	 * removed from {@link InMemoryFileStorage}; files of other responses stay available.
+	 * A response without files, or one that was already released, is left as it is.
+	 * @param httpResponse the response map this node returned, that is, the value stored
+	 * under {@code messages} and under the output key
+	 */
+	public static void releaseFiles(Map<String, Object> httpResponse) {
+		Object files = httpResponse != null ? httpResponse.get(FILES_KEY) : null;
+		if (files instanceof Iterable<?> fileIds) {
+			for (Object fileId : fileIds) {
+				if (fileId != null) {
+					InMemoryFileStorage.remove(fileId.toString());
+				}
+			}
+		}
 	}
 
 	private String extractFilename(HttpHeaders headers) {
