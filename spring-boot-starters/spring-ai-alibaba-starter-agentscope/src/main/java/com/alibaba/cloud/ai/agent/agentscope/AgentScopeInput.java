@@ -40,17 +40,16 @@ record AgentScopeInput(String name, String inputKey, Function<OverAllState, List
 			messages.addAll(mapper.apply(state.snapShot().orElseThrow()));
 		}
 		else if (inputKey != null) {
-			add(messages, state.data().get(inputKey), inputKey);
+			add(messages, state.data().get(inputKey), inputKey, name);
 		}
 		else {
-			List<Message> previous = new ArrayList<>();
-			state.value("messages").ifPresent(value -> add(previous, value, "messages"));
+			List<Message> previous = history(state, name);
 			if (history) {
 				messages.addAll(previous);
 			}
 			if (routed) {
 				if (instruction == null || !instruction.contains("{" + routedKey + "}")) {
-					add(messages, state.data().get(routedKey), routedKey);
+					add(messages, state.data().get(routedKey), routedKey, name);
 				}
 			}
 			else if (messages.isEmpty() && !StringUtils.hasText(instruction)) {
@@ -62,7 +61,7 @@ record AgentScopeInput(String name, String inputKey, Function<OverAllState, List
 					}
 				}
 				if (messages.isEmpty()) {
-					add(messages, state.data().get("input"), "input");
+					add(messages, state.data().get("input"), "input", name);
 				}
 			}
 		}
@@ -82,7 +81,13 @@ record AgentScopeInput(String name, String inputKey, Function<OverAllState, List
 		return AgentScopeMessageUtils.toAgentScopeMessages(messages);
 	}
 
-	private void add(List<Message> result, Object value, String key) {
+	static List<Message> history(OverAllState state, String name) {
+		List<Message> messages = new ArrayList<>();
+		state.value("messages").ifPresent(value -> add(messages, value, "messages", name));
+		return messages;
+	}
+
+	private static void add(List<Message> result, Object value, String key, String name) {
 		if (value instanceof Message message) {
 			result.add(message);
 		}
@@ -90,7 +95,7 @@ record AgentScopeInput(String name, String inputKey, Function<OverAllState, List
 			result.add(new UserMessage(text));
 		}
 		else if (value instanceof List<?> list && (!list.isEmpty() || key.equals("messages"))) {
-			list.forEach(item -> add(result, item, key));
+			list.forEach(item -> add(result, item, key, name));
 		}
 		else {
 			throw new IllegalArgumentException(name + " missing or unsupported input field " + key);

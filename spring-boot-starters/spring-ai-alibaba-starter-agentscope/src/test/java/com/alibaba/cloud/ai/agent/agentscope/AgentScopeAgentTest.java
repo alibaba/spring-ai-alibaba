@@ -69,6 +69,7 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -180,6 +181,118 @@ class AgentScopeAgentTest {
 			});
 			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
+
+		@Test
+		@DisplayName("invoke does not duplicate input message in state messages")
+		void invoke_doesNotDuplicateInputMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			assertEquals(2, messages.size(), "Expected [UserMessage, AssistantMessage], got: " + messages);
+			UserMessage first = assertInstanceOf(UserMessage.class, messages.get(0));
+			assertEquals("Hello", first.getText());
+			AssistantMessage second = assertInstanceOf(AssistantMessage.class, messages.get(1));
+			assertEquals(MOCK_RESPONSE_TEXT, second.getText());
+		}
+
+		@Test
+		@DisplayName("invoke with returnReasoningContents does not copy input messages")
+		void invoke_withReturnReasoningContents_doesNotCopyInputMessages() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			long userCount = messages.stream().filter(UserMessage.class::isInstance).count();
+			assertEquals(1, userCount, "Expected exactly 1 UserMessage, got: " + messages);
+			assertEquals("Hello", messages.get(0).getText());
+			AssistantMessage last = assertInstanceOf(AssistantMessage.class, messages.get(messages.size() - 1));
+			assertEquals(MOCK_RESPONSE_TEXT, last.getText());
+		}
+
+		@Test
+		@DisplayName("invoke with includeContents=false does not leak rendered instruction into state messages")
+		void invoke_withIncludeContentsFalse_doesNotLeakInstruction() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.includeContents(false)
+					.instruction("Summarize: {input}")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke(
+					Map.of("input", "Hello", "messages", List.of(new UserMessage("Hello"))),
+					RunnableConfig.builder().build());
+
+			assertTrue(result.isPresent(), "Result should be present");
+			@SuppressWarnings("unchecked")
+			List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+			assertFalse(messages.stream().anyMatch(m -> "Summarize: Hello".equals(m.getText())),
+					"Rendered instruction should not leak into state messages, got: " + messages);
+		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages (replace strategy) keeps the user message before the reply")
+		void invoke_withMessagesOutputKey_keepsUserMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages (replace strategy) and returnReasoningContents keeps the user message before the reply")
+		void invoke_withMessagesOutputKeyAndReturnReasoningContents_keepsUserMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages and an append strategy does not duplicate the input message")
+		void invoke_withMessagesOutputKeyAndAppendStrategy_doesNotDuplicateInputMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.outputKeyStrategy(new AppendStrategy())
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+	}
+
+	private static void assertUserMessageThenAssistantReply(Optional<OverAllState> result, String userText) {
+		assertTrue(result.isPresent(), "Result should be present");
+		@SuppressWarnings("unchecked")
+		List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+		assertEquals(2, messages.size(), "Expected [UserMessage, AssistantMessage], got: " + messages);
+		UserMessage first = assertInstanceOf(UserMessage.class, messages.get(0));
+		assertEquals(userText, first.getText());
+		AssistantMessage second = assertInstanceOf(AssistantMessage.class, messages.get(1));
+		assertEquals(MOCK_RESPONSE_TEXT, second.getText());
 	}
 
 	@Nested
@@ -261,6 +374,44 @@ class AgentScopeAgentTest {
 					.reduce((a, b) -> b);
 			assertTrue(done.isPresent(), "Stream should complete with done response");
 			assertTrue(done.get().resultValue().isPresent(), "Done should carry result");
+		}
+
+		@Test
+		@DisplayName("asNode in a parent graph that replaces messages keeps the user message before the reply")
+		void asNode_inParentGraphReplacingMessages_keepsUserMessage() throws GraphStateException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("subAgent")
+					.build();
+
+			Optional<OverAllState> result = invokeAsNode(agent, new ReplaceStrategy());
+
+			assertUserMessageThenAssistantReply(result, "Hello from parent");
+		}
+
+		@Test
+		@DisplayName("asNode in a parent graph that appends messages does not duplicate the input message")
+		void asNode_inParentGraphAppendingMessages_doesNotDuplicateInputMessage() throws GraphStateException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("subAgent")
+					.outputKey("messages")
+					.build();
+
+			Optional<OverAllState> result = invokeAsNode(agent, new AppendStrategy());
+
+			assertUserMessageThenAssistantReply(result, "Hello from parent");
+		}
+
+		private Optional<OverAllState> invokeAsNode(AgentScopeAgent agent, KeyStrategy messagesStrategy)
+				throws GraphStateException {
+			Map<String, KeyStrategy> keyMap = new HashMap<>();
+			keyMap.put("messages", messagesStrategy);
+			StateGraph graph = new StateGraph("parent", () -> keyMap);
+			graph.addNode(agent.name(), agent.asNode(true, true));
+			graph.addEdge(START, agent.name());
+			graph.addEdge(agent.name(), END);
+
+			Map<String, Object> inputs = Map.of("messages", List.of(new UserMessage("Hello from parent")));
+			return graph.compile().invoke(inputs, RunnableConfig.builder().build());
 		}
 	}
 
@@ -559,6 +710,10 @@ class AgentScopeAgentTest {
 			@SuppressWarnings("unchecked")
 			List<Message> messages = (List<Message>) finalState.value("messages").get();
 			assertEquals(4, messages.size(), "Each turn should add exactly one user message and one reply");
+			assertInstanceOf(UserMessage.class, messages.get(0));
+			assertInstanceOf(AssistantMessage.class, messages.get(1));
+			assertInstanceOf(UserMessage.class, messages.get(2));
+			assertInstanceOf(AssistantMessage.class, messages.get(3));
 		}
 	}
 }

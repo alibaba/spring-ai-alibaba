@@ -20,6 +20,7 @@ import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
@@ -345,6 +346,10 @@ final class AgentScopeRun {
 				reconcileToolCalls(context);
 			}
 			updates.add(message);
+			// A replacing parent graph needs the original history, without rendered instructions.
+			if (!(state.keyStrategies().get("messages") instanceof AppendStrategy)) {
+				updates.addAll(0, AgentScopeInput.history(state, name));
+			}
 			delta.put("messages", List.copyOf(updates));
 		}
 		return model(message, true).flux().concatWith(Mono.fromSupplier(() -> {
