@@ -605,6 +605,141 @@ class ShellSessionManagerTest {
 	}
 
 	/**
+	 * A later run can reuse the threadId of a released run with a config of its own. A
+	 * shell call of the released run that was still queued then must fail, instead of
+	 * running its command in the session of the later run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void callQueuedUntilALaterRunReusedTheThreadDoesNotRunInItsSession() throws Exception {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		// A run hands each tool call a copy of the config it was started with.
+		RunnableConfig callConfig = RunnableConfig.builder(config).build();
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+
+		CountDownLatch workerBusy = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		Throwable failure = null;
+		try {
+			executor.submit(() -> {
+				workerBusy.await();
+				return null;
+			});
+			Future<ShellSessionManager.CommandResult> lateCall = executor
+				.submit(() -> sessionManager.executeCommand(setOwner("released"), callConfig));
+
+			// The task gives up on the queued call and releases its thread, and the later
+			// run starts its session before the executor gets to the call.
+			ShellSessionManager.releaseSession(config);
+			assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+			workerBusy.countDown();
+
+			try {
+				lateCall.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				failure = e.getCause();
+			}
+		}
+		finally {
+			workerBusy.countDown();
+			executor.shutdownNow();
+		}
+		config = laterRun; // tearDown stops the session of the later run
+
+		assertInstanceOf(IllegalStateException.class, failure, "the late call must fail");
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the late call ran in the session of the later run");
+	}
+
+	/**
+	 * A restart asked for by a released run must fail too: on a threadId that a later
+	 * run reused, it would restart the shell of the later run and drop its state. The
+	 * run itself can restart its shell until it is released, and so can the later run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void restartLeftOverFromAReleasedRunDoesNotRestartTheShellOfALaterRun() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		assertTrue(sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()).isSuccess());
+		sessionManager.restartSession(RunnableConfig.builder(config).build());
+		RunnableConfig lateCall = RunnableConfig.builder(config).build();
+
+		ShellSessionManager.releaseSession(config);
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+		config = laterRun; // tearDown stops the session of the later run
+		assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> sessionManager.restartSession(lateCall));
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the shell of the later run was restarted");
+
+		sessionManager.restartSession(laterRun);
+		assertTrue(sessionManager.executeCommand("echo hi", laterRun).isSuccess());
+	}
+
+	/**
+	 * A cleanup with the config of a released run must leave the session of a later run
+	 * on the same threadId alone, whether that config holds no session (a call that
+	 * never ran) or the closed session of its own run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void cleanupLeftOverFromAReleasedRunLeavesTheSessionOfALaterRun() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		RunnableConfig neverRan = RunnableConfig.builder(config).build();
+		RunnableConfig ranBefore = RunnableConfig.builder(config).build();
+		assertTrue(sessionManager.executeCommand("echo hi", ranBefore).isSuccess());
+		assertNotNull(ranBefore.context().get(SESSION_INSTANCE_CONTEXT_KEY));
+
+		ShellSessionManager.releaseSession(config);
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+		config = laterRun; // tearDown stops the session of the later run
+		assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+
+		sessionManager.cleanup(ranBefore);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId),
+				"cleanup with a config holding the released session unregistered the later run");
+		sessionManager.cleanup(neverRan);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId),
+				"cleanup with a config holding no session unregistered the later run");
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the session of the later run was stopped");
+	}
+
+	/**
+	 * Cleanup with a released config still stops and unregisters the session that the
+	 * config itself holds.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void cleanupWithAReleasedConfigStillStopsItsOwnSession() throws Exception {
+		sessionManager = createSessionManager();
+		List<ProcessHandle> shellsBefore = ProcessHandle.current().children().toList();
+		ShellSessionManager.prepareForRelease(config);
+		ShellSessionManager.releaseSession(config);
+		sessionManager.initialize(config);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId));
+		List<ProcessHandle> shells = ProcessHandle.current()
+			.children()
+			.filter(shell -> !shellsBefore.contains(shell))
+			.toList();
+		assertEquals(1, shells.size(), "shells started by initialize");
+
+		sessionManager.cleanup(config);
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+		assertNull(config.context().get(SESSION_INSTANCE_CONTEXT_KEY));
+		shells.get(0).onExit().get(10, TimeUnit.SECONDS);
+	}
+
+	/**
 	 * A session whose startup fails is never published, so cleanup cannot find it. The
 	 * shutdown commands must still run on it before it is closed, to remove what the
 	 * startup commands that succeeded created.
@@ -641,6 +776,15 @@ class ShellSessionManagerTest {
 
 	private static boolean isWindows() {
 		return System.getProperty("os.name").toLowerCase().contains("win");
+	}
+
+	/** A command that marks the shell it runs in, to tell whose session ran it. */
+	private static String setOwner(String owner) {
+		return isWindows() ? "$env:LC_OWNER = '" + owner + "'" : "export LC_OWNER=" + owner;
+	}
+
+	private static String readOwner() {
+		return isWindows() ? "Write-Output \"owner=$env:LC_OWNER\"" : "echo \"owner=$LC_OWNER\"";
 	}
 
 	private static void awaitFile(Path file) throws InterruptedException {

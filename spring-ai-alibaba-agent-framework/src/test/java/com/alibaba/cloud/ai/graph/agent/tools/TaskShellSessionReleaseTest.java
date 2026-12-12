@@ -23,6 +23,8 @@ import com.alibaba.cloud.ai.graph.agent.tools.task.DefaultTaskRepository;
 import com.alibaba.cloud.ai.graph.agent.tools.task.TaskTool;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 
+import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -47,10 +49,15 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 import reactor.core.publisher.Flux;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * A task runs its sub-agent on a thread of its own. Without a ShellToolAgentHook, the
@@ -171,12 +178,81 @@ class TaskShellSessionReleaseTest {
 		}
 	}
 
+	/**
+	 * Stopping the task's shell can throw after the session is closed, for example when
+	 * its temporary workspace holds a directory that cannot be listed and so cannot be
+	 * deleted. The task must still return the answer of its sub-agent.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void taskToolReturnsItsResultWhenTheShellCleanupFails() {
+		ShellSessionManager manager = managerWhoseCleanupFails();
+		ReactAgent subAgent = ReactAgent.builder()
+			.name("worker")
+			.model(chatModel)
+			.tools(recordingShell(shellOn(manager), new CompletableFuture<>()))
+			.saver(new MemorySaver())
+			.build();
+		TaskTool taskTool = new TaskTool(Map.of("Worker", subAgent), new DefaultTaskRepository());
+
+		String result = taskTool.apply(new TaskTool.Request("run", "run echo", "Worker", false),
+				new ToolContext(Map.of()));
+
+		assertThat(result).isEqualTo("done");
+		verify(manager).cleanup(any(RunnableConfig.class));
+		assertThat(shellThreadIds).hasSize(1);
+		assertThat(ShellSessionManager.isSessionInRegistry(shellThreadIds.get(0))).isFalse();
+	}
+
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void subAgentInterceptorReturnsItsResultWhenTheShellCleanupFails() {
+		ShellSessionManager manager = managerWhoseCleanupFails();
+		SubAgentInterceptor interceptor = SubAgentInterceptor.builder()
+			.defaultModel(chatModel)
+			.defaultTools(List.of(recordingShell(shellOn(manager), new CompletableFuture<>())))
+			.build();
+
+		String result = interceptor.getTools()
+			.get(0)
+			.call("{\"description\":\"run echo\",\"subagent_type\":\"general-purpose\"}");
+
+		assertThat(result).contains("done");
+		verify(manager).cleanup(any(RunnableConfig.class));
+		assertThat(shellThreadIds).hasSize(1);
+		assertThat(ShellSessionManager.isSessionInRegistry(shellThreadIds.get(0))).isFalse();
+	}
+
 	private static long liveChildProcesses() {
 		return ProcessHandle.current().children().filter(ProcessHandle::isAlive).count();
 	}
 
+	/**
+	 * A shell session manager whose cleanup does its work and then throws, as it does when
+	 * deleting a temporary workspace fails.
+	 */
+	private ShellSessionManager managerWhoseCleanupFails() {
+		ShellSessionManager manager = spy(ShellSessionManager.builder().workspaceRoot(workspace).build());
+		doAnswer(invocation -> {
+			invocation.callRealMethod();
+			throw new UncheckedIOException(new AccessDeniedException(workspace.resolve("unlistable").toString()));
+		}).when(manager).cleanup(any(RunnableConfig.class));
+		return manager;
+	}
+
+	private static ToolCallback shellOn(ShellSessionManager manager) {
+		return FunctionToolCallback.builder("shell", new ShellTool(manager))
+			.description(ShellTool.DEFAULT_TOOL_DESCRIPTION)
+			.inputType(ShellTool.Request.class)
+			.build();
+	}
+
 	private ToolCallback recordingShell() {
 		return recordingShell(new CompletableFuture<>());
+	}
+
+	private ToolCallback recordingShell(CompletableFuture<String> callResult) {
+		return recordingShell(ShellTool.builder(workspace.toString()).build(), callResult);
 	}
 
 	/**
@@ -184,8 +260,7 @@ class TaskShellSessionReleaseTest {
 	 * {@code callResult} with what a command returned. It is state-aware, as the shell
 	 * tool's own callback is, so that it gets the run config.
 	 */
-	private ToolCallback recordingShell(CompletableFuture<String> callResult) {
-		ToolCallback shell = ShellTool.builder(workspace.toString()).build();
+	private ToolCallback recordingShell(ToolCallback shell, CompletableFuture<String> callResult) {
 		return new StateAwareToolCallback() {
 			@Override
 			public ToolDefinition getToolDefinition() {

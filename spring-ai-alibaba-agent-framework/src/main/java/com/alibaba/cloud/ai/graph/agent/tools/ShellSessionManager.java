@@ -180,7 +180,7 @@ public class ShellSessionManager {
 		try {
 			// Try to get session from context first, then from registry
 			ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
-			if (session == null) {
+			if (session == null && !isReleased(config)) {
 				session = getSessionFromRegistry(config);
 			}
 			if (session != null) {
@@ -209,10 +209,14 @@ public class ShellSessionManager {
 		// Try to get session from context first
 		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
 		Path tempDir = (Path) config.context().get(SESSION_PATH_CONTEXT_KEY);
+		// Once its run is released, the threadId of a config can belong to a later run:
+		// a released config cleans up only the session it holds, and leaves the session
+		// and the start lock registered for the threadId to that run.
+		boolean released = isReleased(config);
 
 		// If not in context, try to get from registry (HITL resume scenario)
 		SessionEntry registryEntry = null;
-		if (session == null && config.threadId().isPresent()) {
+		if (session == null && config.threadId().isPresent() && !released) {
 			registryEntry = SESSION_REGISTRY.remove(config.threadId().get());
 			if (registryEntry != null) {
 				session = registryEntry.session();
@@ -221,9 +225,18 @@ public class ShellSessionManager {
 			}
 		} else if (session != null && config.threadId().isPresent()) {
 			// Also remove from registry if we found it in context
-			SESSION_REGISTRY.remove(config.threadId().get());
+			if (released) {
+				ShellSession own = session;
+				SESSION_REGISTRY.computeIfPresent(config.threadId().get(),
+						(threadId, entry) -> entry.session() == own ? null : entry);
+			}
+			else {
+				SESSION_REGISTRY.remove(config.threadId().get());
+			}
 		}
-		config.threadId().ifPresent(SESSION_START_LOCKS::remove);
+		if (!released) {
+			config.threadId().ifPresent(SESSION_START_LOCKS::remove);
+		}
 
 		if (session != null) {
 			session.close(terminationTimeout);
@@ -251,6 +264,10 @@ public class ShellSessionManager {
 		return config.threadId().map(threadId -> {
 			SessionEntry entry = SESSION_REGISTRY.get(threadId);
 			if (entry != null) {
+				// Checked again after the lookup: a session registered after the release
+				// of this config's run belongs to a later run, and the release flag is set
+				// before the release, so this read sees it.
+				rejectIfReleased(config, "this call got it");
 				log.info("Recovered shell session from global registry for threadId: {}. " +
 						"Shell state (working directory, environment) is preserved.", threadId);
 				// Put back into context for subsequent calls
@@ -280,11 +297,10 @@ public class ShellSessionManager {
 						+ " was cleaned up while this command waited for it");
 			}
 			if (isReleased(config)) {
-				// The thread was released before this call got to run, for example because
-				// the call was still queued on a busy tool executor when its task timed out.
-				// The release found nothing to stop then, and nothing would stop a session
-				// started now. Checked under the lock: a release that sets the flag after
-				// this point finds the lock and waits for the start.
+				// The thread was released after executeCommand checked the flag. The release
+				// found nothing to stop then, and nothing would stop a session started now.
+				// Checked under the lock: a release that sets the flag after this point finds
+				// the lock and waits for the start.
 				SESSION_START_LOCKS.remove(threadId, lock);
 				throw new IllegalStateException("Shell session for threadId " + threadId
 						+ " was released before this command started");
@@ -321,6 +337,7 @@ public class ShellSessionManager {
 	 * This ensures shell state (working directory, environment variables) is preserved across HITL interrupts.</p>
 	 */
 	public CommandResult executeCommand(String command, RunnableConfig config) {
+		rejectIfReleased(config, "this command started");
 		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
 		if (session == null) {
 			// Try to recover from global registry using threadId
@@ -368,6 +385,7 @@ public class ShellSessionManager {
 	 * it will first attempt to recover from the global registry.</p>
 	 */
 	public void restartSession(RunnableConfig config) {
+		rejectIfReleased(config, "this restart");
 		ShellSession session = (ShellSession) config.context().get(SESSION_INSTANCE_CONTEXT_KEY);
 		if (session == null) {
 			// Try to recover from global registry (HITL resume scenario)
@@ -418,6 +436,7 @@ public class ShellSessionManager {
 	 * <p>A call of the thread that gets to run only after this returned is not rejected:
 	 * nothing is remembered about a thread that had no session. Use
 	 * {@link #prepareForRelease} and {@link #releaseSession(RunnableConfig)} for that.</p>
+	 * <p>A failure of the cleanup is logged, not thrown.</p>
 	 * @param threadId the thread whose session to stop
 	 */
 	public static void releaseSession(String threadId) {
@@ -446,9 +465,12 @@ public class ShellSessionManager {
 	/**
 	 * Releases the thread of a run, as {@link #releaseSession(String)} does, and makes
 	 * the release final for the run: a tool call of the run that reaches
-	 * {@link #executeCommand} afterwards fails instead of starting a session. Such a call
-	 * can be left behind when it timed out while still queued on a busy tool executor;
-	 * the thread then has no session and no start in flight for the release to stop.
+	 * {@link #executeCommand} or {@link #restartSession} afterwards fails, instead of
+	 * starting a session or using the session of a later run on the same threadId. Such
+	 * a call can be left behind when it timed out while still queued on a busy tool
+	 * executor; the thread then has no session and no start in flight for the release to
+	 * stop. {@link #cleanup} with a config of the run stops only the session that config
+	 * holds.
 	 * <p>This covers the calls whose config carries the flag of
 	 * {@link #prepareForRelease}, which are those of the run the prepared config was
 	 * passed to. A call with a config built without that context is not rejected, and
@@ -472,10 +494,29 @@ public class ShellSessionManager {
 				&& released.get();
 	}
 
+	/**
+	 * Fails a call whose run was released. Its threadId can belong to a later run by now,
+	 * so the session found for it in the registry would be that run's.
+	 */
+	private static void rejectIfReleased(RunnableConfig config, String beforeWhat) {
+		if (isReleased(config)) {
+			throw new IllegalStateException("Shell session for threadId " + config.threadId().orElse(null)
+					+ " was released before " + beforeWhat);
+		}
+	}
+
 	private static void releaseRegisteredSession(String threadId) {
 		SessionEntry entry = SESSION_REGISTRY.get(threadId);
 		if (entry != null) {
-			entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());
+			try {
+				entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());
+			}
+			catch (RuntimeException e) {
+				// Callers release in a finally block, where an exception would replace their
+				// result. The cleanup unregisters and closes the session before it deletes
+				// the workspace, the step that can fail.
+				log.warn("Failed to clean up the shell session of threadId {}", threadId, e);
+			}
 		}
 	}
 
