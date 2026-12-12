@@ -60,7 +60,55 @@ The live DashScope examples read `AI_DASHSCOPE_API_KEY` from the environment.
 
 ## Tool permissions
 
-`ToolPermissionsExample` uses a scripted model and a temporary directory to
+### Default behavior and MCP tools
+
+Without a `ToolPermissionPolicy`, `ReactAgent` defaults to `ALLOW` for registered
+tools, including MCP callbacks. Discovering a new MCP tool does not trigger a
+first-use prompt. A tool can run immediately unless its metadata or a configured
+`HumanInTheLoopHook` requires confirmation.
+
+### Require approval for selected calls
+
+Suppose an agent can look up and publish reports. Allow `lookup`, require approval
+for each `publish` call, and deny every other tool, including any newly registered
+MCP tool with an unfamiliar name.
+
+```java
+import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy.Decision;
+import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy.Rule;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.tool.ToolCallback;
+
+class ReportAgent {
+    static ReactAgent create(ChatModel model, ToolCallback... callbacks) {
+        var policy = ToolPermissionPolicy.ordered(Decision.DENY,
+                Rule.tool("lookup", Decision.ALLOW),
+                Rule.tool("publish", Decision.REVIEW));
+
+        return ReactAgent.builder().name("reports").model(model)
+                .tools(callbacks).toolPermissionPolicy(policy)
+                .saver(new MemorySaver()).build();
+    }
+}
+```
+
+`ordered` uses the first matching rule. Its first argument is the fallback for
+unmatched calls. Change it to `Decision.REVIEW` to ask for approval instead of
+denying those calls. `Rule.tool` matches the exact registered name. Give callbacks
+from different MCP servers distinct names and verify their definitions before
+allowing them. A name match alone does not verify the server or tool definition.
+
+For `REVIEW`, present the pending tool name and arguments to the reviewer. Resume
+with the reviewer's decision using the same thread ID and checkpoint saver.
+`MemorySaver` keeps checkpoints in the current process. Use a persistent saver
+if approval must survive a restart.
+
+### Run the approval example
+
+[`ToolPermissionsExample`](./src/main/java/com/alibaba/cloud/ai/examples/documentation/framework/advanced/ToolPermissionsExample.java) uses a scripted model and a temporary directory to
 show a permitted read, a denied read, and a write that runs after approval.
 It uses no model credentials. From the repository root, install the current
 framework and run the example.
