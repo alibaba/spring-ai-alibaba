@@ -27,7 +27,6 @@ import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.Node;
-import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
@@ -355,6 +354,9 @@ public class AgentScopeAgent extends BaseAgent {
 
 			@SuppressWarnings("unchecked")
 			List<Message> stateMessages = (List<Message>) state.value("messages").orElse(List.of());
+			// The state carries the key strategies of the graph that merges this node's output:
+			// the agent's own graph when standalone, the enclosing graph when used as a node.
+			boolean appendsMessages = state.keyStrategies().get("messages") instanceof AppendStrategy;
 			List<Message> messages = buildMessagesForAgent(state, stateMessages);
 			List<Msg> agentScopeMsgs = AgentScopeMessageUtils.toAgentScopeMessages(messages);
 			Flux<Event> eventFlux = reactAgent.stream(agentScopeMsgs, StreamOptions.defaults());
@@ -436,34 +438,27 @@ public class AgentScopeAgent extends BaseAgent {
 							allMessages.add(m);
 						}
 
-						if (allMessages.isEmpty()) {
-							logger.debug("No valid messages from isLastEvents, skipping done state build");
+						List<Message> newMessages = new ArrayList<>(
+								allMessages.subList(messages.size(), allMessages.size()));
+						if (newMessages.isEmpty()) {
+							logger.debug("No valid new messages from isLastEvents, skipping done state build");
 							return Flux.just(GraphResponse.done(stateForUpdate));
 						}
 
-						Message lastResultMessage = allMessages.get(allMessages.size() - 1);
+						Message lastResultMessage = newMessages.get(newMessages.size() - 1);
 						if (!"messages".equals(outputKey)) {
 							doneState.put(outputKey, lastResultMessage);
 							// If outputKey is not "messages" and messages is not already in doneState,
 							// make sure messages updated for consistent context for next agent node.
 						}
-						if (!returnReasoningContents) {
-							Message firstUserOrInstruction = null;
-							for (Message m : allMessages) {
-								if (m instanceof UserMessage || m instanceof AgentInstructionMessage) {
-									firstUserOrInstruction = m;
-									break;
-								}
-							}
-							List<Message> resultMessages = new ArrayList<>();
-							if (firstUserOrInstruction != null && firstUserOrInstruction != lastResultMessage) {
-								resultMessages.add(firstUserOrInstruction);
-							}
-							resultMessages.add(lastResultMessage);
-							doneState.put("messages", resultMessages);
-						} else {
-							doneState.put("messages", allMessages);
+						List<Message> resultMessages = returnReasoningContents ? newMessages : List.of(lastResultMessage);
+						if (!appendsMessages) {
+							// The returned list replaces the state value, so it has to carry the history.
+							List<Message> withHistory = new ArrayList<>(stateMessages);
+							withHistory.addAll(resultMessages);
+							resultMessages = withHistory;
 						}
+						doneState.put("messages", resultMessages);
 
 						// Flatten stateForUpdate (updated by tools via ToolContextHelper) into doneState
 						doneState.putAll(stateForUpdate);
