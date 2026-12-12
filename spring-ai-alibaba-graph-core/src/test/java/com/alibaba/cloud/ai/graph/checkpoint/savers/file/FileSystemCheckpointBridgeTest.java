@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-@EnabledOnOs({ OS.LINUX, OS.MAC })
+@EnabledOnOs({ OS.LINUX, OS.MAC, OS.WINDOWS })
 class FileSystemCheckpointBridgeTest {
 
 	@TempDir
@@ -51,6 +51,19 @@ class FileSystemCheckpointBridgeTest {
 		assertTrue(saver.managedCheckpointsEnabled());
 		assertTrue(saver().managedCheckpointsEnabled());
 		assertFalse(saver.checkpointBlobStore("fresh").collectGarbage(Duration.ZERO, 10).deletionEnabled());
+	}
+
+	@Test
+	void defaultSaverRestoresParallelJournalAfterReopening() throws Exception {
+		var run = thread(1);
+		var dispatch = Map.of("step", 1);
+		var saved = checkpoint("paused").withRuntimeData(Map.of("parallelDispatch", dispatch));
+		saver().put(run, saved);
+
+		var restored = saver().get(run).orElseThrow();
+		assertEquals(saved.getId(), restored.getId());
+		assertEquals("paused", restored.getState().get("progress"));
+		assertEquals(dispatch, restored.runtimeData().get("parallelDispatch"));
 	}
 
 	@Test

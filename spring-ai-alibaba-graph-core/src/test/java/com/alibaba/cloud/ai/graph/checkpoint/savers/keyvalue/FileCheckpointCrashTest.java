@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledOnOs({ OS.LINUX, OS.MAC })
+@EnabledOnOs({ OS.LINUX, OS.MAC, OS.WINDOWS })
 class FileCheckpointCrashTest {
 
 	private static final String PARENT = PREFIX + "state:parent";
