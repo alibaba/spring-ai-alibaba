@@ -19,10 +19,12 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -243,6 +245,11 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 	}
 
 	private static void forceDirectory(Path path) throws IOException {
+		// The default Windows provider cannot open a directory as a FileChannel.
+		// Still force each file and require an atomic rename of the manifest.
+		if (File.separatorChar == '\\' && path.getFileSystem() == FileSystems.getDefault()) {
+			return;
+		}
 		try (var dir = FileChannel.open(path, READ)) {
 			dir.force(true);
 		}

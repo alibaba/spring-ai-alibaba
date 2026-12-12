@@ -39,6 +39,7 @@ import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -69,7 +70,12 @@ import static java.lang.String.format;
 /**
  * A CheckpointSaver that stores Checkpoints in the filesystem.
  * <p>
- * Each RunnableConfig is associated with a file in the provided targetFolder. The file is
+ * Empty directories on POSIX and the default Windows filesystem use managed checkpoints
+ * by default. These require atomic manifest replacement. On Windows the JDK cannot sync
+ * directory entries, so the latest rename may be lost after a power failure.
+ * </p>
+ * <p>
+ * In legacy mode each RunnableConfig is associated with a file in the targetFolder. The file is
  * named "thread-<i>threadId</i>.saver" if the RunnableConfig has a threadId, or
  * "thread-$default.saver" if it doesn't.
  * </p>
@@ -130,7 +136,9 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			throw new IllegalArgumentException(format("targetFolder '%s' cannot be created", this.targetFolder), ex);
 		}
 		boolean hasManagedDirectory = Files.isDirectory(targetFolder.resolve(".managed-checkpoints"));
-		boolean canUseDirectory = targetFolder.getFileSystem().supportedFileAttributeViews().contains("posix");
+		var fileSystem = targetFolder.getFileSystem();
+		boolean canUseDirectory = fileSystem.supportedFileAttributeViews().contains("posix")
+				|| (File.separatorChar == '\\' && fileSystem == FileSystems.getDefault());
 		this.bridgeDatabase = hasManagedDirectory || canUseDirectory && !Boolean.FALSE.equals(builder.managedCheckpoints)
 				|| Boolean.TRUE.equals(builder.managedCheckpoints) ? new FileCheckpointDatabase(targetFolder) : null;
 		String mode = bridgeDatabase == null ? null : CheckpointCutover.mode(bridgeDatabase);
