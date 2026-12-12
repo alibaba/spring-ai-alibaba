@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.a2a.registry.nacos.discovery;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.alibaba.cloud.ai.a2a.registry.nacos.utils.AgentCardConverterUtil;
 import com.alibaba.cloud.ai.graph.agent.a2a.AgentCardProvider;
@@ -44,6 +45,8 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 	private static final JsonHelper JSON = new JsonHelper();
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(NacosAgentCardProvider.class);
+
+	private static final int MAX_REFRESH_QUERIES = 3;
 
 	private final A2aService a2aService;
 
@@ -84,6 +87,7 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 	 */
 	@Override
 	public AgentCardWrapper getAgentCard(String agentName) {
+		AtomicBoolean created = new AtomicBoolean();
 		AgentCardWrapper wrapper = this.agentCards.get(agentName);
 		if (null == wrapper) {
 			wrapper = this.agentCards.computeIfAbsent(agentName, name -> {
@@ -104,6 +108,7 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 				};
 				try {
 					a2aService.subscribeAgentCard(name, listener);
+					created.set(true);
 					return cardWrapper;
 				}
 				catch (NacosException e) {
@@ -119,7 +124,9 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 				}
 			});
 		}
-		else {
+		// Only the lookup that created the wrapper has just queried Nacos. A lookup that
+		// found the wrapper, or waited while another lookup created it, queries now.
+		if (!created.get()) {
 			refreshAgentCard(agentName, wrapper);
 		}
 		this.agentCard = wrapper;
@@ -131,17 +138,25 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 		// queries were made and an older answer never replaces a newer one. The
 		// listener takes only the wrapper monitor, which is not held during the query.
 		synchronized (this.refreshLocks.computeIfAbsent(agentName, name -> new Object())) {
-			io.a2a.spec.AgentCard known;
-			synchronized (wrapper) {
-				known = wrapper.getAgentCard();
-			}
-			io.a2a.spec.AgentCard current = queryAgentCard(agentName);
-			synchronized (wrapper) {
-				// Keep a card the listener applied while the query was in flight: Nacos
-				// does not push that card again, but it does push whatever is newer
-				// than it.
-				if (wrapper.getAgentCard() == known) {
-					wrapper.setAgentCard(current);
+			for (int query = 1; query <= MAX_REFRESH_QUERIES; query++) {
+				io.a2a.spec.AgentCard known;
+				synchronized (wrapper) {
+					known = wrapper.getAgentCard();
+				}
+				io.a2a.spec.AgentCard current = queryAgentCard(agentName);
+				synchronized (wrapper) {
+					// Refreshes of a name are serialised, so only the listener can replace
+					// the card during the query. Its card comes from a poll that may have
+					// been answered before or after this query, so the two cannot be
+					// ordered. A query that starts after the listener applied its card is
+					// newer than that poll, so query again. If the listener replaced the
+					// card during every query, keep its card: a later poll still pushes a
+					// newer version or endpoint, while an older answer installed over a
+					// newer push would stay until the next lookup.
+					if (wrapper.getAgentCard() == known) {
+						wrapper.setAgentCard(current);
+						return;
+					}
 				}
 			}
 		}

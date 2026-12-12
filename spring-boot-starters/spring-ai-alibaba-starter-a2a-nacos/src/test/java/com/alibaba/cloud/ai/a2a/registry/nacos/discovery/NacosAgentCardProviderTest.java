@@ -225,6 +225,89 @@ class NacosAgentCardProviderTest {
 	}
 
 	@Test
+	void shouldReturnQueriedCardWhenOlderCardIsPushedDuringQuery() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper held = provider.getAgentCard("A");
+		AbstractNacosAgentCardListener listener = subscribedListener(a2aService);
+
+		// A poll saw the card at B, then the card moved to C. The event for B arrives
+		// while a query that Nacos answers with C is in flight.
+		NacosAgentCardEvent older = mock(NacosAgentCardEvent.class);
+		when(older.getAgentCard()).thenReturn(createNacosCard("A", "http://host-b:8080/a2a"));
+		AtomicInteger queries = new AtomicInteger();
+		doAnswer(invocation -> {
+			if (queries.incrementAndGet() == 1) {
+				listener.onEvent(older);
+			}
+			return createNacosCard("A", "http://host-c:8080/a2a");
+		}).when(a2aService).getAgentCard("A");
+
+		assertThat(provider.getAgentCard("A").url()).isEqualTo("http://host-c:8080/a2a");
+		assertThat(held.url()).isEqualTo("http://host-c:8080/a2a");
+		assertThat(queries).hasValue(2);
+	}
+
+	@Test
+	void shouldKeepPushedCardWhenQueryAfterThePushConfirmsIt() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper held = provider.getAgentCard("A");
+		AbstractNacosAgentCardListener listener = subscribedListener(a2aService);
+
+		// Nacos answers the query with A, then the card moves to C and the push of C
+		// arrives before that answer does. The next query finds C registered.
+		NacosAgentCardEvent newer = mock(NacosAgentCardEvent.class);
+		when(newer.getAgentCard()).thenReturn(createNacosCard("A", "http://host-c:8080/a2a"));
+		AtomicReference<String> registeredUrl = new AtomicReference<>("http://host-a:8080/a2a");
+		AtomicInteger queries = new AtomicInteger();
+		doAnswer(invocation -> {
+			AgentCardDetailInfo answer = createNacosCard("A", registeredUrl.get());
+			if (queries.incrementAndGet() == 1) {
+				registeredUrl.set("http://host-c:8080/a2a");
+				listener.onEvent(newer);
+			}
+			return answer;
+		}).when(a2aService).getAgentCard("A");
+
+		assertThat(provider.getAgentCard("A").url()).isEqualTo("http://host-c:8080/a2a");
+		assertThat(held.url()).isEqualTo("http://host-c:8080/a2a");
+		assertThat(queries).hasValue(2);
+	}
+
+	@Test
+	void shouldStopQueryingWhenListenerReplacesCardDuringEveryQuery() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+		AgentCardWrapper held = provider.getAgentCard("A");
+		AbstractNacosAgentCardListener listener = subscribedListener(a2aService);
+
+		// Every query is overtaken by a push of yet another card.
+		AtomicInteger queries = new AtomicInteger();
+		NacosAgentCardEvent pushed = mock(NacosAgentCardEvent.class);
+		when(pushed.getAgentCard())
+			.thenAnswer(invocation -> createNacosCard("A", "http://host-a-pushed-" + queries.get() + ":8080/a2a"));
+		doAnswer(invocation -> {
+			if (queries.incrementAndGet() > 10) {
+				throw new IllegalStateException("The lookup keeps querying Nacos");
+			}
+			listener.onEvent(pushed);
+			return createNacosCard("A", "http://host-a-moved:9090/a2a");
+		}).when(a2aService).getAgentCard("A");
+
+		// The lookup gives up after three queries and keeps the card pushed last.
+		assertThat(provider.getAgentCard("A")).isSameAs(held);
+		assertThat(held.url()).isEqualTo("http://host-a-pushed-3:8080/a2a");
+		assertThat(queries).hasValue(3);
+	}
+
+	@Test
 	void shouldApplyNewerAnswerWhenLookupsOfSameNameOverlap() throws Exception {
 		A2aService a2aService = mock(A2aService.class);
 		AtomicReference<String> registeredUrl = new AtomicReference<>("http://host-a:8080/a2a");
@@ -281,6 +364,50 @@ class NacosAgentCardProviderTest {
 	}
 
 	@Test
+	void shouldQueryNacosForLookupThatWaitedWhileAnotherCreatedTheWrapper() throws Exception {
+		A2aService a2aService = mock(A2aService.class);
+		AtomicReference<String> registeredUrl = new AtomicReference<>("http://host-a:8080/a2a");
+		AtomicInteger queries = new AtomicInteger();
+		CountDownLatch secondQueried = new CountDownLatch(1);
+		when(a2aService.getAgentCard("A")).thenAnswer(invocation -> {
+			if (queries.incrementAndGet() == 2) {
+				secondQueried.countDown();
+			}
+			return createNacosCard("A", registeredUrl.get());
+		});
+		CountDownLatch subscribing = new CountDownLatch(1);
+		CountDownLatch finishSubscription = new CountDownLatch(1);
+		doAnswer(invocation -> {
+			subscribing.countDown();
+			await(finishSubscription);
+			return null;
+		}).when(a2aService).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+
+		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
+
+		AtomicReference<Object> firstOutcome = new AtomicReference<>();
+		Thread first = start(() -> provider.getAgentCard("A"), firstOutcome);
+		await(subscribing);
+
+		// The card moves after Nacos answered the first lookup, which is still
+		// subscribing when the second lookup of the same name starts.
+		registeredUrl.set("http://host-a-moved:9090/a2a");
+		AtomicReference<Object> secondOutcome = new AtomicReference<>();
+		Thread second = start(() -> provider.getAgentCard("A").url(), secondOutcome);
+		awaitQueryAnsweredOrBlockedBy(secondQueried, second, first);
+
+		finishSubscription.countDown();
+		join(first);
+		join(second);
+
+		assertThat(secondOutcome.get()).isEqualTo("http://host-a-moved:9090/a2a");
+		assertThat(firstOutcome.get()).isInstanceOfSatisfying(AgentCardWrapper.class,
+				wrapper -> assertThat(wrapper.url()).isEqualTo("http://host-a-moved:9090/a2a"));
+		assertThat(queries).hasValue(2);
+		verify(a2aService, times(1)).subscribeAgentCard(eq("A"), any(AbstractNacosAgentCardListener.class));
+	}
+
+	@Test
 	void shouldNotMakeListenerWaitForLookupThatIsQueryingNacos() throws Exception {
 		A2aService a2aService = mock(A2aService.class);
 		when(a2aService.getAgentCard("A")).thenReturn(createNacosCard("A", "http://host-a:8080/a2a"));
@@ -292,13 +419,14 @@ class NacosAgentCardProviderTest {
 			.forClass(AbstractNacosAgentCardListener.class);
 		verify(a2aService).subscribeAgentCard(eq("A"), listenerCaptor.capture());
 
+		AtomicReference<String> registeredUrl = new AtomicReference<>("http://host-a:8080/a2a");
 		CountDownLatch queryAnswered = new CountDownLatch(1);
 		CountDownLatch deliverAnswer = new CountDownLatch(1);
 		doAnswer(invocation -> {
-			AgentCardDetailInfo previous = createNacosCard("A", "http://host-a:8080/a2a");
+			AgentCardDetailInfo answer = createNacosCard("A", registeredUrl.get());
 			queryAnswered.countDown();
 			await(deliverAnswer);
-			return previous;
+			return answer;
 		}).when(a2aService).getAgentCard("A");
 
 		NacosAgentCardEvent pushed = mock(NacosAgentCardEvent.class);
@@ -309,7 +437,9 @@ class NacosAgentCardProviderTest {
 		try {
 			await(queryAnswered);
 
-			// Nacos pushes a newer card from its own thread while the query is in flight.
+			// The card moves after Nacos answered the query, and Nacos pushes it from
+			// its own thread while the answer is still in flight.
+			registeredUrl.set("http://host-a-pushed:8080/a2a");
 			Thread push = start(() -> {
 				listenerCaptor.getValue().onEvent(pushed);
 				return null;
@@ -413,6 +543,13 @@ class NacosAgentCardProviderTest {
 		NacosAgentCardProvider provider = new NacosAgentCardProvider(a2aService);
 
 		assertThatThrownBy(provider::getAgentCard).isInstanceOf(IllegalStateException.class);
+	}
+
+	private static AbstractNacosAgentCardListener subscribedListener(A2aService a2aService) throws NacosException {
+		ArgumentCaptor<AbstractNacosAgentCardListener> listenerCaptor = ArgumentCaptor
+			.forClass(AbstractNacosAgentCardListener.class);
+		verify(a2aService).subscribeAgentCard(eq("A"), listenerCaptor.capture());
+		return listenerCaptor.getValue();
 	}
 
 	private static Thread start(Callable<Object> task, AtomicReference<Object> outcome) {
