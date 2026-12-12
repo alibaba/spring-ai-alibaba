@@ -16,6 +16,9 @@
 
 package com.alibaba.cloud.ai.a2a.registry.nacos.discovery;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 import com.alibaba.cloud.ai.a2a.registry.nacos.utils.AgentCardConverterUtil;
 import com.alibaba.cloud.ai.graph.agent.a2a.AgentCardProvider;
 import com.alibaba.cloud.ai.graph.agent.a2a.AgentCardWrapper;
@@ -44,7 +47,9 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 
 	private final A2aService a2aService;
 
-	private AgentCardWrapper agentCard;
+	private final Map<String, AgentCardWrapper> agentCards = new ConcurrentHashMap<>();
+
+	private volatile AgentCardWrapper agentCard;
 
 	public NacosAgentCardProvider(A2aService a2aService) {
 		this.a2aService = a2aService;
@@ -52,32 +57,40 @@ public class NacosAgentCardProvider implements AgentCardProvider {
 
 	@Override
 	public AgentCardWrapper getAgentCard() {
-		if (null == agentCard) {
+		AgentCardWrapper current = this.agentCard;
+		if (null == current) {
 			throw new IllegalStateException("Please use getAgentCard(agentName) first.");
 		}
-		return agentCard;
+		return current;
 	}
 
 	@Override
 	public AgentCardWrapper getAgentCard(String agentName) {
-		try {
-			AgentCard nacosAgentCard = a2aService.getAgentCard(agentName);
-			agentCard = new NacosAgentCardWrapper(AgentCardConverterUtil.convertToA2aAgentCard(nacosAgentCard));
-			a2aService.subscribeAgentCard(agentName, new AbstractNacosAgentCardListener() {
-				@Override
-				public void onEvent(NacosAgentCardEvent event) {
-					AgentCard newAgentCard = event.getAgentCard();
-					if (LOGGER.isDebugEnabled()) {
-						LOGGER.debug("Received new Agent Card: {}", JSON.toJson(newAgentCard));
+		AgentCardWrapper wrapper = this.agentCards.computeIfAbsent(agentName, name -> {
+			try {
+				AgentCard nacosAgentCard = a2aService.getAgentCard(name);
+				AgentCardWrapper cardWrapper = new NacosAgentCardWrapper(
+						AgentCardConverterUtil.convertToA2aAgentCard(nacosAgentCard));
+				a2aService.subscribeAgentCard(name, new AbstractNacosAgentCardListener() {
+					@Override
+					public void onEvent(NacosAgentCardEvent event) {
+						AgentCard newAgentCard = event.getAgentCard();
+						if (LOGGER.isDebugEnabled()) {
+							LOGGER.debug("Received new Agent Card: {}", JSON.toJson(newAgentCard));
+						}
+						if (null != newAgentCard) {
+							cardWrapper.setAgentCard(AgentCardConverterUtil.convertToA2aAgentCard(newAgentCard));
+						}
 					}
-					agentCard.setAgentCard(AgentCardConverterUtil.convertToA2aAgentCard(newAgentCard));
-				}
-			});
-			return agentCard;
-		}
-		catch (NacosException e) {
-			throw new NacosRuntimeException(e.getErrCode(), e.getErrMsg());
-		}
+				});
+				return cardWrapper;
+			}
+			catch (NacosException e) {
+				throw new NacosRuntimeException(e.getErrCode(), e.getErrMsg());
+			}
+		});
+		this.agentCard = wrapper;
+		return wrapper;
 	}
 
 	@Override
