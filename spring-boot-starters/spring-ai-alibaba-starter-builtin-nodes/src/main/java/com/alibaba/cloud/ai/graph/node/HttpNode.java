@@ -131,9 +131,7 @@ public class HttpNode implements NodeAction {
 			Map<String, String> finalHeaders = replaceVariables(headers, state);
 			Map<String, String> finalQueryParams = replaceVariables(queryParams, state);
 
-			UriComponentsBuilder uriBuilder = UriComponentsBuilder.fromUriString(finalUrl);
-			finalQueryParams.forEach(uriBuilder::queryParam);
-			URI finalUri = uriBuilder.build().toUri();
+			URI finalUri = buildUri(finalUrl, finalQueryParams);
 
 			WebClient.RequestBodySpec requestSpec = webClient.method(method)
 				.uri(finalUri)
@@ -167,6 +165,22 @@ public class HttpNode implements NodeAction {
 			throw RunnableErrors.nodeInterrupt
 				.exception(format("%s HTTP request failed: %s", this.outputKey, e.getMessage()));
 		}
+	}
+
+	/**
+	 * Appends the configured query parameters to the URL. Each name and value is encoded
+	 * as a single query component, so characters such as {@code &}, {@code =} and
+	 * {@code +} in a value stay part of that value. The URL itself is handled as before.
+	 */
+	static URI buildUri(String url, Map<String, String> queryParams) {
+		URI base = UriComponentsBuilder.fromUriString(url).build().toUri();
+		if (queryParams.isEmpty()) {
+			return base;
+		}
+		UriComponentsBuilder uriBuilder = UriComponentsBuilder.fromUri(URI.create(base.toASCIIString()));
+		queryParams.forEach((name, value) -> uriBuilder.queryParam(UriUtils.encode(name, StandardCharsets.UTF_8),
+				UriUtils.encode(value, StandardCharsets.UTF_8)));
+		return uriBuilder.build(true).toUri();
 	}
 
 	private String replaceVariables(String template, OverAllState state) {
