@@ -348,8 +348,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			}
 		}
 		var interruptionsByTask = journal.restoreInterruptions();
-		var feedback = context.getConfig().metadata(HUMAN_FEEDBACK_METADATA_KEY)
-				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast).orElse(null);
+		var feedback = context.getConfig().metadata(HUMAN_FEEDBACK_METADATA_KEY).orElse(null);
 		String selectedTask = selectInterruptedTask(interruptionsByTask, feedback);
 		var feedbackStateUpdate = context.getConfig().metadata(RunnableConfig.STATE_UPDATE_METADATA_KEY);
 		if (selectedTask != null) {
@@ -472,25 +471,34 @@ public class NodeExecutor extends BaseGraphExecutor {
 			}));
 	}
 
-	private static String selectInterruptedTask(Map<String, InterruptionMetadata> paused,
-			InterruptionMetadata feedback) {
-		if (feedback == null || paused.isEmpty()) {
+	private static String selectInterruptedTask(Map<String, InterruptionMetadata> paused, Object feedback) {
+		if (paused.isEmpty()) {
 			return null;
 		}
-		if (feedback.interruptionId().isEmpty()) {
+		Optional<String> interruptionId;
+		if (feedback instanceof RunnableConfig.ResumeIfPending guard) {
+			interruptionId = Optional.of(guard.interruptionId());
+		}
+		else if (feedback instanceof InterruptionMetadata response) {
+			interruptionId = response.interruptionId();
+		}
+		else {
+			return null;
+		}
+		if (interruptionId.isEmpty()) {
 			if (paused.size() == 1 && paused.values().iterator().next().pendingInterruptions().size() <= 1) {
 				return paused.keySet().iterator().next();
 			}
 			throw new IllegalArgumentException("Feedback for a parallel step with multiple pauses requires an interruption ID");
 		}
-		String id = feedback.interruptionId().orElseThrow();
+		String id = interruptionId.orElseThrow();
 		return paused.entrySet().stream().filter(entry -> GraphRunnerContext.matchesInterruption(entry.getValue(), id))
 				.map(Map.Entry::getKey).findFirst()
 				.orElseThrow(() -> new IllegalArgumentException("No pending interruption with ID '" + id + "'"));
 	}
 
 	private Flux<GraphResponse<NodeOutput>> executeBranch(GraphRunnerContext context, OverAllState input,
-			ParallelNode.Branch branch, int index, InterruptionMetadata pending, InterruptionMetadata feedback,
+			ParallelNode.Branch branch, int index, InterruptionMetadata pending, Object feedback,
 			Optional<Object> feedbackStateUpdate,
 			List<Map<String, Object>> priorWrites, Optional<ChildCheckpoint> childCheckpoint,
 			Consumer<BranchResult> completed, RunEventContext branchEvents) {
@@ -509,7 +517,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 				builder.eventContext(branchEvents);
 			}
 			if (feedback != null) {
-				builder.addHumanFeedback(feedback);
+				// Preserve a conditional resume as a guard, including across nested graphs.
+				builder.addMetadata(HUMAN_FEEDBACK_METADATA_KEY, feedback);
 				feedbackStateUpdate.ifPresent(update -> builder.addMetadata(RunnableConfig.STATE_UPDATE_METADATA_KEY, update));
 				if (branch.action() instanceof ResumableSubGraphAction action) {
 					builder.addMetadata(action.getResumeSubGraphId(), true);

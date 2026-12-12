@@ -156,6 +156,41 @@ class DurableAgentTest {
 	}
 
 	@Test
+	void wakesOnlyTheReadyParallelBranchAndJoinsWithoutReplayingItsSibling() throws Exception {
+		try (var runtime = host(false)) {
+			var gateway = new EmbeddedDurable(runtime);
+			var left = DurableAgent.builder().name("left").gateway(gateway).definition("refund").outputKey("a").build();
+			var right = DurableAgent.builder().name("right").gateway(gateway).definition("refund").outputKey("b").build();
+			var saver = FileSystemSaver.builder().targetFolder(directory.resolve("parallel")).build();
+			var graph = new StateGraph().addNode("left", left.asNode()).addNode("right", right.asNode())
+					.addNode("done", state -> CompletableFuture.completedFuture(Map.of("count", notifications.incrementAndGet())))
+					.addEdge(StateGraph.START, "left").addEdge(StateGraph.START, "right").addEdge(StateGraph.START, "done")
+					.addEdge("left", StateGraph.END).addEdge("right", StateGraph.END).addEdge("done", StateGraph.END)
+					.compile(CompileConfig.builder().taskCheckpoints(true)
+							.saverConfig(SaverConfig.builder().register(saver).build()).build());
+			graph.invokeAndGetOutput(Map.of("input", "order-42"), parent);
+			var pauses = graph.getPendingInterruption(parent).orElseThrow().pendingInterruptions();
+			assertThat(pauses).hasSize(2);
+			var first = pauses.stream().flatMap(pause -> left.pending(pause).stream()).findFirst().orElseThrow();
+			var second = pauses.stream().flatMap(pause -> right.pending(pause).stream()).findFirst().orElseThrow();
+			runtime.tick(key(second));
+			var wakeup = new DurableWakeup(graph, right);
+			assertThat(wakeup.check(parent)).isPresent();
+			var remaining = graph.getPendingInterruption(parent).orElseThrow();
+			assertThat(left.pending(remaining)).contains(first);
+			assertThat(wakeup.check(parent)).isEmpty();
+			assertThatThrownBy(() -> graph.invoke(Map.of(), parent.withResumeIfPending(right.interruptionId(second))))
+					.hasStackTraceContaining("No pending interruption");
+			runtime.tick(key(first));
+			var result = new DurableWakeup(graph, left).check(parent).orElseThrow().state();
+			assertThat(result.data()).containsEntry("a", "paid order-42").containsEntry("b", "paid order-42");
+			assertThat(graph.getPendingInterruption(parent)).isEmpty();
+			assertThat(notifications).hasValue(1);
+			assertThat(effects).hasValue(2);
+		}
+	}
+
+	@Test
 	void pauseResumeSignalAndCancellationAreExplicit() throws Exception {
 		try (var runtime = host(true)) {
 			var local = new EmbeddedDurable(runtime);
