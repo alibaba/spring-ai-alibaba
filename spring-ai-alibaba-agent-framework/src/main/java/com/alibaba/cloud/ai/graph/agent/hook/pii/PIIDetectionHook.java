@@ -34,10 +34,8 @@ import org.springframework.ai.chat.messages.part.ToolResultPart;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -205,11 +203,11 @@ public class PIIDetectionHook extends MessagesModelHook {
 			return parts;
 		}
 
-		List<PIIMatch> detected = detector.detect(text);
+		List<PIIMatch> matches = detector.detect(text).stream()
+				.sorted(Comparator.comparingInt(match -> match.start)).toList();
 		if (piiType == PIIType.URL) {
-			detected = endUrlsAtPartBoundaries(parts, detected);
+			matches = mergeWithMatchesOfEachPart(parts, text, matches);
 		}
-		List<PIIMatch> matches = detected.stream().sorted(Comparator.comparingInt(match -> match.start)).toList();
 		if (matches.isEmpty()) {
 			return parts;
 		}
@@ -251,31 +249,40 @@ public class PIIDetectionHook extends MessagesModelHook {
 	}
 
 	/**
-	 * The text parts are joined without a separator, so a URL at the end of one part runs
-	 * on into the next one, which is usually separate text (a title, the next search hit)
-	 * rather than the rest of the URL. Where a part on its own holds a URL that starts
-	 * where a match in the joined text starts, the shorter of the two is used. A URL split
-	 * inside its host is a URL only in the joined text and is still redacted; one split
-	 * after its host ends at the part boundary.
+	 * The text parts are joined without a separator, so that a URL split across them is
+	 * redacted in full. In the joined text, a URL at the start of a part is missed when
+	 * the previous part ends in an ASCII letter or digit, so each part is also scanned on
+	 * its own. The matches of both scans are redacted, and matches that overlap or touch
+	 * become one. A URL at the end of a part takes the following text of the next part up
+	 * to the next whitespace or URL-ending character.
 	 */
-	private List<PIIMatch> endUrlsAtPartBoundaries(List<MessagePart> parts, List<PIIMatch> joined) {
+	private List<PIIMatch> mergeWithMatchesOfEachPart(List<MessagePart> parts, String text, List<PIIMatch> joined) {
 		if (parts.stream().filter(TextPart.class::isInstance).count() < 2) {
 			return joined;
 		}
-		Map<Integer, PIIMatch> byStart = new HashMap<>();
-		BinaryOperator<PIIMatch> shorter = (a, b) -> a.end <= b.end ? a : b;
-		joined.forEach(match -> byStart.merge(match.start, match, shorter));
+		List<PIIMatch> all = new ArrayList<>(joined);
 		int offset = 0;
 		for (MessagePart part : parts) {
 			if (part instanceof TextPart textPart) {
 				for (PIIMatch match : detector.detect(textPart.text())) {
-					byStart.merge(match.start + offset, new PIIMatch(match.type, match.value, match.start + offset,
-							match.end + offset), shorter);
+					all.add(new PIIMatch(match.type, match.value, match.start + offset, match.end + offset));
 				}
 				offset += textPart.text().length();
 			}
 		}
-		return new ArrayList<>(byStart.values());
+		all.sort(Comparator.comparingInt(match -> match.start));
+		List<PIIMatch> merged = new ArrayList<>(all.size());
+		int next = 0;
+		while (next < all.size()) {
+			PIIMatch first = all.get(next++);
+			int end = first.end;
+			while (next < all.size() && all.get(next).start <= end) {
+				end = Math.max(end, all.get(next++).end);
+			}
+			merged.add(end == first.end ? first
+					: new PIIMatch(first.type, text.substring(first.start, end), first.start, end));
+		}
+		return merged;
 	}
 
 	private String replacementFor(PIIMatch match) {

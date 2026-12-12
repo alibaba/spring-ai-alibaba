@@ -112,34 +112,119 @@ class PIIMessagePartsTest {
 	}
 
 	/**
-	 * A URL at the end of one text part ends there: the next part is separate text, such
-	 * as the title of the next search hit, and must not lose its first word.
+	 * In the joined text the first URL runs on into the second one, which a part boundary
+	 * splits inside its host. Both are redacted, with the token in the second one.
 	 */
 	@Test
-	void endsAUrlAtTheEndOfItsTextPart() {
-		assertEquals(List.of(TextPart.of("Title A\n[REDACTED_URL]"), TextPart.of("Title B\n[REDACTED_URL]")),
-				redactUrls(TextPart.of("Title A\nhttps://a.test/x"), TextPart.of("Title B\nhttps://b.test/y")));
-		assertEquals(List.of(TextPart.of("Docs: [REDACTED_URL]"), TextPart.of("请总结以上内容")),
-				redactUrls(TextPart.of("Docs: https://example.com/docs"), TextPart.of("请总结以上内容")));
-		assertEquals(List.of(TextPart.of("See [REDACTED_URL]"), TextPart.of("Title B")),
-				redactUrls(TextPart.of("See https://a.test"), TextPart.of("Title B")));
-		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of("[REDACTED_URL]")),
-				redactUrls(TextPart.of("https://a.test/x"), TextPart.of("https://b.test/y")));
+	void redactsAUrlSplitAcrossTextPartsAfterAnotherUrl() {
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of(""), TextPart.of("")),
+				redactUrls(TextPart.of("https://a.test/"), TextPart.of("https://exa"),
+						TextPart.of("mple.com/reset?token=S")));
+	}
+
+	/**
+	 * The first part alone already holds a host with two labels, but the host goes on in
+	 * the next part and is redacted in full.
+	 */
+	@Test
+	void redactsAHostSplitAcrossTextPartsAfterTwoLabels() {
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of(" now")),
+				redactUrls(TextPart.of("https://www.ex"), TextPart.of("ample.com now")));
+		assertEquals(List.of(TextPart.of("Open [REDACTED_URL]"), IMAGE, TextPart.of(" now")),
+				redactUrls(TextPart.of("Open https://www.ex"), IMAGE, TextPart.of("ample.com/reset?token=S now")));
 	}
 
 	@Test
-	void endsAUrlAtTheEndOfItsToolResultItem() {
-		var result = new ToolResultPart("call", "search", List.of(TextPart.of("1. https://a.test/x"),
-				TextPart.of("2. https://b.test/y")), false, null, Map.of());
-		var tool = ToolResponseMessage.builder().results(List.of(result)).build();
-		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).applyToToolResults(true).build();
+	void redactsAUrlSplitAfterItsHostAcrossTextParts() {
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of("")),
+				redactUrls(TextPart.of("https://example.com"), TextPart.of("/reset?token=S")));
+		assertEquals(List.of(TextPart.of("Reset: [REDACTED_URL]"), IMAGE, TextPart.of(" now")),
+				redactUrls(TextPart.of("Reset: https://example.com/reset?to"), IMAGE, TextPart.of("ken=S now")));
+	}
 
-		var state = new OverAllState(Map.of("messages", List.of(tool)));
+	@Test
+	void redactsAUrlSplitAcrossToolResultItems() {
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of(" now")),
+				redactToolResultUrls(TextPart.of("https://www.ex"), TextPart.of("ample.com now")));
+		assertEquals(List.of(TextPart.of("1. [REDACTED_URL]"), TextPart.of("")),
+				redactToolResultUrls(TextPart.of("1. https://example.com/reset?to"), TextPart.of("ken=S")));
+	}
+
+	/**
+	 * Joined to the previous part, the scheme follows a letter or digit and does not start a
+	 * URL, so each part is also scanned on its own. The previous part is kept.
+	 */
+	@Test
+	void redactsAUrlThatStartsATextPartAfterALetterOrDigit() {
+		String url = "https://example.com/reset?token=S";
+		assertEquals(List.of(TextPart.of("Your reset link"), TextPart.of("[REDACTED_URL]")),
+				redactUrls(TextPart.of("Your reset link"), TextPart.of(url)));
+		assertEquals(List.of(TextPart.of("abc"), TextPart.of("[REDACTED_URL]")),
+				redactUrls(TextPart.of("abc"), TextPart.of(url)));
+		assertEquals(List.of(TextPart.of("Step 1"), TextPart.of("[REDACTED_URL] now")),
+				redactUrls(TextPart.of("Step 1"), TextPart.of(url + " now")));
+		assertEquals(List.of(TextPart.of("Your reset link"), IMAGE, TextPart.of(""), TextPart.of("[REDACTED_URL]")),
+				redactUrls(TextPart.of("Your reset link"), IMAGE, TextPart.of(""), TextPart.of(url)));
+	}
+
+	@Test
+	void redactsAUrlThatStartsAToolResultItemAfterALetterOrDigit() {
+		assertEquals(List.of(TextPart.of("Your reset link"), TextPart.of("[REDACTED_URL]")),
+				redactToolResultUrls(TextPart.of("Your reset link"), TextPart.of("https://example.com/reset?token=S")));
+		assertEquals(List.of(TextPart.of("Step 1"), IMAGE, TextPart.of("[REDACTED_URL]")),
+				redactToolResultUrls(TextPart.of("Step 1"), IMAGE, TextPart.of("https://example.com/reset?token=S")));
+	}
+
+	@Test
+	void appliesEachStrategyToAUrlThatStartsATextPartAfterALetterOrDigit() {
+		String url = "https://example.com/reset?token=S";
+		assertEquals(List.of(TextPart.of("abc"), TextPart.of("*".repeat(url.length() - 4) + "en=S")),
+				redactUrls(RedactionStrategy.MASK, TextPart.of("abc"), TextPart.of(url)));
+		assertEquals(List.of(TextPart.of("abc"), TextPart.of(String.format("<url_hash:%08x>", url.hashCode()))),
+				redactUrls(RedactionStrategy.HASH, TextPart.of("abc"), TextPart.of(url)));
+		var message = UserMessage.builder().parts(List.of(TextPart.of("abc"), TextPart.of(url))).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.BLOCK).build();
+		assertThrows(PIIDetectionException.class, () -> hook.beforeModel(List.of(message), CONFIG));
+	}
+
+	/**
+	 * A URL at the end of a part takes the following text of the next part up to the next
+	 * whitespace or URL-ending character.
+	 */
+	@Test
+	void takesTheStartOfTheNextPartAfterAUrlAtTheEndOfAPart() {
+		assertEquals(List.of(TextPart.of("Title A\n[REDACTED_URL]"), TextPart.of(" B\n[REDACTED_URL]")),
+				redactUrls(TextPart.of("Title A\nhttps://a.test/x"), TextPart.of("Title B\nhttps://b.test/y")));
+		assertEquals(List.of(TextPart.of("See [REDACTED_URL]"), TextPart.of(" B")),
+				redactUrls(TextPart.of("See https://a.test"), TextPart.of("Title B")));
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of(" stuff")),
+				redactUrls(TextPart.of("https://a.test/x"), TextPart.of("Title-B_and/more stuff")));
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of("")),
+				redactUrls(TextPart.of("https://a.test/x"), TextPart.of("https://b.test/y")));
+		assertEquals(List.of(TextPart.of("Docs: [REDACTED_URL]"), TextPart.of("。谢谢")),
+				redactUrls(TextPart.of("Docs: https://example.com/docs"), TextPart.of("请总结以上内容。谢谢")));
+		assertEquals(List.of(TextPart.of("See [REDACTED_URL]"), TextPart.of(" Title B")),
+				redactUrls(TextPart.of("See https://a.test/x"), TextPart.of(" Title B")));
+		assertEquals(List.of(TextPart.of("1. [REDACTED_URL]"), TextPart.of(" result")),
+				redactToolResultUrls(TextPart.of("1. https://a.test/x"), TextPart.of("Next result")));
+	}
+
+	/**
+	 * A single text part, even between media parts, is scanned once as before: there a
+	 * scheme directly after a letter or digit does not start a URL.
+	 */
+	@Test
+	void scansASingleTextPartOnceAsBefore() {
+		var text = TextPart.of("Your reset linkhttps://example.com/reset?token=S");
+		var user = UserMessage.builder().parts(List.of(IMAGE, text, IMAGE)).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
+
+		var state = new OverAllState(Map.of("messages", List.of(user)));
 		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
-		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
+		var messages = updated.get("messages") instanceof ReplaceAllWith<?> replaced ? replaced.newValues()
+				: (List<?>) updated.get("messages");
 
-		assertEquals(List.of(TextPart.of("1. [REDACTED_URL]"), TextPart.of("2. [REDACTED_URL]")),
-				assertInstanceOf(ToolResponseMessage.class, messages.get(0)).getResults().get(0).content());
+		assertEquals(List.of(IMAGE, text, IMAGE), assertInstanceOf(UserMessage.class, messages.get(0)).getParts());
 	}
 
 	/**
@@ -157,13 +242,28 @@ class PIIMessagePartsTest {
 	}
 
 	private static List<?> redactUrls(MessagePart... parts) {
+		return redactUrls(RedactionStrategy.REDACT, parts);
+	}
+
+	private static List<?> redactUrls(RedactionStrategy strategy, MessagePart... parts) {
 		var user = UserMessage.builder().parts(List.of(parts)).build();
-		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(strategy).build();
 
 		var state = new OverAllState(Map.of("messages", List.of(user)));
 		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
 		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
 		return assertInstanceOf(UserMessage.class, messages.get(0)).getParts();
+	}
+
+	private static List<?> redactToolResultUrls(MessagePart... items) {
+		var result = new ToolResultPart("call", "search", List.of(items), false, null, Map.of());
+		var tool = ToolResponseMessage.builder().results(List.of(result)).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).applyToToolResults(true).build();
+
+		var state = new OverAllState(Map.of("messages", List.of(tool)));
+		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
+		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
+		return assertInstanceOf(ToolResponseMessage.class, messages.get(0)).getResults().get(0).content();
 	}
 
 	@Test
