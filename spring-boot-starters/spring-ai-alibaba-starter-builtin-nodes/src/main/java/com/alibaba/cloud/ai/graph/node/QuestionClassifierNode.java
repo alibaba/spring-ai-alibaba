@@ -83,7 +83,9 @@ public class QuestionClassifierNode implements NodeAction {
 
 	private static final Pattern VAR_TEMPLATE_PATTERN = Pattern.compile("\\{(\\w+)}");
 
-	private static final Pattern CATEGORY_NAME_PATTERN = Pattern.compile("\"category_name\"\\s*:\\s*\"([^\"]*)\"");
+	// Finds the category_name field; group 1 is its value when that is a string.
+	private static final Pattern CATEGORY_NAME_PATTERN = Pattern
+		.compile("\"category_name\"\\s*:\\s*(?:\"([^\"]*)\")?");
 
 	private final SystemPromptTemplate systemPromptTemplate;
 
@@ -190,33 +192,47 @@ public class QuestionClassifierNode implements NodeAction {
 	/**
 	 * Finds the category the model chose. The answer carries it in a
 	 * {@code category_name} field, next to keywords that may name other categories, so
-	 * that field is matched first: exactly, or ignoring case when that leaves a single
-	 * category. Otherwise the longest category name found in the answer wins, so that
-	 * "Pre-Sales" is not read as "Sales".
+	 * when the field is present it alone decides, and a value that names no single
+	 * category gives an empty result. Only an answer without the field is searched as
+	 * text; there the longest category name found wins, so that "Pre-Sales" is not read
+	 * as "Sales".
 	 */
 	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
 		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
 		if (matcher.find()) {
-			String chosen = matcher.group(1).trim();
-			List<String> sameIgnoringCase = new ArrayList<>();
-			for (Map.Entry<String, String> entry : categories.entrySet()) {
-				String name = entry.getValue() == null ? null : entry.getValue().trim();
-				if (chosen.equals(name)) {
-					return Optional.of(entry.getKey());
-				}
-				if (chosen.equalsIgnoreCase(name)) {
-					sameIgnoringCase.add(entry.getKey());
-				}
-			}
-			if (sameIgnoringCase.size() == 1) {
-				return Optional.of(sameIgnoringCase.get(0));
-			}
+			return matchCategoryName(matcher.group(1), categories);
 		}
 		return categories.entrySet()
 			.stream()
 			.filter(entry -> StringUtils.hasText(entry.getValue()) && output.contains(entry.getValue()))
 			.max(Comparator.comparingInt(entry -> entry.getValue().length()))
 			.map(Map.Entry::getKey);
+	}
+
+	/**
+	 * Resolves the value of the {@code category_name} field: the one category with
+	 * exactly that name, or else the one category with that name ignoring case. A value
+	 * that is not a string ({@code null} here), is blank, is unknown, or fits several
+	 * categories at the same level resolves to nothing.
+	 */
+	private static Optional<String> matchCategoryName(String chosen, Map<String, String> categories) {
+		if (!StringUtils.hasText(chosen)) {
+			return Optional.empty();
+		}
+		String chosenName = chosen.trim();
+		List<String> sameName = new ArrayList<>();
+		List<String> sameIgnoringCase = new ArrayList<>();
+		for (Map.Entry<String, String> entry : categories.entrySet()) {
+			String name = entry.getValue() == null ? null : entry.getValue().trim();
+			if (chosenName.equals(name)) {
+				sameName.add(entry.getKey());
+			}
+			else if (chosenName.equalsIgnoreCase(name)) {
+				sameIgnoringCase.add(entry.getKey());
+			}
+		}
+		List<String> matches = sameName.isEmpty() ? sameIgnoringCase : sameName;
+		return matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty();
 	}
 
 	private Map<String, Object> classifyWithDecisionModel(OverAllState state, String inputText,

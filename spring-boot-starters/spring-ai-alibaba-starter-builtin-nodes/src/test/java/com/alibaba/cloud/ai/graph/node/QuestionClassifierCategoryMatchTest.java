@@ -31,10 +31,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The classifier must return the category the model named, not whichever category name
- * happens to appear first somewhere in the answer.
+ * happens to appear first somewhere in the answer, and must reject a named category it
+ * cannot resolve to a single configured one.
  */
 class QuestionClassifierCategoryMatchTest {
 
@@ -81,11 +84,66 @@ class QuestionClassifierCategoryMatchTest {
 
 		assertEquals("upper", classify(categories, "{\"category_name\": \"US\"}"));
 		assertEquals("lower", classify(categories, "{\"category_name\": \"us\"}"));
+		assertEquals("lower", classify(categories, "{\"category_name\":\"us\",\"keywords\":[\"US\"]}"));
 	}
 
 	@Test
 	void ignoresCaseWhenOnlyOneNameMatches() throws Exception {
 		assertEquals("billing", classify(CATEGORIES, "{\"keywords\": [\"Shipping\"], \"category_name\": \"billing\"}"));
+	}
+
+	@Test
+	void rejectsAnUnknownCategoryNameInsteadOfRoutingByKeyword() {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("billing", "Billing");
+		categories.put("shipping", "Shipping");
+
+		assertRejected(categories, "{\"category_name\":\"Unknown\",\"keywords\":[\"Billing\"]}");
+	}
+
+	@Test
+	void rejectsACategoryNameThatMatchesSeveralNamesIgnoringCase() {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("upper", "US");
+		categories.put("lower", "us");
+
+		assertRejected(categories, "{\"category_name\":\"Us\",\"keywords\":[\"US\"]}");
+	}
+
+	@Test
+	void rejectsACategoryNameSharedBySeveralCategories() {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("first", "Billing");
+		categories.put("second", "Billing");
+
+		assertRejected(categories, "{\"category_name\":\"Billing\"}");
+	}
+
+	@Test
+	void rejectsAnEmptyOrNonStringCategoryNameInsteadOfRoutingByKeyword() {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("billing", "Billing");
+		categories.put("shipping", "Shipping");
+
+		assertRejected(categories, "{\"category_name\":\"\",\"keywords\":[\"Billing\"]}");
+		assertRejected(categories, "{\"category_name\":null,\"keywords\":[\"Billing\"]}");
+		assertRejected(categories, "{\"category_name\":[\"Billing\"],\"keywords\":[]}");
+	}
+
+	@Test
+	void searchesTheAnswerTextOnlyWhenItHasNoCategoryNameField() throws Exception {
+		Map<String, String> categories = new LinkedHashMap<>();
+		categories.put("billing", "Billing");
+		categories.put("shipping", "Shipping");
+
+		assertEquals("billing", classify(categories, "This question is about Billing."));
+		assertEquals("shipping", classify(categories, "{\"category\": \"Shipping\", \"keywords\": []}"));
+	}
+
+	private static void assertRejected(Map<String, String> categories, String answer) {
+		RuntimeException rejected = assertThrows(RuntimeException.class, () -> classify(categories, answer),
+				"answer " + answer);
+		assertTrue(rejected.getMessage().contains(answer), rejected.getMessage());
 	}
 
 	private static String classify(Map<String, String> categories, String answer) throws Exception {
