@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -383,13 +384,26 @@ public class ParallelAgent extends FlowAgent {
 
 		@Override
 		public Object merge(Map<String, Object> subAgentResults, OverAllState overallState) {
-			// A ReactAgent's output is an AssistantMessage: join its text, not its toString() dump.
-			// A message without text (e.g. one that only calls tools) adds nothing.
+			// A sub-agent without a result or without text adds nothing, not even a separator.
 			return subAgentResults.values()
 				.stream()
-				.map(value -> value instanceof Message message ? message.getText() : String.valueOf(value))
+				.map(ConcatenationMergeStrategy::textOf)
 				.filter(Objects::nonNull)
 				.reduce("", (a, b) -> a.isEmpty() ? b : a + separator + b);
+		}
+
+		/**
+		 * Returns the text of one sub-agent result, or null if there is none: the result
+		 * is null (the sub-agent finished without a value for its output key), an empty
+		 * Optional, or a message without text (e.g. one that only calls tools).
+		 */
+		private static String textOf(Object result) {
+			Object value = result instanceof Optional<?> optional ? optional.orElse(null) : result;
+			if (value == null) {
+				return null;
+			}
+			// A ReactAgent's output is an AssistantMessage: use its text, not its toString() dump.
+			return value instanceof Message message ? message.getText() : String.valueOf(value);
 		}
 
 	}

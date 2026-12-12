@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.flow.node;
 
+import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.ParallelAgent;
@@ -22,6 +23,8 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.ParallelAgent;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -72,6 +75,85 @@ class ParallelConcatenationMergeTest {
 				new ParallelAgent.ConcatenationMergeStrategy(" | "), null);
 
 		assertEquals("C | A | B", aggregator.apply(state).get("merged"));
+	}
+
+	@Test
+	void concatenationSkipsNullResults() {
+		Map<String, Object> results = new LinkedHashMap<>();
+		results.put("a", "A");
+		results.put("missing", null);
+		results.put("b", "B");
+
+		Object merged = new ParallelAgent.ConcatenationMergeStrategy(" | ").merge(results, new OverAllState());
+
+		assertEquals("A | B", merged);
+	}
+
+	@Test
+	void concatenationUnwrapsOptionalResults() {
+		Map<String, Object> results = new LinkedHashMap<>();
+		results.put("a", "A");
+		results.put("missing", Optional.empty());
+		results.put("b", Optional.of(new AssistantMessage("B")));
+
+		Object merged = new ParallelAgent.ConcatenationMergeStrategy(" | ").merge(results, new OverAllState());
+
+		assertEquals("A | B", merged);
+	}
+
+	@Test
+	void concatenationOfOnlyMissingResultsIsEmpty() {
+		Map<String, Object> results = new LinkedHashMap<>();
+		results.put("none", null);
+		results.put("empty", Optional.empty());
+		results.put("noText", mock(Message.class));
+
+		Object merged = new ParallelAgent.ConcatenationMergeStrategy(" | ").merge(results, new OverAllState());
+
+		// Same value as for no results at all.
+		assertEquals("", merged);
+	}
+
+	@Test
+	void aggregatorSkipsSubAgentThatFinishedWithoutValue() throws Exception {
+		OverAllState state = new OverAllState(Map.of("out_a", GraphResponse.done(Map.of("out_a", "A")),
+				"out_missing", GraphResponse.done(), "out_b", GraphResponse.done(Map.of("out_b", "B"))));
+
+		assertEquals("A | B", concatenate(state, "out_a", "out_missing", "out_b"));
+	}
+
+	@Test
+	void aggregatorSkipsSubAgentWhoseResultLacksItsOutputKey() throws Exception {
+		OverAllState state = new OverAllState(Map.of("out_a", GraphResponse.done(Map.of("out_a", "A")),
+				"out_missing", GraphResponse.done(Map.of("unrelated", "x")), "out_b",
+				GraphResponse.done(Map.of("out_b", "B"))));
+
+		assertEquals("A | B", concatenate(state, "out_a", "out_missing", "out_b"));
+	}
+
+	@Test
+	void aggregatorSkipsSubAgentWithoutStateEntry() throws Exception {
+		OverAllState state = new OverAllState(Map.of("out_a", GraphResponse.done(Map.of("out_a", "A")), "out_b",
+				GraphResponse.done(Map.of("out_b", "B"))));
+
+		assertEquals("A | B", concatenate(state, "out_a", "out_missing", "out_b"));
+	}
+
+	@Test
+	void aggregatorMergesToEmptyStringWhenEveryResultIsMissing() throws Exception {
+		OverAllState state = new OverAllState(
+				Map.of("out_a", GraphResponse.done(), "out_b", GraphResponse.done(Map.of("unrelated", "x"))));
+
+		assertEquals("", concatenate(state, "out_a", "out_b", "out_c"));
+	}
+
+	private static Object concatenate(OverAllState state, String... outputKeys) throws Exception {
+		List<BaseAgent> subAgents = Stream.of(outputKeys)
+			.map(ParallelConcatenationMergeTest::mockAgent)
+			.toList();
+		EnhancedParallelResultAggregator aggregator = new EnhancedParallelResultAggregator("merged", subAgents,
+				new ParallelAgent.ConcatenationMergeStrategy(" | "), null);
+		return aggregator.apply(state).get("merged");
 	}
 
 	private static BaseAgent mockAgent(String outputKey) {
