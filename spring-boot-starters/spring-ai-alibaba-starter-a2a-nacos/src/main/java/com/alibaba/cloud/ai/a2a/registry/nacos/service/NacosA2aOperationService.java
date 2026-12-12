@@ -16,6 +16,8 @@
 
 package com.alibaba.cloud.ai.a2a.registry.nacos.service;
 
+import java.net.URI;
+
 import com.alibaba.cloud.ai.a2a.autoconfigure.A2aServerProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.properties.NacosA2aProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.register.NacosA2aRegistryProperties;
@@ -29,6 +31,7 @@ import com.alibaba.nacos.api.exception.NacosException;
 import com.alibaba.nacos.api.exception.runtime.NacosRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.StringUtils;
 
 /**
  * Nacos operation service for A2A.
@@ -79,11 +82,27 @@ public class NacosA2aOperationService {
 	private void registerEndpoint(AgentCard agentCard) throws NacosException {
 		AgentEndpoint endpoint = new AgentEndpoint();
 		endpoint.setVersion(agentCard.getVersion());
-		endpoint.setPath(a2aServerProperties.getMessageUrl());
+		endpoint.setPath(resolveEndpointPath(agentCard));
 		endpoint.setTransport(agentCard.getPreferredTransport());
 		endpoint.setAddress(a2aServerProperties.getAddress());
 		endpoint.setPort(a2aServerProperties.getPort());
 		a2aService.registerAgentEndpoint(agentCard.getName(), endpoint);
+	}
+
+	private String resolveEndpointPath(AgentCard agentCard) {
+		String url = agentCard.getUrl();
+		if (StringUtils.hasText(url)) {
+			try {
+				String path = URI.create(url).getRawPath();
+				if (StringUtils.hasText(path)) {
+					return path;
+				}
+			}
+			catch (IllegalArgumentException e) {
+				LOGGER.warn("Failed to parse agent card URL '{}', falling back to configured messageUrl", url, e);
+			}
+		}
+		return a2aServerProperties.getMessageUrl();
 	}
 
 }

@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.a2a.autoconfigure.nacos;
 
 import com.alibaba.cloud.ai.a2a.autoconfigure.A2aServerProperties;
 import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerAgentCardAutoConfiguration;
+import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerMultiAgentAutoConfiguration;
 import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerRegistryAutoConfiguration;
 import com.alibaba.cloud.ai.a2a.registry.nacos.properties.NacosA2aProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.register.NacosA2aRegistryProperties;
@@ -41,8 +42,7 @@ import com.alibaba.nacos.api.exception.NacosException;
  * @author xiweng.yy
  */
 @ConditionalOnClass({ A2aServerAgentCardAutoConfiguration.class, A2aServerRegistryAutoConfiguration.class })
-@AutoConfiguration(after = A2aServerAgentCardAutoConfiguration.class,
-		before = { A2aServerRegistryAutoConfiguration.class })
+@AutoConfiguration(before = { A2aServerMultiAgentAutoConfiguration.class, A2aServerRegistryAutoConfiguration.class })
 @EnableConfigurationProperties({ NacosA2aProperties.class, NacosA2aRegistryProperties.class })
 @ConditionalOnProperty(prefix = NacosA2aRegistryProperties.PREFIX, value = ".enabled", havingValue = "true",
 		matchIfMissing = true)
