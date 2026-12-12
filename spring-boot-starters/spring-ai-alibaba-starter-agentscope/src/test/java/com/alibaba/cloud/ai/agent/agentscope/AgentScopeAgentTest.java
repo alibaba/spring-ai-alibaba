@@ -243,6 +243,59 @@ class AgentScopeAgentTest {
 			assertFalse(messages.stream().anyMatch(m -> "Summarize: Hello".equals(m.getText())),
 					"Rendered instruction should not leak into state messages, got: " + messages);
 		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages (replace strategy) keeps the user message before the reply")
+		void invoke_withMessagesOutputKey_keepsUserMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages (replace strategy) and returnReasoningContents keeps the user message before the reply")
+		void invoke_withMessagesOutputKeyAndReturnReasoningContents_keepsUserMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+
+		@Test
+		@DisplayName("invoke with outputKey=messages and an append strategy does not duplicate the input message")
+		void invoke_withMessagesOutputKeyAndAppendStrategy_doesNotDuplicateInputMessage() throws GraphRunnerException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("testAgent")
+					.outputKey("messages")
+					.outputKeyStrategy(new AppendStrategy())
+					.returnReasoningContents(true)
+					.build();
+
+			Optional<OverAllState> result = agent.invoke("Hello");
+
+			assertUserMessageThenAssistantReply(result, "Hello");
+		}
+	}
+
+	private static void assertUserMessageThenAssistantReply(Optional<OverAllState> result, String userText) {
+		assertTrue(result.isPresent(), "Result should be present");
+		@SuppressWarnings("unchecked")
+		List<Message> messages = (List<Message>) result.get().value("messages").orElseThrow();
+		assertEquals(2, messages.size(), "Expected [UserMessage, AssistantMessage], got: " + messages);
+		UserMessage first = assertInstanceOf(UserMessage.class, messages.get(0));
+		assertEquals(userText, first.getText());
+		AssistantMessage second = assertInstanceOf(AssistantMessage.class, messages.get(1));
+		assertEquals(MOCK_RESPONSE_TEXT, second.getText());
 	}
 
 	@Nested
@@ -324,6 +377,44 @@ class AgentScopeAgentTest {
 					.reduce((a, b) -> b);
 			assertTrue(done.isPresent(), "Stream should complete with done response");
 			assertTrue(done.get().resultValue().isPresent(), "Done should carry result");
+		}
+
+		@Test
+		@DisplayName("asNode in a parent graph that replaces messages keeps the user message before the reply")
+		void asNode_inParentGraphReplacingMessages_keepsUserMessage() throws GraphStateException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("subAgent")
+					.build();
+
+			Optional<OverAllState> result = invokeAsNode(agent, new ReplaceStrategy());
+
+			assertUserMessageThenAssistantReply(result, "Hello from parent");
+		}
+
+		@Test
+		@DisplayName("asNode in a parent graph that appends messages does not duplicate the input message")
+		void asNode_inParentGraphAppendingMessages_doesNotDuplicateInputMessage() throws GraphStateException {
+			AgentScopeAgent agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder)
+					.name("subAgent")
+					.outputKey("messages")
+					.build();
+
+			Optional<OverAllState> result = invokeAsNode(agent, new AppendStrategy());
+
+			assertUserMessageThenAssistantReply(result, "Hello from parent");
+		}
+
+		private Optional<OverAllState> invokeAsNode(AgentScopeAgent agent, KeyStrategy messagesStrategy)
+				throws GraphStateException {
+			Map<String, KeyStrategy> keyMap = new HashMap<>();
+			keyMap.put("messages", messagesStrategy);
+			StateGraph graph = new StateGraph("parent", () -> keyMap);
+			graph.addNode(agent.name(), agent.asNode(true, true));
+			graph.addEdge(START, agent.name());
+			graph.addEdge(agent.name(), END);
+
+			Map<String, Object> inputs = Map.of("messages", List.of(new UserMessage("Hello from parent")));
+			return graph.compile().invoke(inputs, RunnableConfig.builder().build());
 		}
 	}
 

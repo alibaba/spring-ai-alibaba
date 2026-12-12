@@ -354,6 +354,9 @@ public class AgentScopeAgent extends BaseAgent {
 
 			@SuppressWarnings("unchecked")
 			List<Message> stateMessages = (List<Message>) state.value("messages").orElse(List.of());
+			// The state carries the key strategies of the graph that merges this node's output:
+			// the agent's own graph when standalone, the enclosing graph when used as a node.
+			boolean appendsMessages = state.keyStrategies().get("messages") instanceof AppendStrategy;
 			List<Message> messages = buildMessagesForAgent(state, stateMessages);
 			List<Msg> agentScopeMsgs = AgentScopeMessageUtils.toAgentScopeMessages(messages);
 			Flux<Event> eventFlux = reactAgent.stream(agentScopeMsgs, StreamOptions.defaults());
@@ -448,11 +451,14 @@ public class AgentScopeAgent extends BaseAgent {
 							// If outputKey is not "messages" and messages is not already in doneState,
 							// make sure messages updated for consistent context for next agent node.
 						}
-						if (!returnReasoningContents) {
-							doneState.put("messages", List.of(lastResultMessage));
-						} else {
-							doneState.put("messages", newMessages);
+						List<Message> resultMessages = returnReasoningContents ? newMessages : List.of(lastResultMessage);
+						if (!appendsMessages) {
+							// The returned list replaces the state value, so it has to carry the history.
+							List<Message> withHistory = new ArrayList<>(stateMessages);
+							withHistory.addAll(resultMessages);
+							resultMessages = withHistory;
 						}
+						doneState.put("messages", resultMessages);
 
 						// Flatten stateForUpdate (updated by tools via ToolContextHelper) into doneState
 						doneState.putAll(stateForUpdate);
