@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -83,9 +85,12 @@ public class QuestionClassifierNode implements NodeAction {
 
 	private static final Pattern VAR_TEMPLATE_PATTERN = Pattern.compile("\\{(\\w+)}");
 
-	// Finds the category_name field; group 1 is its value when that is a string.
+	// Finds the category_name field. When its value is a string, group 1 is its JSON body,
+	// which ends at the first unescaped quote, and group 2 is the text up to the first quote.
 	private static final Pattern CATEGORY_NAME_PATTERN = Pattern
-		.compile("\"category_name\"\\s*:\\s*(?:\"([^\"]*)\")?");
+		.compile("\"category_name\"\\s*:\\s*(?=(?:\"((?:[^\"\\\\]|\\\\.)*+)\")?)(?:\"([^\"]*)\")?");
+
+	private static final ObjectMapper JSON = new ObjectMapper();
 
 	private final SystemPromptTemplate systemPromptTemplate;
 
@@ -200,13 +205,25 @@ public class QuestionClassifierNode implements NodeAction {
 	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
 		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
 		if (matcher.find()) {
-			return matchCategoryName(matcher.group(1), categories);
+			// The decoded value decides; if it is invalid or names no category, the raw text does.
+			return matchCategoryName(decodeJsonString(matcher.group(1)), categories)
+				.or(() -> matchCategoryName(matcher.group(2), categories));
 		}
 		return categories.entrySet()
 			.stream()
 			.filter(entry -> StringUtils.hasText(entry.getValue()) && output.contains(entry.getValue()))
 			.max(Comparator.comparingInt(entry -> entry.getValue().length()))
 			.map(Map.Entry::getKey);
+	}
+
+	// Decodes the body of a JSON string; a missing or invalid body gives null.
+	private static String decodeJsonString(String body) {
+		try {
+			return body == null ? null : JSON.readValue("\"" + body + "\"", String.class);
+		}
+		catch (JsonProcessingException ex) {
+			return null;
+		}
 	}
 
 	/**
