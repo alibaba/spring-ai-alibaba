@@ -40,6 +40,7 @@ import io.agentscope.core.message.ThinkingBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.URLSource;
+import io.agentscope.core.state.AgentStateStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -66,6 +67,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AgentScopeContractTest {
@@ -201,6 +203,23 @@ class AgentScopeContractTest {
 
 	@Test
 	@SuppressWarnings("unchecked")
+	void releasesTemporarySessionBeforePublishingTheTerminalResponse() throws Exception {
+		var store = mock(AgentStateStore.class);
+		when(nativeAgent.getStateStore()).thenReturn(store);
+		var wrapper = agent(Flux.just(result("answer", GenerateReason.MODEL_STOP))).build();
+		var action = wrapper.asNode().actionFactory().apply(CompileConfig.builder().build());
+		var result = action.apply(new OverAllState(Map.of("input", "task")), RunnableConfig.builder().build()).get();
+		var stream = (Flux<GraphResponse<NodeOutput>>) result.get("messages");
+		var done = stream.filter(GraphResponse::isDone)
+				.doOnNext(response -> verify(store).delete(any(String.class), any(String.class)))
+				.next().block();
+		assertThat(done).isNotNull();
+		verify(store).delete(any(String.class), any(String.class));
+		verify(nativeAgent).clearStateCache(any(RuntimeContext.class));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
 	void downstreamCancellationOnlyCancelsTheSubscribedHandle() throws Exception {
 		var wrapper = agent(Flux.concat(Flux.just(new TextBlockDeltaEvent("reply", "block", "partial")),
 				Flux.never())).build();
@@ -209,6 +228,7 @@ class AgentScopeContractTest {
 		var stream = (Flux<GraphResponse<NodeOutput>>) result.get("messages");
 		assertThat(stream.take(1).blockLast().isDone()).isFalse();
 		assertThat(handle.get().status()).isEqualTo(AgentRun.Status.CANCELLED);
+		verify(nativeAgent).clearStateCache(any(RuntimeContext.class));
 		assertThat(subscriptions).hasValue(1);
 	}
 

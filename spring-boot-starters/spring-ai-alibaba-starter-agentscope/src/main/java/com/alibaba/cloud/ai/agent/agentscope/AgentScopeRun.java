@@ -61,6 +61,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 
@@ -120,12 +121,22 @@ final class AgentScopeRun {
 					.concatWith(Flux.defer(() -> outcome(run).flatMapMany(status -> finish(status, context))));
 		});
 		if (thread == null) {
-			flux = flux.doFinally(signal -> {
-				agent.delegate().clearStateCache(context);
-				if (agent.delegate().getStateStore() != null) {
-					agent.delegate().getStateStore().delete(context.getUserId(), session);
+			// A graph can return or cancel as soon as it sees done, before Reactor's onComplete.
+			var released = new AtomicBoolean();
+			Runnable release = () -> {
+				if (released.compareAndSet(false, true)) {
+					agent.delegate().clearStateCache(context);
+					var store = agent.delegate().getStateStore();
+					if (store != null) {
+						store.delete(context.getUserId(), session);
+					}
 				}
-			});
+			};
+			flux = flux.doOnNext(response -> {
+				if (response.isDone()) {
+					release.run();
+				}
+			}).doOnTerminate(release).doFinally(signal -> release.run());
 		}
 		if (events != null && embedded) {
 			var lifecycle = new RunEvent.Lifecycle(config.threadId().orElse(null), config.checkPointId().orElse(null), null);
