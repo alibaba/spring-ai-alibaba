@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.agent.context.AgentToolContext;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
+import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
@@ -71,13 +72,20 @@ public class AgentTool {
 	public record Continuation(String threadId, InterruptionMetadata feedback) {
 	}
 
+	/**
+	 * A callback that can pause and consume a continuation. On resume the tool node
+	 * passes the already intercepted arguments and the original continuation key.
+	 */
+	public interface Resumable extends StateAwareToolCallback {
+	}
+
 	public static final class Interrupted extends RuntimeException {
 
 		private final String threadId;
 
 		private final InterruptionMetadata interruption;
 
-		Interrupted(String threadId, InterruptionMetadata interruption) {
+		public Interrupted(String threadId, InterruptionMetadata interruption) {
 			super("Agent tool paused for feedback");
 			this.threadId = threadId;
 			this.interruption = interruption;

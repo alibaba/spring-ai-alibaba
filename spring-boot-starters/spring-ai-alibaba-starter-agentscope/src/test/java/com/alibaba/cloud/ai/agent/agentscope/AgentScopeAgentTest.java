@@ -49,15 +49,14 @@ import java.util.Map;
 import java.util.Optional;
 
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.agent.Event;
-import io.agentscope.core.agent.EventType;
-import io.agentscope.core.agent.StreamOptions;
-import io.agentscope.core.memory.InMemoryMemory;
+import io.agentscope.core.agent.AgentRun;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.model.Model;
-import io.agentscope.core.session.InMemorySession;
+import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -100,13 +99,11 @@ class AgentScopeAgentTest {
 				.role(MsgRole.ASSISTANT)
 				.content(TextBlock.builder().text(MOCK_RESPONSE_TEXT).build())
 				.build();
-		Event agentResultEvent = new Event(EventType.AGENT_RESULT, resultMsg, true);
-		when(mockReActAgent.stream(any(List.class), any(StreamOptions.class)))
-				.thenReturn(Flux.just(agentResultEvent));
+		when(mockReActAgent.prepareRun(any(List.class), any(RuntimeContext.class)))
+				.thenAnswer(call -> AgentRun.create("test", () -> Flux.just(new AgentResultEvent(resultMsg))));
 
 		mockReActAgentBuilder = mock(ReActAgent.Builder.class);
 		when(mockReActAgentBuilder.build()).thenReturn(mockReActAgent);
-		when(mockReActAgentBuilder.toolExecutionContext(any())).thenReturn(mockReActAgentBuilder);
 	}
 
 	@Nested
@@ -131,7 +128,7 @@ class AgentScopeAgentTest {
 			Object last = messages.get(messages.size() - 1);
 			assertTrue(last instanceof AssistantMessage, "Last message should be AssistantMessage");
 			assertEquals(MOCK_RESPONSE_TEXT, ((AssistantMessage) last).getText(), "Response text should match");
-			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
 
 		@Test
@@ -145,7 +142,7 @@ class AgentScopeAgentTest {
 
 			assertNotNull(message, "Message should not be null");
 			assertEquals(MOCK_RESPONSE_TEXT, message.getText(), "Response text should match");
-			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
 
 		@Test
@@ -159,7 +156,7 @@ class AgentScopeAgentTest {
 
 			assertNotNull(message, "Message should not be null");
 			assertEquals(MOCK_RESPONSE_TEXT, message.getText(), "Response text should match");
-			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
 
 		@Test
@@ -182,7 +179,7 @@ class AgentScopeAgentTest {
 					assertEquals("testAgent", so.agent(), "Agent name should match");
 				}
 			});
-			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
 
 		@Test
@@ -347,7 +344,7 @@ class AgentScopeAgentTest {
 			Object last = messages.get(messages.size() - 1);
 			assertTrue(last instanceof AssistantMessage, "Last message should be AssistantMessage");
 			assertEquals(MOCK_RESPONSE_TEXT, ((AssistantMessage) last).getText(), "Response text should match");
-			verify(mockReActAgent).stream(any(List.class), any(StreamOptions.class));
+			verify(mockReActAgent).prepareRun(any(List.class), any(RuntimeContext.class));
 		}
 
 		@Test
@@ -448,8 +445,8 @@ class AgentScopeAgentTest {
 					.outputKey("first_output")
 					.build();
 
-			// Real ReActAgent (AgentScope) with DashScope model - pass Builder for per-invocation instantiation
-			Model scopeModel = io.agentscope.core.model.DashScopeChatModel.builder()
+			// Real ReActAgent (AgentScope) with DashScope model
+			Model scopeModel = io.agentscope.extensions.model.dashscope.DashScopeChatModel.builder()
 					.apiKey(System.getenv("AI_DASHSCOPE_API_KEY"))
 					.modelName("qwen-plus")
 					.build();
@@ -457,8 +454,7 @@ class AgentScopeAgentTest {
 					.name("second_agent")
 					.description("第二步：基于前序结果做补充结论")
 					.sysPrompt("你基于前序分析做简短补充结论，一两句话即可。")
-					.model(scopeModel)
-					.memory(new InMemoryMemory());
+					.model(scopeModel);
 
 			AgentScopeAgent secondAgent = AgentScopeAgent.fromBuilder(scopeReActBuilder)
 					.name("second_agent")
@@ -535,7 +531,7 @@ class AgentScopeAgentTest {
 			Toolkit toolkit = new Toolkit();
 			toolkit.registerTool(new UpdateExtraStateTool());
 
-			Model scopeModel = io.agentscope.core.model.DashScopeChatModel.builder()
+			Model scopeModel = io.agentscope.extensions.model.dashscope.DashScopeChatModel.builder()
 					.apiKey(System.getenv("AI_DASHSCOPE_API_KEY"))
 					.modelName("qwen-plus")
 					.build();
@@ -545,8 +541,7 @@ class AgentScopeAgentTest {
 					.description("Agent that uses update_extra_state tool to record observations")
 					.sysPrompt("You must call the update_extra_state tool with a string describing what you observe. Call it immediately.")
 					.model(scopeModel)
-					.toolkit(toolkit)
-					.memory(new InMemoryMemory());
+					.toolkit(toolkit);
 
 			AgentScopeAgent agentScopeAgent = AgentScopeAgent.fromBuilder(scopeReActBuilder)
 					.name("tool_context_agent")
@@ -598,7 +593,7 @@ class AgentScopeAgentTest {
 			Toolkit toolkit = new Toolkit();
 			toolkit.registerTool(new UpdateExtraStateTool());
 
-			Model scopeModel = io.agentscope.core.model.DashScopeChatModel.builder()
+			Model scopeModel = io.agentscope.extensions.model.dashscope.DashScopeChatModel.builder()
 					.apiKey(System.getenv("AI_DASHSCOPE_API_KEY"))
 					.modelName("qwen-plus")
 					.build();
@@ -608,8 +603,7 @@ class AgentScopeAgentTest {
 					.description("Agent that uses update_extra_state tool")
 					.sysPrompt("You must call the update_extra_state tool with a string describing what you observe.")
 					.model(scopeModel)
-					.toolkit(toolkit)
-					.memory(new InMemoryMemory());
+					.toolkit(toolkit);
 
 			AgentScopeAgent agentScopeAgent = AgentScopeAgent.fromBuilder(scopeReActBuilder)
 					.name("tool_context_agent")
@@ -644,12 +638,12 @@ class AgentScopeAgentTest {
 		}
 
 		@Test
-		@DisplayName("Second stream call with same threadId verifies checkpointSaver and ReActAgent Session")
+		@DisplayName("Second stream call with same threadId verifies checkpointSaver and native history")
 		void graphStream_secondCallWithSameThreadId_checkpointMemoryEffective() throws Exception {
 			Toolkit toolkit = new Toolkit();
 			toolkit.registerTool(new UpdateExtraStateTool());
 
-			Model scopeModel = io.agentscope.core.model.DashScopeChatModel.builder()
+			Model scopeModel = io.agentscope.extensions.model.dashscope.DashScopeChatModel.builder()
 					.apiKey(System.getenv("AI_DASHSCOPE_API_KEY"))
 					.modelName("qwen-plus")
 					.build();
@@ -659,11 +653,10 @@ class AgentScopeAgentTest {
 					.description("Agent that uses update_extra_state tool")
 					.sysPrompt("You must call the update_extra_state tool with a string describing what you observe.")
 					.model(scopeModel)
-					.toolkit(toolkit)
-					.memory(new InMemoryMemory());
+					.toolkit(toolkit);
 
-			// InMemorySession persists ReActAgent state (memory, etc.) per sessionId (derived from threadId + agentName)
-			InMemorySession reactSession = new InMemorySession();
+			// AgentScope owns the native history in this example.
+			InMemoryAgentStateStore reactSession = new InMemoryAgentStateStore();
 
 			AgentScopeAgent agentScopeAgent = AgentScopeAgent.fromBuilder(scopeReActBuilder)
 					.name("tool_context_agent")
@@ -686,7 +679,7 @@ class AgentScopeAgentTest {
 			CompiledGraph compiledGraph = graph.compile(CompileConfig.builder().saverConfig(saverConfig).build());
 
 			String threadId = "checkpoint_memory_thread";
-			RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+			RunnableConfig config = RunnableConfig.builder().threadId(threadId).addMetadata("userId", "tester").build();
 
 			// First stream: user introduces name
 			Map<String, Object> inputs1 = Map.of(
@@ -697,23 +690,17 @@ class AgentScopeAgentTest {
 			assertNotNull(outputs1, "First stream outputs should not be null");
 			assertFalse(outputs1.isEmpty(), "First stream should emit at least one output");
 
-			// ReActAgent Session persists agent state (sessionId = threadId + "_" + agentName)
-			var sessionKeys = reactSession.listSessionKeys();
-			assertFalse(sessionKeys.isEmpty(),
-					"ReActAgent Session should have saved state after first stream; keys: " + sessionKeys);
-			assertTrue(sessionKeys.stream().anyMatch(k -> k.toString().contains(threadId)),
-					"Session should contain key for threadId " + threadId + "; keys: " + sessionKeys);
+			assertEquals(1, reactSession.listSessionIds("tester").size());
 
-			// Second stream: same instance, same threadId - MemorySaver restores messages, Session restores agent state
+			// The same user and thread retain their native history.
 			Map<String, Object> inputs2 = Map.of(
+					"input", "我叫什么名字？",
 					"messages", List.of(new UserMessage("我叫什么名字？")));
 			List<NodeOutput> outputs2 = compiledGraph.stream(inputs2, config).collectList().block();
 			assertNotNull(outputs2, "Second stream outputs should not be null");
 			assertFalse(outputs2.isEmpty(), "Second stream should emit at least one output");
 
-			// Verify MemorySaver checkpoint + ReActAgent Session: final state has conversation from both turns
-			// MemorySaver restores graph messages; Session restores ReActAgent memory. Without either, second
-			// call would only have [user2, assistant2] = 2 messages. With both: [user1, asst1, user2, asst2] = 4+.
+			// Graph history contains only the two user/assistant pairs.
 			Optional<NodeOutput> lastOutput = outputs2.stream().reduce((a, b) -> b);
 			assertTrue(lastOutput.isPresent(), "Should have last output from second stream");
 			OverAllState finalState = lastOutput.get().state();
@@ -722,9 +709,7 @@ class AgentScopeAgentTest {
 			assertTrue(finalState.value("messages").isPresent(), "Final state should contain messages");
 			@SuppressWarnings("unchecked")
 			List<Message> messages = (List<Message>) finalState.value("messages").get();
-			assertEquals(4, messages.size(),
-					"Checkpoint should restore first turn; expect 4 messages (user1, asst1, user2, asst2), got: "
-							+ messages.size());
+			assertEquals(4, messages.size(), "Each turn should add exactly one user message and one reply");
 			assertInstanceOf(UserMessage.class, messages.get(0));
 			assertInstanceOf(AssistantMessage.class, messages.get(1));
 			assertInstanceOf(UserMessage.class, messages.get(2));

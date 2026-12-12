@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.examples.multiagents.agentscope;
 
+import com.alibaba.cloud.ai.examples.multiagents.agentscope.state.AgentScopeStateConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -42,6 +43,8 @@ public class AgentScopeHandoffsRunner implements ApplicationRunner {
 		String query = "Hi, I'm having trouble with my account login. Can you help?";
 		log.info("Query: {}", query);
 		AgentScopeHandoffsService.AgentScopeHandoffsResult result = service.run(query);
+		log.info("Active agent: {}", result.state().value(AgentScopeStateConstants.ACTIVE_AGENT)
+				.orElse(AgentScopeStateConstants.SALES_AGENT));
 		log.info("Response messages:");
 		result.messages().forEach(msg -> log.info("  [{}] {}", msg.getMessageType(), msg.getText()));
 	}

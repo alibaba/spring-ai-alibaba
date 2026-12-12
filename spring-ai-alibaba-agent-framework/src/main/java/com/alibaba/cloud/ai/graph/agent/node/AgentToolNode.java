@@ -596,7 +596,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			}
 			var continuation = execution.continuations().continuation(dispatch.key(), req.getToolName(), req.getArguments());
 			ToolCallback toolCallback = execution.resolve().apply(req.getToolName());
-			if (continuation != null && !AgentTool.isAgentTool(toolCallback)) {
+			if (continuation != null && !AgentTool.isAgentTool(toolCallback) && !(toolCallback instanceof AgentTool.Resumable)) {
 				throw new IllegalStateException("Paused agent tool '" + req.getToolName() + "' is unavailable");
 			}
 
@@ -695,7 +695,13 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		// Execute the chained handler
 		try {
-			var response = chainedHandler.call(request);
+			var saved = execution.continuations().pending().get(dispatch.key());
+			// A resumable callback has already passed the interceptor chain. Restore its
+			// exact dispatch instead of rewriting arguments or repeating effects.
+			var response = saved != null && execution.resolve().apply(saved.toolName()) instanceof AgentTool.Resumable
+					? baseHandler.call(ToolCallRequest.builder(request).toolName(saved.toolName())
+							.arguments(saved.arguments()).build())
+					: chainedHandler.call(request);
 			if (pause.get() == null) {
 				if (response.isError()) {
 					extraStateFromToolCall.clear();

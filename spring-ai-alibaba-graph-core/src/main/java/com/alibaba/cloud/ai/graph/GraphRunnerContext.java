@@ -165,6 +165,15 @@ public class GraphRunnerContext {
 				.orElseThrow(() -> new IllegalStateException("Resume request without a configured checkpoint saver!"));
 		var checkpoint = compiledGraph.loadCheckpoint(saver, config).map(compiledGraph::restoreCheckpoint)
 			.orElseThrow(() -> new IllegalStateException("Resume request without a valid checkpoint!"));
+		config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
+				.filter(RunnableConfig.ResumeIfPending.class::isInstance)
+				.map(RunnableConfig.ResumeIfPending.class::cast).ifPresent(expected -> {
+					if (END.equals(checkpoint.getNextNodeId()) || savedInterruption(checkpoint,
+							() -> new OverAllState(checkpoint.getState()))
+							.filter(pause -> matchesInterruption(pause, expected.interruptionId())).isEmpty()) {
+						throw new IllegalArgumentException("No pending interruption with ID '" + expected.interruptionId() + "'");
+					}
+				});
 		var feedbackId = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
 				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast)
 				.flatMap(InterruptionMetadata::interruptionId);

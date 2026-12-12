@@ -17,12 +17,14 @@
 package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.exception.Errors;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -43,6 +45,10 @@ public class Node {
 	public interface ActionFactory {
 
 		AsyncNodeActionWithConfig apply(CompileConfig config) throws GraphStateException;
+
+		/** Validate requirements before any upstream action can execute, including inlined graphs. */
+		default void validateConfiguration(CompileConfig config, Map<String, KeyStrategy> strategies) {
+		}
 
 	}
 

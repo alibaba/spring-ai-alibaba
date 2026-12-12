@@ -16,31 +16,51 @@
 package com.alibaba.cloud.ai.examples.multiagents.agentscope.tools;
 
 import com.alibaba.cloud.ai.examples.multiagents.agentscope.state.AgentScopeStateConstants;
+import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.metadata.ToolMetadata;
 
 /**
  * Handoff tool for the sales agent: transfers the conversation to the support agent.
  * Updates {@code active_agent} so the parent graph routes to the support agent.
  * Uses {@code returnDirect=true} so the agent exits immediately after the tool.
  */
-public final class TransferToSupportTool {
+public final class TransferToSupportTool implements StateAwareToolCallback {
 
 	public static final TransferToSupportTool INSTANCE = new TransferToSupportTool();
 
 	private TransferToSupportTool() {
 	}
 
-	@Tool(
-			name = "transfer_to_support",
-			description = "Transfer the conversation to the support agent. Use when the customer asks about technical issues, troubleshooting, or account problems.",
-			returnDirect = true)
+	@Override
+	public ToolDefinition getToolDefinition() {
+		// Spring AI and AgentScope use different JSON Schema generators. This tool takes no arguments.
+		return ToolDefinition.builder().name("transfer_to_support")
+				.description("Transfer technical issues, troubleshooting or account problems to the support agent.")
+				.inputSchema("{\"type\":\"object\",\"properties\":{}}").build();
+	}
+
+	@Override
+	public ToolMetadata getToolMetadata() {
+		return ToolMetadata.builder().returnDirect(true).build();
+	}
+
+	@Override
+	public String call(String arguments) {
+		throw new IllegalStateException("A graph ToolContext is required to transfer to support");
+	}
+
+	@Override
+	public String call(String arguments, ToolContext toolContext) {
+		return transferToSupport(toolContext);
+	}
+
 	public String transferToSupport(ToolContext toolContext) {
-		ToolContextHelper.getStateForUpdate(toolContext).ifPresent(update ->
-				update.put(AgentScopeStateConstants.ACTIVE_AGENT, AgentScopeStateConstants.SUPPORT_AGENT));
+		ToolContextHelper.getStateForUpdate(toolContext).orElseThrow()
+				.put(AgentScopeStateConstants.ACTIVE_AGENT, AgentScopeStateConstants.SUPPORT_AGENT);
 		return "Transferred to support agent from sales agent.";
 	}
 
@@ -48,6 +68,6 @@ public final class TransferToSupportTool {
 	 * Returns the tool callback for use by the sales agent (sales → support handoff).
 	 */
 	public static ToolCallback[] tool() {
-		return ToolCallbacks.from(INSTANCE);
+		return new ToolCallback[] { INSTANCE };
 	}
 }
