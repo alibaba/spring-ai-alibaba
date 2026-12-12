@@ -42,14 +42,25 @@ public class PIIDetectors {
 	 * Where a URL starts. The rest of the URL is scanned by {@link #urlEnd}, not matched
 	 * by a regex: Java matches a repeated group recursively, so a long host or query
 	 * overflowed the stack, and a greedy match that is cut back afterwards rescans the
-	 * rest of the text for every URL in it.
+	 * rest of the text for every URL in it. The scheme must not follow an ASCII letter or
+	 * digit. A word boundary would not do: '_' is a word character, and so is every
+	 * non-ASCII letter before JDK 19, so the URL in "__https://example.com__" or directly
+	 * after a CJK word would not be found.
 	 */
-	private static final Pattern URL_START = Pattern.compile("\\bhttps?://");
+	private static final Pattern URL_START = Pattern.compile("(?<![A-Za-z0-9])https?://");
 
 	/** Characters that cannot appear unescaped in a URL. */
 	private static final String URL_STOP_CHARACTERS = "\"'<>`{}|\\^";
 
 	private static final String URL_TRAILING_PUNCTUATION = ".,;:!?";
+
+	/** Markdown emphasis ('*', '_') and strikethrough ('~') delimiter characters. */
+	private static final String EMPHASIS_DELIMITERS = "*_~";
+
+	/** The longest emphasis run, "***" or "___" for bold italic. */
+	private static final int MAX_EMPHASIS_RUN = 3;
+
+	private static final int STRIKETHROUGH_RUN = 2;
 
 	public static PIIDetector emailDetector() {
 		return content -> {
@@ -114,7 +125,7 @@ public class PIIDetectors {
 			Matcher matcher = URL_START.matcher(content);
 			int from = 0;
 			while (from < content.length() && matcher.find(from)) {
-				int end = urlEnd(content, matcher.end());
+				int end = urlEnd(content, matcher.start(), matcher.end());
 				if (end < 0) {
 					from = matcher.end();
 					continue;
@@ -128,7 +139,8 @@ public class PIIDetectors {
 	}
 
 	/**
-	 * Where the URL whose host starts at {@code hostStart} ends, or -1 if there is no host.
+	 * Where the URL that starts at {@code urlStart} and whose host starts at
+	 * {@code hostStart} ends, or -1 if there is no host.
 	 * <ul>
 	 * <li>The host is two or more labels of letters (any script), digits, marks, '_' and
 	 * '-', joined by single dots, then an optional port.</li>
@@ -140,13 +152,33 @@ public class PIIDetectors {
 	 * <li>A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside
 	 * the URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
 	 * parentheses ends before the closing bracket.</li>
+	 * <li>A URL that directly follows a Markdown emphasis or strikethrough run (see
+	 * {@link #openingEmphasisRun}), as in {@code **https://example.com/docs**:next}, ends
+	 * before the first run of the same character that is at least as long, so that the
+	 * closing delimiter and the text after it are kept. A shorter run, or a run followed by
+	 * an ASCII letter or digit, is part of the URL: {@code **.../a*b**},
+	 * {@code *.../a*b*} and {@code _.../snake_case_} all end before the last run. Without
+	 * an opening run, '*', '_' and '~' are ordinary URL characters, because cutting the
+	 * URL there would leave the rest of it in the clear.</li>
 	 * <li>Trailing sentence punctuation is not part of the URL.</li>
 	 * </ul>
 	 */
-	private static int urlEnd(String text, int hostStart) {
+	private static int urlEnd(String text, int urlStart, int hostStart) {
 		int end = hostEnd(text, hostStart);
 		if (end < 0) {
 			return -1;
+		}
+		int emphasisRun = openingEmphasisRun(text, urlStart);
+		char emphasis = emphasisRun > 0 ? text.charAt(urlStart - 1) : 0;
+		if (emphasis == '_') {
+			// '_' is also a host character, so the run that closes a bare host is at its end.
+			int closingRun = end;
+			while (closingRun > hostStart && text.charAt(closingRun - 1) == '_') {
+				closingRun--;
+			}
+			if (end - closingRun >= emphasisRun) {
+				return closingRun;
+			}
 		}
 		if (end + 1 < text.length() && text.charAt(end) == ':' && isAsciiDigit(text.charAt(end + 1))) {
 			end++;
@@ -163,6 +195,19 @@ public class PIIDetectors {
 				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0
 						|| isNonAsciiPunctuation(c)) {
 					break;
+				}
+				if (emphasisRun > 0 && c == emphasis) {
+					// Take the whole run at once, so that every character is read only once.
+					int runEnd = end + 1;
+					while (runEnd < text.length() && text.charAt(runEnd) == emphasis) {
+						runEnd++;
+					}
+					if (runEnd - end >= emphasisRun
+							&& (runEnd == text.length() || !isAsciiLetterOrDigit(text.charAt(runEnd)))) {
+						break;
+					}
+					end = runEnd;
+					continue;
 				}
 				if (c == '(') {
 					openParens++;
@@ -189,6 +234,32 @@ public class PIIDetectors {
 			end--;
 		}
 		return end;
+	}
+
+	/**
+	 * Length of the Markdown emphasis or strikethrough run that opens directly before
+	 * {@code urlStart}: 1 to 3 for '*' or '_', 2 for '~', or 0 if there is none. A run that
+	 * follows an ASCII letter or digit is not emphasis but a product or part of a name, as
+	 * in "2*https://example.com/a*b" or "snake_https://example.com". Only the few
+	 * characters before the URL are read.
+	 */
+	private static int openingEmphasisRun(String text, int urlStart) {
+		if (urlStart == 0 || EMPHASIS_DELIMITERS.indexOf(text.charAt(urlStart - 1)) < 0) {
+			return 0;
+		}
+		char delimiter = text.charAt(urlStart - 1);
+		int runStart = urlStart - 1;
+		while (runStart > 0 && urlStart - runStart < MAX_EMPHASIS_RUN && text.charAt(runStart - 1) == delimiter) {
+			runStart--;
+		}
+		if (runStart > 0 && isAsciiLetterOrDigit(text.charAt(runStart - 1))) {
+			return 0;
+		}
+		int length = urlStart - runStart;
+		if (delimiter == '~') {
+			return length >= STRIKETHROUGH_RUN ? STRIKETHROUGH_RUN : 0;
+		}
+		return length;
 	}
 
 	/**
@@ -246,6 +317,10 @@ public class PIIDetectors {
 
 	private static boolean isAsciiDigit(char c) {
 		return c >= '0' && c <= '9';
+	}
+
+	private static boolean isAsciiLetterOrDigit(char c) {
+		return isAsciiDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 	}
 
 	public static PIIDetector regexDetector(String type, String pattern) {

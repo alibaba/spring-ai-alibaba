@@ -100,6 +100,27 @@ class PIIMessagePartsTest {
 	}
 
 	@Test
+	void keepsTheClosingEmphasisAndTheTextAfterARedactedUrl() {
+		assertEquals(List.of(TextPart.of("**[REDACTED_URL]**:please continue")),
+				redactUrls("**https://example.com/docs**:please continue"));
+	}
+
+	@Test
+	void redactsAnUnwrappedUrlWithAnAsteriskInFull() {
+		assertEquals(List.of(TextPart.of("see [REDACTED_URL] now")), redactUrls("see https://example.com/a*b now"));
+	}
+
+	private static List<?> redactUrls(String text) {
+		var user = UserMessage.builder().parts(List.of(TextPart.of(text))).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
+
+		var state = new OverAllState(Map.of("messages", List.of(user)));
+		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
+		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
+		return assertInstanceOf(UserMessage.class, messages.get(0)).getParts();
+	}
+
+	@Test
 	void keepsAssistantReasoningAndTheSignedToolCallDuringOutputRedaction() {
 		var reasoning = ReasoningPart.of("thinking");
 		var signed = new ToolCallPart(new AssistantMessage.ToolCall("c", "function", "lookup", "{}"),

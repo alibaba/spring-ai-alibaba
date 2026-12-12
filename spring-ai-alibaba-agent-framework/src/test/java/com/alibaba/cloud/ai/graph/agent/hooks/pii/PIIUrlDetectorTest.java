@@ -147,7 +147,70 @@ class PIIUrlDetectorTest {
 				Arguments.of("搜索 https://example.com/search?q=1&lang=zh。然后翻页",
 						"https://example.com/search?q=1&lang=zh"),
 				Arguments.of("见 https://example.com/docs#安装，下一步", "https://example.com/docs#安装"),
-				Arguments.of("维基 https://zh.wikipedia.org/wiki/北京。下一段", "https://zh.wikipedia.org/wiki/北京"));
+				Arguments.of("维基 https://zh.wikipedia.org/wiki/北京。下一段", "https://zh.wikipedia.org/wiki/北京"),
+				// No space before the URL either.
+				Arguments.of("访问https://example.com/docs。请继续", "https://example.com/docs"));
+	}
+
+	/**
+	 * A URL wrapped in Markdown emphasis ends before the closing delimiter, or redacting it
+	 * removes that delimiter and the text that follows it without a space.
+	 */
+	@ParameterizedTest
+	@MethodSource("urlsInEmphasis")
+	void endsBeforeTheClosingEmphasisDelimiter(String text, String expectedUrl) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(List.of(expectedUrl), matches.stream().map(match -> match.value).toList());
+	}
+
+	static Stream<Arguments> urlsInEmphasis() {
+		return Stream.of(
+				Arguments.of("**https://example.com/docs**:please continue", "https://example.com/docs"),
+				Arguments.of("**https://example.com/docs** more", "https://example.com/docs"),
+				Arguments.of("*https://example.com/docs*, then more", "https://example.com/docs"),
+				Arguments.of("***https://example.com/docs***", "https://example.com/docs"),
+				Arguments.of("__https://example.com/docs__ more", "https://example.com/docs"),
+				Arguments.of("~~https://example.com/old~~ has moved", "https://example.com/old"),
+				Arguments.of("**https://example.com/docs?x=1**.", "https://example.com/docs?x=1"),
+				Arguments.of("**https://example.com/docs.**", "https://example.com/docs"),
+				Arguments.of("请看**https://example.com/docs**然后继续", "https://example.com/docs"),
+				// A bare host takes '_' as a host character, a port or a path does not.
+				Arguments.of("__https://example.com__", "https://example.com"),
+				Arguments.of("_https://example.com_ and more", "https://example.com"),
+				Arguments.of("**https://example.com:8443**:please", "https://example.com:8443"),
+				// A shorter run than the opening one is a literal character.
+				Arguments.of("**https://example.com/a*b**", "https://example.com/a*b"),
+				Arguments.of("__https://example.com/a_b__", "https://example.com/a_b"),
+				Arguments.of("~~https://example.com/~user/old~~", "https://example.com/~user/old"),
+				// So is a run followed by an ASCII letter or digit.
+				Arguments.of("*https://example.com/a*b*", "https://example.com/a*b"),
+				Arguments.of("_https://example.com/snake_case_page_ is here", "https://example.com/snake_case_page"));
+	}
+
+	/**
+	 * Outside emphasis, '*', '_' and '~' are ordinary URL characters: cutting the URL there
+	 * would leave the rest of its path or query in the text.
+	 */
+	@ParameterizedTest
+	@MethodSource("urlsOutsideEmphasis")
+	void keepsEmphasisCharactersInAnUnwrappedUrl(String text, String expectedUrl) {
+		List<PIIMatch> matches = PIIDetectors.urlDetector().detect(text);
+
+		assertEquals(List.of(expectedUrl), matches.stream().map(match -> match.value).toList());
+	}
+
+	static Stream<Arguments> urlsOutsideEmphasis() {
+		return Stream.of(Arguments.of("see https://example.com/a*b now", "https://example.com/a*b"),
+				Arguments.of("https://example.com/snake_case_page", "https://example.com/snake_case_page"),
+				Arguments.of("https://example.com/~user", "https://example.com/~user"),
+				Arguments.of("https://example.com/search?q=** next", "https://example.com/search?q=**"),
+				Arguments.of("* https://example.com/a*b", "https://example.com/a*b"),
+				// One '~' is not strikethrough.
+				Arguments.of("~https://example.com/~user~", "https://example.com/~user~"),
+				// A run after an ASCII letter or digit is a product or part of a name, not emphasis.
+				Arguments.of("2*https://example.com/a*b", "https://example.com/a*b"),
+				Arguments.of("snake_https://example.com/a_b_", "https://example.com/a_b_"));
 	}
 
 	/**
