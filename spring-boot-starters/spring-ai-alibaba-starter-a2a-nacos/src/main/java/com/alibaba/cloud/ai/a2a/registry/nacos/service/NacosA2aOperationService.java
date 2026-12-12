@@ -19,6 +19,9 @@ package com.alibaba.cloud.ai.a2a.registry.nacos.service;
 import java.net.URI;
 
 import com.alibaba.cloud.ai.a2a.autoconfigure.A2aServerProperties;
+import com.alibaba.cloud.ai.a2a.core.route.MultiAgentJsonRpcRouterProvider;
+import com.alibaba.cloud.ai.a2a.core.route.MultiAgentRequestRouter;
+import com.alibaba.cloud.ai.a2a.core.server.JsonRpcA2aRequestHandler;
 import com.alibaba.cloud.ai.a2a.registry.nacos.properties.NacosA2aProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.register.NacosA2aRegistryProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.utils.AgentCardConverterUtil;
@@ -32,6 +35,7 @@ import com.alibaba.nacos.api.exception.runtime.NacosRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.StringUtils;
+import org.springframework.web.util.UriComponentsBuilder;
 
 /**
  * Nacos operation service for A2A.
@@ -50,7 +54,7 @@ public class NacosA2aOperationService {
 
 	private final NacosA2aRegistryProperties nacosA2aRegistryProperties;
 
-	private final boolean multiAgentMode;
+	private final MultiAgentRequestRouter multiAgentRequestRouter;
 
 	/**
 	 * Create a service for single-agent mode, where the agent is served on the configured
@@ -58,29 +62,30 @@ public class NacosA2aOperationService {
 	 */
 	public NacosA2aOperationService(A2aService a2aService, NacosA2aProperties nacosA2aProperties,
 			A2aServerProperties a2aServerProperties, NacosA2aRegistryProperties nacosA2aRegistryProperties) {
-		this(a2aService, nacosA2aProperties, a2aServerProperties, nacosA2aRegistryProperties, false);
+		this(a2aService, nacosA2aProperties, a2aServerProperties, nacosA2aRegistryProperties, null);
 	}
 
 	/**
 	 * Create a service for single-agent or multi-agent mode.
-	 * @param multiAgentMode whether each agent is served on its own path, taken from the
-	 * agent card URL, instead of the single configured {@code messageUrl}
+	 * @param multiAgentRequestRouter the router of multi-agent mode, in which each agent
+	 * is served on its own path instead of the single configured {@code messageUrl};
+	 * {@code null} in single-agent mode
 	 */
 	public NacosA2aOperationService(A2aService a2aService, NacosA2aProperties nacosA2aProperties,
 			A2aServerProperties a2aServerProperties, NacosA2aRegistryProperties nacosA2aRegistryProperties,
-			boolean multiAgentMode) {
+			MultiAgentRequestRouter multiAgentRequestRouter) {
 		this.a2aService = a2aService;
 		this.nacosA2aProperties = nacosA2aProperties;
 		this.a2aServerProperties = a2aServerProperties;
 		this.nacosA2aRegistryProperties = nacosA2aRegistryProperties;
-		this.multiAgentMode = multiAgentMode;
+		this.multiAgentRequestRouter = multiAgentRequestRouter;
 	}
 
 	public void registerAgent(io.a2a.spec.AgentCard agentCard) {
 		AgentCard nacosAgentCard = AgentCardConverterUtil.convertToNacosAgentCard(agentCard);
 		try {
 			tryReleaseAgentCard(nacosAgentCard);
-			registerEndpoint(nacosAgentCard);
+			registerEndpoint(nacosAgentCard, resolveEndpointPath(agentCard));
 		}
 		catch (NacosException e) {
 			LOGGER.error("Register agent card {} to Nacos failed,", agentCard.name(), e);
@@ -97,10 +102,10 @@ public class NacosA2aOperationService {
 				nacosA2aProperties.getNamespace());
 	}
 
-	private void registerEndpoint(AgentCard agentCard) throws NacosException {
+	private void registerEndpoint(AgentCard agentCard, String path) throws NacosException {
 		AgentEndpoint endpoint = new AgentEndpoint();
 		endpoint.setVersion(agentCard.getVersion());
-		endpoint.setPath(resolveEndpointPath(agentCard));
+		endpoint.setPath(path);
 		endpoint.setTransport(agentCard.getPreferredTransport());
 		endpoint.setAddress(a2aServerProperties.getAddress());
 		endpoint.setPort(a2aServerProperties.getPort());
@@ -109,15 +114,54 @@ public class NacosA2aOperationService {
 
 	/**
 	 * The endpoint is registered with this service's own address and port, so its path
-	 * must be the route served locally. A single agent is served on the configured
-	 * {@code messageUrl}, whatever public URL its card advertises (e.g. a gateway). In
-	 * multi-agent mode each agent has its own route, which is the path of its card URL.
+	 * must be the route served locally, whatever public URL the card advertises (e.g. a
+	 * gateway). A single agent is served on the configured {@code messageUrl}. In
+	 * multi-agent mode each agent is served on the multi-agent message route of the key
+	 * its handler is registered under.
 	 */
-	private String resolveEndpointPath(AgentCard agentCard) {
-		if (!multiAgentMode) {
+	private String resolveEndpointPath(io.a2a.spec.AgentCard agentCard) {
+		if (multiAgentRequestRouter == null) {
 			return a2aServerProperties.getMessageUrl();
 		}
-		String url = agentCard.getUrl();
+		String agentKey = findLocalAgentKey(agentCard);
+		if (agentKey != null) {
+			// Expand the route template of the router itself; the key is encoded as one
+			// path segment, the form in which a request has to carry it.
+			return UriComponentsBuilder.fromPath(MultiAgentJsonRpcRouterProvider.MULTI_AGENT_MESSAGE_URL)
+				.encode()
+				.buildAndExpand(agentKey)
+				.getPath();
+		}
+		LOGGER.warn("Agent card {} is not served by a local multi-agent handler, registering the path of its URL",
+				agentCard.name());
+		return resolveCardUrlPath(agentCard.url());
+	}
+
+	/**
+	 * Find the key under which the multi-agent router serves the given card. The card
+	 * instance itself is preferred, so that agents sharing a name keep their own route;
+	 * a card with the same name is accepted otherwise.
+	 * @return the agent key, or {@code null} if no local handler serves the card
+	 */
+	private String findLocalAgentKey(io.a2a.spec.AgentCard agentCard) {
+		String sameNameKey = null;
+		for (String agentKey : multiAgentRequestRouter.getAgentNames()) {
+			JsonRpcA2aRequestHandler handler = multiAgentRequestRouter.getHandler(agentKey);
+			io.a2a.spec.AgentCard servedCard = handler != null ? handler.getAgentCard() : null;
+			if (servedCard == null) {
+				continue;
+			}
+			if (servedCard == agentCard) {
+				return agentKey;
+			}
+			if (sameNameKey == null && servedCard.name().equals(agentCard.name())) {
+				sameNameKey = agentKey;
+			}
+		}
+		return sameNameKey;
+	}
+
+	private String resolveCardUrlPath(String url) {
 		if (StringUtils.hasText(url)) {
 			try {
 				String path = URI.create(url).getRawPath();

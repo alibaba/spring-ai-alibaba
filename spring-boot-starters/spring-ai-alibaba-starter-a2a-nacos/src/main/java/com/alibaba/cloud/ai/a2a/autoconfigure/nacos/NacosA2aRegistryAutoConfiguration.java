@@ -63,9 +63,8 @@ public class NacosA2aRegistryAutoConfiguration {
 			ObjectProvider<MultiAgentRequestRouter> multiAgentRequestRouter) {
 		// The single-agent router on messageUrl is only created when no multi-agent router
 		// exists, so the same bean decides which local path is registered.
-		boolean multiAgentMode = multiAgentRequestRouter.getIfAvailable() != null;
 		return new NacosA2aOperationService(a2aService, nacosA2aProperties, a2aServerProperties,
-				nacosA2aRegistryProperties, multiAgentMode);
+				nacosA2aRegistryProperties, multiAgentRequestRouter.getIfAvailable());
 	}
 
 	@Bean
