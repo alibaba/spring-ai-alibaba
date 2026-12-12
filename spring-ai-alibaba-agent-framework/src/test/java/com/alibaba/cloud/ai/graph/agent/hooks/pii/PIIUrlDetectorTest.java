@@ -15,11 +15,19 @@
  */
 package com.alibaba.cloud.ai.graph.agent.hooks.pii;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.hook.messages.MessagesModelHook;
+import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIDetectionHook;
 import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIDetectors;
 import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIMatch;
+import com.alibaba.cloud.ai.graph.agent.hook.pii.PIIType;
+import com.alibaba.cloud.ai.graph.agent.hook.pii.RedactionStrategy;
+import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -28,6 +36,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.TextPart;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -245,6 +255,136 @@ class PIIUrlDetectorTest {
 	}
 
 	/**
+	 * Each input with the text that redaction through {@link PIIDetectionHook} leaves, so
+	 * that a change to one rule is checked against all of them. {@code [URL]} stands for
+	 * {@code [REDACTED_URL]}.
+	 */
+	@ParameterizedTest
+	@MethodSource("redactions")
+	void redactsEachUrlAndKeepsTheTextAroundIt(String text, String expected) {
+		assertEquals(expected.replace("[URL]", "[REDACTED_URL]"), redact(text));
+	}
+
+	static Stream<Arguments> redactions() {
+		return Stream.of(
+				// The whole URL, query and fragment included.
+				Arguments.of("See https://example.com/reset?token=abc123&user=alice now", "See [URL] now"),
+				Arguments.of("Key: https://api.example.com?key=SECRET.", "Key: [URL]."),
+				Arguments.of("Call https://api.example.com:8443/v1/items#top today", "Call [URL] today"),
+				Arguments.of("(docs at https://example.com/docs)", "(docs at [URL])"),
+				Arguments.of("Home page: http://example.com", "Home page: [URL]"),
+				Arguments.of("Home page: https://example.com/, thanks", "Home page: [URL], thanks"),
+				Arguments.of("https://a.test/x https://b.test/y", "[URL] [URL]"),
+				// Quotes, markup and brackets.
+				Arguments.of("{\"url\":\"https://example.com/reset?token=x\",\"role\":\"admin\"}",
+						"{\"url\":\"[URL]\",\"role\":\"admin\"}"),
+				Arguments.of("{'url': 'https://example.com/a?k=1', 'role': 'admin'}", "{'url': '[URL]', 'role': 'admin'}"),
+				Arguments.of("<a href=\"https://example.com/p?q=1\">link</a>", "<a href=\"[URL]\">link</a>"),
+				Arguments.of("<https://example.com/x?y=1>", "<[URL]>"),
+				Arguments.of("Run `curl https://example.com/cmd?x=1` first", "Run `curl [URL]` first"),
+				Arguments.of("[a](https://a.test/x)[b](https://b.test/y)", "[a]([URL])[b]([URL])"),
+				Arguments.of("![i](https://a.test/p.png)(note)", "![i]([URL])(note)"),
+				Arguments.of("[Java](https://en.wikipedia.org/wiki/Java_(programming_language))", "[Java]([URL])"),
+				Arguments.of("See https://en.wikipedia.org/wiki/Java_(programming_language).", "See [URL]."),
+				Arguments.of("[ids](https://example.com/q?ids[]=1&ids[]=2)", "[ids]([URL])"),
+				// Unicode spaces and control characters.
+				Arguments.of("https://example.com/x role=admin", "[URL] role=admin"),
+				Arguments.of("https://example.com/x role=admin", "[URL] role=admin"),
+				Arguments.of("https://example.com/x　role=admin", "[URL]　role=admin"),
+				Arguments.of("https://example.com/x\tnext", "[URL]\tnext"),
+				Arguments.of("See https://example.com/docs\u001b[0m:please continue", "See [URL]\u001b[0m:please continue"),
+				Arguments.of("See https://example.com\u001b[0m:please continue", "See [URL]\u001b[0m:please continue"),
+				Arguments.of("https://example.com/a\u007fb", "[URL]\u007fb"),
+				// Non-ASCII punctuation.
+				Arguments.of("访问 https://example.com/docs。请继续下一步。", "访问 [URL]。请继续下一步。"),
+				Arguments.of("打开 https://example.com/login，然后输入工号", "打开 [URL]，然后输入工号"),
+				Arguments.of("参考 https://example.com/a?x=1、文档和手册", "参考 [URL]、文档和手册"),
+				Arguments.of("快看 https://example.com/new！很有用", "快看 [URL]！很有用"),
+				Arguments.of("是 https://example.com/faq?id=7？对吗", "是 [URL]？对吗"),
+				Arguments.of("主站 https://example.com/home；备用站点见下", "主站 [URL]；备用站点见下"),
+				Arguments.of("https://example.com/login?next=/home：请用工号登录", "[URL]：请用工号登录"),
+				Arguments.of("（https://example.com/docs）里有说明", "（[URL]）里有说明"),
+				Arguments.of("见「https://example.com/guide」一节", "见「[URL]」一节"),
+				Arguments.of("他说“https://example.com/share?id=42”就是链接", "他说“[URL]”就是链接"),
+				Arguments.of("详见 https://example.com/docs…稍后再看", "详见 [URL]…稍后再看"),
+				Arguments.of("链接 https://example.com/docs—请勿外传", "链接 [URL]—请勿外传"),
+				Arguments.of("https://example.com。请继续", "[URL]。请继续"),
+				Arguments.of("搜索 https://example.com/search?q=1&lang=zh。然后翻页", "搜索 [URL]。然后翻页"),
+				Arguments.of("见 https://example.com/docs#安装，下一步", "见 [URL]，下一步"),
+				Arguments.of("维基 https://zh.wikipedia.org/wiki/北京。下一段", "维基 [URL]。下一段"),
+				Arguments.of("访问https://example.com/docs。请继续", "访问[URL]。请继续"),
+				// A bare host directly followed by CJK, kana or Hangul letters.
+				Arguments.of("请访问https://example.com获取更多信息", "请访问[URL]获取更多信息"),
+				Arguments.of("詳細はhttps://example.comをご覧ください", "詳細は[URL]をご覧ください"),
+				Arguments.of("https://example.com에서 확인하세요", "[URL]에서 확인하세요"),
+				Arguments.of("日志在https://192.168.0.1获取", "日志在[URL]获取"),
+				Arguments.of("https://例え.jpをご覧ください", "[URL]をご覧ください"),
+				Arguments.of("__https://example.com__获取", "__[URL]__获取"),
+				Arguments.of("请访问https://example.com获取. Then", "请访问[URL]获取. Then"),
+				// Internationalized hosts are matched in full.
+				Arguments.of("https://例え.jp/パス", "[URL]"),
+				Arguments.of("https://bücher.example/", "[URL]"),
+				Arguments.of("https://example.vermögensberater", "[URL]"),
+				Arguments.of("Visit https://www.müller.de/kontakt today", "Visit [URL] today"),
+				Arguments.of("https://abc中文.cn/x 好", "[URL] 好"),
+				Arguments.of("See https://example.com...please retry", "See [URL]...please retry"),
+				Arguments.of("Is it https://example.com?", "Is it [URL]?"),
+				// A path takes the CJK text after it: unescaped non-ASCII paths are common.
+				Arguments.of("详见https://example.com/docs里的说明", "详见[URL]"),
+				// Markdown emphasis around the URL.
+				Arguments.of("**https://example.com/docs**:please continue", "**[URL]**:please continue"),
+				Arguments.of("**https://example.com/docs** more", "**[URL]** more"),
+				Arguments.of("**https://example.com/docs**", "**[URL]**"),
+				Arguments.of("**https://example.com/docs**, then more", "**[URL]**, then more"),
+				Arguments.of("**https://example.com/docs**. Next", "**[URL]**. Next"),
+				Arguments.of("*https://example.com/docs*, then more", "*[URL]*, then more"),
+				Arguments.of("***https://example.com/docs***", "***[URL]***"),
+				Arguments.of("__https://example.com/docs__ more", "__[URL]__ more"),
+				Arguments.of("~~https://example.com/old~~ has moved", "~~[URL]~~ has moved"),
+				Arguments.of("**https://example.com/docs?x=1**.", "**[URL]**."),
+				Arguments.of("**https://example.com/docs.**", "**[URL].**"),
+				Arguments.of("请看**https://example.com/docs**然后继续", "请看**[URL]**然后继续"),
+				Arguments.of("__https://example.com__", "__[URL]__"),
+				Arguments.of("_https://example.com_ and more", "_[URL]_ and more"),
+				Arguments.of("**https://example.com:8443**:please", "**[URL]**:please"),
+				Arguments.of("**https://example.com/a*b**", "**[URL]**"),
+				Arguments.of("__https://example.com/a_b__", "__[URL]__"),
+				Arguments.of("~~https://example.com/~user/old~~", "~~[URL]~~"),
+				Arguments.of("*https://example.com/a*b*", "*[URL]*"),
+				Arguments.of("_https://example.com/snake_case_page_ is here", "_[URL]_ is here"),
+				// A run inside the URL that a URL character follows is part of the URL.
+				Arguments.of("_https://example.com/reset?token=abc_-def_ ok", "_[URL]_ ok"),
+				Arguments.of("_https://example.com/cb?state=abc_&token=SECRET_", "_[URL]_"),
+				Arguments.of("**URL:**https://example.com/files/**/a?token=SECRET", "**URL:**[URL]"),
+				Arguments.of("*https://example.com/files/*.txt?token=SECRET", "*[URL]"),
+				Arguments.of("_https://example.com/pkg/__init__.py_", "_[URL]_"),
+				// Without an opening run, '*', '_' and '~' are URL characters.
+				Arguments.of("see https://example.com/a*b now", "see [URL] now"),
+				Arguments.of("https://example.com/snake_case_page", "[URL]"),
+				Arguments.of("https://example.com/~user", "[URL]"),
+				Arguments.of("https://example.com/search?q=** next", "[URL] next"),
+				Arguments.of("* https://example.com/a*b", "* [URL]"),
+				Arguments.of("~https://example.com/~user~", "~[URL]"),
+				Arguments.of("2*https://example.com/a*b", "2*[URL]"),
+				Arguments.of("snake_https://example.com/a_b_", "snake_[URL]"),
+				// Known limits: the text is redacted with the URL rather than the URL cut short.
+				Arguments.of("**https://example.com/docs**and then", "**[URL] then"),
+				Arguments.of("**See https://example.com/docs**:please continue", "**See [URL] continue"),
+				Arguments.of("1,https://example.com/u/1,alice,admin", "1,[URL]"));
+	}
+
+	private static String redact(String text) {
+		var user = UserMessage.builder().parts(List.of(TextPart.of(text))).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
+		var updated = MessagesModelHook.beforeModelAction(hook)
+				.apply(new OverAllState(Map.of("messages", List.of(user))), RunnableConfig.builder().build()).join();
+		if (!(updated.get("messages") instanceof ReplaceAllWith<?> replaced)) {
+			return text;
+		}
+		return ((UserMessage) replaced.newValues().get(0)).getText();
+	}
+
+	/**
 	 * Each URL is scanned once: many URLs in one message must not make detection rescan
 	 * the rest of the message for every URL.
 	 */
@@ -257,6 +397,21 @@ class PIIUrlDetectorTest {
 
 		assertEquals(20_000, matches.size());
 		assertTrue(matches.stream().allMatch(match -> match.value.equals("https://example.com/x")));
+	}
+
+	/**
+	 * A host label that ends before the CJK text after it is still read only once, and so
+	 * is the text that the next search starts in.
+	 */
+	@Test
+	void findsManyHostsBeforeCjkTextInLinearTime() {
+		String text = ("请访问https://example.com" + "获取".repeat(20)).repeat(20_000);
+
+		List<PIIMatch> matches = assertTimeoutPreemptively(Duration.ofSeconds(5),
+				() -> PIIDetectors.urlDetector().detect(text));
+
+		assertEquals(20_000, matches.size());
+		assertTrue(matches.stream().allMatch(match -> match.value.equals("https://example.com")));
 	}
 
 	static Stream<String> longUrls() {

@@ -34,6 +34,7 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.messages.part.MediaPart;
+import org.springframework.ai.chat.messages.part.MessagePart;
 import org.springframework.ai.chat.messages.part.OpaquePayload;
 import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.messages.part.TextPart;
@@ -110,8 +111,53 @@ class PIIMessagePartsTest {
 		assertEquals(List.of(TextPart.of("see [REDACTED_URL] now")), redactUrls("see https://example.com/a*b now"));
 	}
 
+	/**
+	 * A URL at the end of one text part ends there: the next part is separate text, such
+	 * as the title of the next search hit, and must not lose its first word.
+	 */
+	@Test
+	void endsAUrlAtTheEndOfItsTextPart() {
+		assertEquals(List.of(TextPart.of("Title A\n[REDACTED_URL]"), TextPart.of("Title B\n[REDACTED_URL]")),
+				redactUrls(TextPart.of("Title A\nhttps://a.test/x"), TextPart.of("Title B\nhttps://b.test/y")));
+		assertEquals(List.of(TextPart.of("Docs: [REDACTED_URL]"), TextPart.of("请总结以上内容")),
+				redactUrls(TextPart.of("Docs: https://example.com/docs"), TextPart.of("请总结以上内容")));
+		assertEquals(List.of(TextPart.of("See [REDACTED_URL]"), TextPart.of("Title B")),
+				redactUrls(TextPart.of("See https://a.test"), TextPart.of("Title B")));
+		assertEquals(List.of(TextPart.of("[REDACTED_URL]"), TextPart.of("[REDACTED_URL]")),
+				redactUrls(TextPart.of("https://a.test/x"), TextPart.of("https://b.test/y")));
+	}
+
+	@Test
+	void endsAUrlAtTheEndOfItsToolResultItem() {
+		var result = new ToolResultPart("call", "search", List.of(TextPart.of("1. https://a.test/x"),
+				TextPart.of("2. https://b.test/y")), false, null, Map.of());
+		var tool = ToolResponseMessage.builder().results(List.of(result)).build();
+		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).applyToToolResults(true).build();
+
+		var state = new OverAllState(Map.of("messages", List.of(tool)));
+		var updated = MessagesModelHook.beforeModelAction(hook).apply(state, CONFIG).join();
+		var messages = assertInstanceOf(ReplaceAllWith.class, updated.get("messages")).newValues();
+
+		assertEquals(List.of(TextPart.of("1. [REDACTED_URL]"), TextPart.of("2. [REDACTED_URL]")),
+				assertInstanceOf(ToolResponseMessage.class, messages.get(0)).getResults().get(0).content());
+	}
+
+	/**
+	 * A URL split inside its host is not a URL in either part alone, so it is still found
+	 * in the joined text and redacted.
+	 */
+	@Test
+	void redactsAUrlSplitInsideItsHostAcrossTextParts() {
+		assertEquals(List.of(TextPart.of("Open [REDACTED_URL]"), IMAGE, TextPart.of(" now")),
+				redactUrls(TextPart.of("Open https://exa"), IMAGE, TextPart.of("mple.com/reset?token=S now")));
+	}
+
 	private static List<?> redactUrls(String text) {
-		var user = UserMessage.builder().parts(List.of(TextPart.of(text))).build();
+		return redactUrls(TextPart.of(text));
+	}
+
+	private static List<?> redactUrls(MessagePart... parts) {
+		var user = UserMessage.builder().parts(List.of(parts)).build();
 		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.REDACT).build();
 
 		var state = new OverAllState(Map.of("messages", List.of(user)));

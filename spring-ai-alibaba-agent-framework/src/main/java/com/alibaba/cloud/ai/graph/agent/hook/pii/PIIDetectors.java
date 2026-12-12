@@ -57,6 +57,9 @@ public class PIIDetectors {
 	/** Markdown emphasis ('*', '_') and strikethrough ('~') delimiter characters. */
 	private static final String EMPHASIS_DELIMITERS = "*_~";
 
+	/** Characters that join parts of a path or query, so an emphasis run before them is literal. */
+	private static final String URL_JOINING_CHARACTERS = "-/&=%+#@~$";
+
 	/** The longest emphasis run, "***" or "___" for bold italic. */
 	private static final int MAX_EMPHASIS_RUN = 3;
 
@@ -140,26 +143,33 @@ public class PIIDetectors {
 
 	/**
 	 * Where the URL that starts at {@code urlStart} and whose host starts at
-	 * {@code hostStart} ends, or -1 if there is no host.
+	 * {@code hostStart} ends, or -1 if there is no host. Where a rule is ambiguous, the
+	 * characters stay in the URL: redaction that leaves part of a URL, such as a token in
+	 * its query, in the clear is worse than redaction that also removes a few characters
+	 * next to it.
 	 * <ul>
 	 * <li>The host is two or more labels of letters (any script), digits, marks, '_' and
-	 * '-', joined by single dots, then an optional port.</li>
+	 * '-', joined by single dots, then an optional port. The last label ends before CJK,
+	 * kana or Hangul text that follows it without a space (see {@link #hostEnd}).</li>
 	 * <li>Path, query and fragment run up to whitespace (Unicode spaces included), a
-	 * character that cannot appear unescaped in a URL, or non-ASCII punctuation such as
-	 * '。', '，' or '」', so that a URL inside JSON, markup or CJK prose does not take the
-	 * text after it. Redacting only the host would leave tokens and keys in the query
-	 * string in the clear.</li>
+	 * control character, a character that cannot appear unescaped in a URL, or non-ASCII
+	 * punctuation such as '。', '，' or '」', so that a URL inside JSON, markup, terminal
+	 * output or CJK prose does not take the text after it. Redacting only the host would
+	 * leave tokens and keys in the query string in the clear. Non-ASCII letters are path
+	 * characters ({@code /wiki/北京}), so CJK text directly after a path, as in
+	 * {@code 详见https://example.com/docs里的说明}, is redacted with it.</li>
 	 * <li>A ')' or ']' belongs to the URL only when it closes a '(' or '[' opened inside
 	 * the URL (as in Wikipedia links or {@code ids[]=1}), so a URL in a Markdown link or in
 	 * parentheses ends before the closing bracket.</li>
 	 * <li>A URL that directly follows a Markdown emphasis or strikethrough run (see
 	 * {@link #openingEmphasisRun}), as in {@code **https://example.com/docs**:next}, ends
-	 * before the first run of the same character that is at least as long, so that the
-	 * closing delimiter and the text after it are kept. A shorter run, or a run followed by
-	 * an ASCII letter or digit, is part of the URL: {@code **.../a*b**},
-	 * {@code *.../a*b*} and {@code _.../snake_case_} all end before the last run. Without
-	 * an opening run, '*', '_' and '~' are ordinary URL characters, because cutting the
-	 * URL there would leave the rest of it in the clear.</li>
+	 * before the first run of the same character that is at least as long and is not
+	 * followed by a URL character (see {@link #continuesUrl}), so that the closing
+	 * delimiter and the text after it are kept. Other runs are part of the URL:
+	 * {@code **.../a*b**}, {@code *.../a*b*}, {@code _.../snake_case_},
+	 * {@code _...?token=abc_-def_} and {@code *.../files/*.txt*} all end before the last
+	 * run. Without an opening run, '*', '_' and '~' are ordinary URL characters, because
+	 * cutting the URL there would leave the rest of it in the clear.</li>
 	 * <li>Trailing sentence punctuation is not part of the URL.</li>
 	 * </ul>
 	 */
@@ -192,8 +202,8 @@ public class PIIDetectors {
 			int openBrackets = 0;
 			while (end < text.length()) {
 				int c = text.codePointAt(end);
-				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0
-						|| isNonAsciiPunctuation(c)) {
+				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c)
+						|| URL_STOP_CHARACTERS.indexOf(c) >= 0 || isNonAsciiPunctuation(c)) {
 					break;
 				}
 				if (emphasisRun > 0 && c == emphasis) {
@@ -202,8 +212,7 @@ public class PIIDetectors {
 					while (runEnd < text.length() && text.charAt(runEnd) == emphasis) {
 						runEnd++;
 					}
-					if (runEnd - end >= emphasisRun
-							&& (runEnd == text.length() || !isAsciiLetterOrDigit(text.charAt(runEnd)))) {
+					if (runEnd - end >= emphasisRun && !continuesUrl(text, runEnd)) {
 						break;
 					}
 					end = runEnd;
@@ -263,8 +272,29 @@ public class PIIDetectors {
 	}
 
 	/**
+	 * Whether the character at {@code index}, directly after an emphasis run inside a URL,
+	 * continues the URL: an ASCII letter or digit, a character that joins parts of a path
+	 * or query, or a '.' followed by an ASCII letter or digit, as in "*.txt". Then the run
+	 * is literal. Sentence punctuation such as ':' or ',' does not continue the URL, so the
+	 * run before it closes the emphasis, as in "**https://example.com/docs**:next".
+	 */
+	private static boolean continuesUrl(String text, int index) {
+		if (index == text.length()) {
+			return false;
+		}
+		char c = text.charAt(index);
+		return isAsciiLetterOrDigit(c) || URL_JOINING_CHARACTERS.indexOf(c) >= 0
+				|| (c == '.' && index + 1 < text.length() && isAsciiLetterOrDigit(text.charAt(index + 1)));
+	}
+
+	/**
 	 * End of the host that starts at {@code start}, or -1 unless it has two or more
-	 * labels. A label is never empty, so "example.com...more" ends after "com".
+	 * labels. A label is never empty, so "example.com...more" ends after "com". If the
+	 * last label starts with an ASCII letter or digit, it ends before the first letter of
+	 * a script other than Latin: Chinese, Japanese and Korean text often follows a URL
+	 * without a space ("example.com获取", "example.comをご覧"), and no top-level domain mixes
+	 * ASCII with another script. Labels before the last one and labels that start in
+	 * another script are kept whole ("abc中文.cn", "例え.jp").
 	 */
 	private static int hostEnd(String text, int start) {
 		int labels = 0;
@@ -272,14 +302,22 @@ public class PIIDetectors {
 		int i = start;
 		while (true) {
 			int labelStart = i;
+			boolean asciiStart = i < text.length() && isAsciiLetterOrDigit(text.charAt(i));
+			int otherScript = -1;
 			while (i < text.length() && isHostCharacter(text.codePointAt(i))) {
-				i += Character.charCount(text.codePointAt(i));
+				int c = text.codePointAt(i);
+				if (asciiStart && otherScript < 0 && c > 0x7F && Character.isLetter(c)
+						&& Character.UnicodeScript.of(c) != Character.UnicodeScript.LATIN) {
+					otherScript = i;
+				}
+				i += Character.charCount(c);
 			}
 			if (i == labelStart) {
 				break;
 			}
 			labels++;
-			end = i;
+			// The next label, if there is one, overwrites this end.
+			end = otherScript >= 0 ? otherScript : i;
 			if (i + 1 < text.length() && text.charAt(i) == '.') {
 				i++;
 			}
