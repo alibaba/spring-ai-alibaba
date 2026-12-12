@@ -87,7 +87,7 @@ Decision decision = state.value("decision", Decision.class).orElseThrow();
 
 `AgentScopeRoutingAgent` 要求每个分支有唯一业务输出键。默认使用 `<agentName>_input` 作为分支任务，合并只读本轮选中的分支。配置 `fallbackAgent` 后，决策重试耗尽时将原问题交给该分支。若分支设置了自定义输入映射，请在映射中显式读取对应子问题。
 
-节点只订阅一次原生事件流。正常完成需要唯一的 `AgentResultEvent`，2.1 还会检查 `AgentRun.outcome()`。等待审批、工具挂起和宿主暂停会产生 `InterruptionMetadata`，可以通过 `invokeAndGetOutput` 检查。取消只作用于当前运行。跨进程恢复、自动唤醒及外部操作的恰好一次执行不在原生节点的保证范围内。
+节点只订阅一次原生事件流。如果模型只提供已解析的工具参数，节点会从原生会话中按调用 ID 取回参数，在发布工具结果之前发送模型完成事件。模型提供参数增量时，节点在模型调用结束时直接发送完成事件。正常完成需要唯一的 `AgentResultEvent`，2.1 还会检查 `AgentRun.outcome()`。等待审批、工具挂起和宿主暂停会产生 `InterruptionMetadata`，可以通过 `invokeAndGetOutput` 检查。取消只作用于当前运行。跨进程恢复、自动唤醒及外部操作的恰好一次执行不在原生节点的保证范围内。
 
 ## 从 1.x 迁移
 

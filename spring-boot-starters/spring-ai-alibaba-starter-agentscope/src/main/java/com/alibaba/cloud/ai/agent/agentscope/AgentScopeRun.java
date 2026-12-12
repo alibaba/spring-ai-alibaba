@@ -45,6 +45,7 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.tool.ToolExecutionContext;
+import org.reactivestreams.Publisher;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -87,6 +88,8 @@ final class AgentScopeRun {
 	private final Map<String, StringBuilder> arguments = new HashMap<>();
 	private final Map<String, List<ContentBlock>> results = new HashMap<>();
 	private final List<AssistantMessage.ToolCall> calls = new ArrayList<>();
+	private boolean needsParsedArguments;
+	private ModelCallEndEvent pendingCompletion;
 	private ModelEvents model;
 	private Msg result;
 
@@ -117,7 +120,7 @@ final class AgentScopeRun {
 				.toolExecutionContext(ToolExecutionContext.builder().addStore(tools).build()).build();
 		Flux<GraphResponse<NodeOutput>> flux = Flux.defer(() -> {
 			var run = agent.prepare().apply(messages, context);
-			return run.stream().doOnCancel(run::cancel).concatMap(this::event, 1)
+			return run.stream().doOnCancel(run::cancel).concatMap(event -> dispatch(event, context), 1)
 					.concatWith(Flux.defer(() -> outcome(run).flatMapMany(status -> finish(status, context))));
 		});
 		if (thread == null) {
@@ -148,7 +151,28 @@ final class AgentScopeRun {
 		return flux;
 	}
 
-	private Mono<GraphResponse<NodeOutput>> event(AgentEvent event) {
+	private Publisher<GraphResponse<NodeOutput>> dispatch(AgentEvent event, RuntimeContext context) {
+		// The native assistant message is committed after ModelCallEnd. Resolve
+		// parsed inputs at the next tool/turn boundary, before publishing any result.
+		if (pendingCompletion != null && (event instanceof ToolResultEndEvent
+				|| event instanceof AgentResultEvent || event instanceof ModelCallStartEvent)) {
+			var completion = pendingCompletion;
+			pendingCompletion = null;
+			var history = nativeHistory(context);
+			var ids = calls.stream().map(AssistantMessage.ToolCall::id).toList();
+			for (int i = history.size() - 1; i >= 0; i--) {
+				var candidate = history.get(i);
+				if (matches(candidate, ids)) {
+					var parsed = AgentScopeMessageUtils.toAssistantMessage(candidate).getToolCalls();
+					return completeCalls(completion, parsed).flux().concatWith(Mono.defer(() -> handleEvent(event)));
+				}
+			}
+			return Flux.error(new IllegalStateException(name + " missing native tool inputs for " + ids));
+		}
+		return handleEvent(event);
+	}
+
+	private Mono<GraphResponse<NodeOutput>> handleEvent(AgentEvent event) {
 		if (event instanceof AgentResultEvent terminal) {
 			if (result != null || terminal.getResult() == null) {
 				throw new IllegalStateException(name + " invalid AgentResultEvent");
@@ -169,7 +193,8 @@ final class AgentScopeRun {
 		}
 		else if (event instanceof ToolCallEndEvent end) {
 			var raw = arguments.remove(end.getToolCallId());
-			String args = raw == null || raw.isEmpty() ? "{}" : raw.toString();
+			needsParsedArguments |= raw == null || raw.isEmpty();
+			String args = raw == null ? "" : raw.toString();
 			AgentScopeMessageUtils.arguments(end.getToolCallId(), args);
 			calls.add(new AssistantMessage.ToolCall(end.getToolCallId(), "function", end.getToolCallName(), args));
 		}
@@ -192,15 +217,24 @@ final class AgentScopeRun {
 			return Mono.just(response(message, OutputType.AGENT_TOOL_FINISHED));
 		}
 		else if (!calls.isEmpty() && event instanceof ModelCallEndEvent end) {
-			var message = AssistantMessage.builder().toolCalls(List.copyOf(calls))
-					.properties(Map.of("messageId", end.getReplyId())).build();
-			calls.clear();
-			if (reasoning) {
-				updates.add(message);
+			if (needsParsedArguments) {
+				pendingCompletion = end;
+				return Mono.empty();
 			}
-			return model(message, true);
+			return completeCalls(end, calls);
 		}
 		return Mono.empty();
+	}
+
+	private Mono<GraphResponse<NodeOutput>> completeCalls(ModelCallEndEvent end, List<AssistantMessage.ToolCall> resolved) {
+		var message = AssistantMessage.builder().toolCalls(List.copyOf(resolved))
+				.properties(Map.of("messageId", end.getReplyId())).build();
+		calls.clear();
+		needsParsedArguments = false;
+		if (reasoning) {
+			updates.add(message);
+		}
+		return model(message, true);
 	}
 
 	private Mono<GraphResponse<NodeOutput>> model(AssistantMessage message, boolean last) {
@@ -222,14 +256,22 @@ final class AgentScopeRun {
 		return GraphResponse.of(new StreamingOutput<>(message, node, name, state, type));
 	}
 
-	// Non-streaming models can emit parsed ToolUseBlock inputs without any argument
-	// deltas. Match only this run's observed calls, never append the native transcript.
-	private void reconcileToolCalls(RuntimeContext context) {
+	private List<Msg> nativeHistory(RuntimeContext context) {
 		var state = context.getAgentState();
 		if (state == null) {
 			state = agent.delegate().getAgentState(context);
 		}
-		var history = state == null ? List.<Msg>of() : state.getContext();
+		return state == null ? List.of() : state.getContext();
+	}
+
+	private static boolean matches(Msg candidate, List<String> ids) {
+		return candidate.getRole() == MsgRole.ASSISTANT && ids.equals(candidate.getContentBlocks(ToolUseBlock.class)
+				.stream().map(ToolUseBlock::getId).toList());
+	}
+
+	// Match only this run's observed calls, never append the native transcript.
+	private void reconcileToolCalls(RuntimeContext context) {
+		var history = nativeHistory(context);
 		int cursor = history.size();
 		for (int i = updates.size() - 1; i >= 0; i--) {
 			if (!(updates.get(i) instanceof AssistantMessage request)) {
@@ -238,8 +280,7 @@ final class AgentScopeRun {
 			var ids = request.getToolCalls().stream().map(AssistantMessage.ToolCall::id).toList();
 			while (cursor > 0) {
 				Msg candidate = history.get(--cursor);
-				if (candidate.getRole() == MsgRole.ASSISTANT && ids.equals(candidate.getContentBlocks(ToolUseBlock.class)
-						.stream().map(ToolUseBlock::getId).toList())) {
+				if (matches(candidate, ids)) {
 					updates.set(i, AgentScopeMessageUtils.toAssistantMessage(candidate));
 					break;
 				}

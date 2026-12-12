@@ -25,6 +25,9 @@ import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
+import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.message.Msg;
@@ -58,6 +61,7 @@ import reactor.core.publisher.Flux;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -236,6 +240,36 @@ class AgentScopeNativeTest {
 						.content(List.of(new ToolUseBlock("confirm-id", "confirm", Map.of()))).build());
 			}
 			return super.stream(messages, tools, options);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void parsedArgumentsAreVisibleBeforeTheToolResultOnBothStreams(boolean harness) throws Exception {
+		var toolkit = new Toolkit();
+		toolkit.registerTool(new Transfer());
+		var nativeAgent = agent(harness, new TransferModel(), toolkit);
+		try (var owner = (AutoCloseable) nativeAgent) {
+			var worker = AgentScopeAgent.from(nativeAgent).build();
+			var graph = new StateGraph().addNode("worker", worker.asNode())
+					.addEdge(START, "worker").addEdge("worker", END)
+					.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().build()).build());
+			var request = Map.<String, Object>of("order", "42", "input", "task-42");
+			var outputs = graph.stream(request, config("alice", "stream"))
+					.ofType(StreamingOutput.class).map(StreamingOutput::message)
+					.filter(message -> message instanceof ToolResponseMessage
+							|| message instanceof AssistantMessage answer && !answer.getToolCalls().isEmpty())
+					.collectList().block();
+			assertThat(outputs).hasSize(4);
+			assertThat(((AssistantMessage) outputs.get(0)).getToolCalls().get(0).arguments()).contains("billing");
+			assertThat(outputs.get(1)).isInstanceOf(ToolResponseMessage.class);
+			var options = new StreamOptions(Set.of(RunEvent.Channel.MESSAGES), true, false, true, 256, 65536);
+			var calls = graph.streamEvents(request, config("alice", "events"), options)
+					.map(RunEvent::data).ofType(RunEvent.ModelCompleted.class)
+					.flatMapIterable(completion -> completion.message().getToolCalls()).collectList().block();
+			assertThat(calls).extracting(AssistantMessage.ToolCall::id).containsExactly("transfer-id", "confirm-id");
+			assertThat(calls.get(0).arguments()).contains("billing");
+			assertThat(calls.get(1).arguments()).isEqualTo("{}");
 		}
 	}
 
