@@ -347,17 +347,9 @@ public class ExecutionController {
 					// Handle errors from the agent stream and convert to SSE error event
 					log.error("Error occurred during agent stream execution", error);
 
-					// Create error response
-					String errorMessage = error.getMessage() != null ? error.getMessage() : "Unknown error occurred";
-					String errorType = error.getClass().getSimpleName();
-
 					try {
 						// Create a structured error response
-						String errorJson = String.format(
-								"{\"error\":true,\"errorType\":\"%s\",\"errorMessage\":\"%s\"}",
-								errorType.replace("\"", "\\\""),
-								errorMessage.replace("\"", "\\\"").replace("\n", "\\n")
-						);
+						String errorJson = StudioJsonSupport.errorJson(mapper, error);
 
 						// Return the error as an SSE event and complete the stream
 						return Flux.just(
