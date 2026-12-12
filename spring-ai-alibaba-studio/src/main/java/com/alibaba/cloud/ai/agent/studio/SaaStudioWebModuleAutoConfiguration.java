@@ -21,7 +21,5 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @ComponentScan(basePackages = "com.alibaba.cloud.ai.agent.studio")
 public class SaaStudioWebModuleAutoConfiguration {
-	public SaaStudioWebModuleAutoConfiguration() {
-		System.out.println("✅ Spring AI Alibaba Studio module loaded!");
-	}
+
 }
