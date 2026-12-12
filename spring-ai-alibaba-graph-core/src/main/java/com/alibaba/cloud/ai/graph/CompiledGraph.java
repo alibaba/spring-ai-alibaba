@@ -53,6 +53,7 @@ import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -201,6 +202,7 @@ public class CompiledGraph {
 		for (var n : processedData.nodes().elements) {
 			var factory = n.actionFactory();
 			Objects.requireNonNull(factory, format("action factory for node id '%s' is null!", n.id()));
+			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap));
 			nodeFactories.put(n.id(), factory);
 			if (n instanceof SubCompiledGraphNode) {
 				compiledSubgraphs.add(n.id());
@@ -751,6 +753,11 @@ public class CompiledGraph {
 	}
 
 	record SavedCheckpoint(RunnableConfig config, Checkpoint checkpoint) {
+	}
+
+	/** Precompiled child graphs may have independent checkpoint ownership. */
+	public boolean hasCompiledSubgraphs() {
+		return !compiledSubgraphs.isEmpty();
 	}
 
 	boolean isCompiledSubgraph(String nodeId) {

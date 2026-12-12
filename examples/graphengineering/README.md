@@ -6,6 +6,7 @@ This module collects runnable Graph Engineering examples for Spring AI Alibaba.
 
 | Example | Main class | Requires API key | Purpose |
 | --- | --- | --- | --- |
+| AgentScope refund review | `AgentScopeRefundGraphExample` | No | Pass a private classification from ReActAgent to HarnessAgent and decode a typed decision |
 | AgentScope RepoOps issue | `AgentScopeRepoOpsIssueGraphExample` | Yes | Read a local issue JSON file or GitHub issue URL, then run RepoOps triage/planning/review/audit |
 
 ## Startup Classes
@@ -161,9 +162,20 @@ flowchart LR
 
 ## Build
 
+Install the local starter and BOM from the repository root.
+
 ```bash
+./mvnw -pl :spring-ai-alibaba-starter-agentscope,:spring-ai-alibaba-bom -am -DskipTests install
 cd examples/graphengineering
 ../../mvnw -DskipTests compile
+```
+
+## Review a refund offline
+
+The [refund example](src/main/java/com/alibaba/cloud/ai/examples/graphengineering/AgentScopeRefundGraphExample.java) runs both native agents with deterministic models in a temporary workspace. The expected result is `Decision[orderId=order-42, eligible=true]`. It performs no payment. The default AgentScope version is 2.0.5. To run the beta, add `-Dagentscope.version=2.1.0-beta2`.
+
+```bash
+../../mvnw compile -Dexec.mainClass=com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRefundGraphExample exec:java
 ```
 
 ## Validate Topology Contract

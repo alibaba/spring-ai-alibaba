@@ -26,9 +26,9 @@ import com.alibaba.cloud.ai.graph.action.NodeAction;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.node.RoutingMergeNode;
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.memory.InMemoryMemory;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.model.Model;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.Message;
@@ -53,15 +53,15 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 			- Keep the response concise and well-organized
 			""";
 
-	private final io.agentscope.core.model.Model model;
+	private final Model model;
 	private final List<BaseAgent> subAgents;
 	private final String mergedOutputKey;
 
-	public AgentScopeRoutingMergeNode(io.agentscope.core.model.Model model, List<BaseAgent> subAgents) {
+	public AgentScopeRoutingMergeNode(Model model, List<BaseAgent> subAgents) {
 		this(model, subAgents, RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY);
 	}
 
-	public AgentScopeRoutingMergeNode(io.agentscope.core.model.Model model, List<BaseAgent> subAgents,
+	public AgentScopeRoutingMergeNode(Model model, List<BaseAgent> subAgents,
 			String mergedOutputKey) {
 		this.model = model;
 		this.subAgents = subAgents;
@@ -73,22 +73,16 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 		logger.debug("AgentScopeRoutingMergeNode: merging results from {} sub-agents", subAgents.size());
 
 		List<String> formattedResults = new ArrayList<>();
-		String lastResult = null;
-		for (BaseAgent subAgent : subAgents) {
-			String outputKey = subAgent.getOutputKey();
-			if (outputKey == null) {
-				continue;
-			}
-			Optional<Object> outputOpt = state.value(outputKey);
-			if (outputOpt.isPresent()) {
-				String text = extractText(outputOpt.get());
-				if (text != null && !text.isBlank()) {
-					String source = capitalize(subAgent.name());
-					formattedResults.add("**From " + source + ":**\n" + text);
-					lastResult = text;
-					logger.debug("Collected result from {} (key: {})", subAgent.name(), outputKey);
-				}
-			}
+		List<?> selected = state.value(AgentScopeRoutingNode.SELECTED, List.class)
+				.orElseGet(() -> subAgents.stream().map(BaseAgent::name).toList());
+		for (var agentName : selected) {
+			var branch = subAgents.stream().filter(agent -> agent.name().equals(agentName)).findFirst()
+					.orElseThrow(() -> new IllegalStateException("Unknown routing branch " + agentName));
+			String key = branch.getOutputKey();
+			String text = state.value(key).map(AgentScopeRoutingMergeNode::extractText)
+					.filter(value -> !value.isBlank()).orElseThrow(() ->
+							new IllegalStateException("Missing output " + key + " from " + agentName));
+			formattedResults.add("**From " + capitalize(branch.name()) + ":**\n" + text);
 		}
 
 		if (formattedResults.size() == 1) {
@@ -107,11 +101,8 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 	private String extractOriginalQuery(OverAllState state) {
 		@SuppressWarnings("unchecked")
 		List<Message> messages = (List<Message>) state.value("messages").orElse(List.of());
-		if (messages.isEmpty()) {
-			return "";
-		}
-		Message last = messages.get(messages.size() - 1);
-		return last.getText() != null ? last.getText() : "";
+		return state.value(AgentScopeRoutingNode.ORIGINAL_QUERY, String.class)
+				.orElseGet(() -> AgentScopeRoutingNode.originalQuery(state, messages));
 	}
 
 	private String synthesize(String query, List<String> formattedResults) {
@@ -120,20 +111,18 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 		}
 		String formatted = String.join("\n\n", formattedResults);
 		String systemPrompt = SYNTHESIZE_SYSTEM_TEMPLATE.formatted(query);
-		ReActAgent reactAgent = ReActAgent.builder()
+		try (ReActAgent reactAgent = ReActAgent.builder()
 				.name("merge")
 				.model(model)
 				.sysPrompt(systemPrompt)
-				.memory(new InMemoryMemory())
-				.build();
-		List<Msg> msgs = List.of(
-				Msg.builder().name("user").role(MsgRole.USER).textContent(formatted).build());
-		Msg response = reactAgent.call(msgs).block();
-		if (response == null) {
-			return "";
+				.build()) {
+			List<Msg> msgs = List.of(Msg.builder().name("user").role(MsgRole.USER).textContent(formatted).build());
+			Msg response = reactAgent.call(msgs).block();
+			if (response == null || response.getTextContent() == null || response.getTextContent().isBlank()) {
+				throw new IllegalStateException("AgentScope merge returned no answer");
+			}
+			return response.getTextContent();
 		}
-		String text = response.getTextContent();
-		return text != null ? text : "";
 	}
 
 	private String extractSingleResult(String formattedResult) {

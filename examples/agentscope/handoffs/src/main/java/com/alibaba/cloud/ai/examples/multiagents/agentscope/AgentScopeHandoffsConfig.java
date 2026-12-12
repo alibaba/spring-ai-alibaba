@@ -22,18 +22,19 @@ import com.alibaba.cloud.ai.examples.multiagents.agentscope.route.RouteInitialAc
 import com.alibaba.cloud.ai.examples.multiagents.agentscope.state.AgentScopeStateConstants;
 import com.alibaba.cloud.ai.examples.multiagents.agentscope.tools.TransferToSalesTool;
 import com.alibaba.cloud.ai.examples.multiagents.agentscope.tools.TransferToSupportTool;
+import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.memory.InMemoryMemory;
-import io.agentscope.core.model.DashScopeChatModel;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.Toolkit;
+import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -77,8 +78,7 @@ public class AgentScopeHandoffsConfig {
 				.name(AgentScopeStateConstants.SALES_AGENT)
 				.model(chatModel)
 				.systemPrompt(SALES_PROMPT)
-				.instruction("please assist the customer with their sales inquiry: {input}.")
-				.methodTools(TransferToSupportTool.INSTANCE)
+				.tools(TransferToSupportTool.INSTANCE)
 				.inputType(String.class)
 				.includeContents(true)
 				.returnReasoningContents(true)
@@ -101,13 +101,12 @@ public class AgentScopeHandoffsConfig {
 				.description("Support agent for technical issues and troubleshooting")
 				.sysPrompt(SUPPORT_PROMPT)
 				.model(scopeModel)
-				.toolkit(toolkit)
-				.memory(new InMemoryMemory());
+				.toolkit(toolkit);
 
 		return AgentScopeAgent.fromBuilder(scopeReActBuilder)
 				.name(AgentScopeStateConstants.SUPPORT_AGENT)
 				.description("Support agent for technical issues and troubleshooting")
-				.instruction("please assist the customer with their product technical inquiry: {input}.")
+				.instruction("Handle the latest customer request as the support agent.")
 				.includeContents(true)
 				.returnReasoningContents(true)
 				.build();
@@ -146,7 +145,8 @@ public class AgentScopeHandoffsConfig {
 						AgentScopeStateConstants.SALES_AGENT, AgentScopeStateConstants.SALES_AGENT,
 						"__end__", END));
 
-		return graph.compile();
+		// Each request supplies the complete input. Do not retain a shared anonymous checkpoint.
+		return graph.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().build()).build());
 	}
 
 	@Bean
