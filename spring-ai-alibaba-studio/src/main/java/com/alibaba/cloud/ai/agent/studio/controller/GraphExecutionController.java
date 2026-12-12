@@ -63,7 +63,7 @@ public class GraphExecutionController {
 
 	private static final Logger log = LoggerFactory.getLogger(GraphExecutionController.class);
 
-	private final ObjectMapper mapper = new ObjectMapper();
+	private final ObjectMapper mapper = StudioJsonSupport.newMapper();
 
 	private final GraphLoader graphLoader;
 
@@ -192,14 +192,19 @@ public class GraphExecutionController {
 				})
 				.onErrorResume(error -> {
 					log.error("Error occurred during graph stream execution", error);
-					String errorMessage = error.getMessage() != null ? error.getMessage() : "Unknown error occurred";
-					String errorType = error.getClass().getSimpleName();
-					String errorJson = String.format(
-							"{\"error\":true,\"errorType\":\"%s\",\"errorMessage\":\"%s\"}",
-							errorType.replace("\"", "\\\""),
-							errorMessage.replace("\"", "\\\"").replace("\n", "\\n"));
-					return Flux.just(
-							ServerSentEvent.<String>builder().event("error").data(errorJson).build());
+					try {
+						String errorJson = StudioJsonSupport.errorJson(mapper, error);
+						return Flux.just(
+								ServerSentEvent.<String>builder().event("error").data(errorJson).build());
+					}
+					catch (Exception e) {
+						log.error("Failed to create error SSE event", e);
+						return Flux.just(
+								ServerSentEvent.<String>builder()
+										.event("error")
+										.data("{\"error\":true,\"errorMessage\":\"Internal error occurred\"}")
+										.build());
+					}
 				});
 	}
 }
