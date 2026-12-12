@@ -16,6 +16,9 @@
 package com.alibaba.cloud.ai.graph.node;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -351,7 +354,7 @@ public class HttpNode implements NodeAction {
 			result.put("files", Collections.singletonList(record.getId()));
 		}
 		else {
-			String text = new String(body, StandardCharsets.UTF_8);
+			String text = new String(body, charsetOf(responseEntity.getHeaders()));
 			try {
 				Map<String, Object> map = this.mapper.readValue(text, Map.class);
 				result.put("body", map);
@@ -392,8 +395,14 @@ public class HttpNode implements NodeAction {
 					return false;
 				}
 			}
+			// new String(bytes, charset) never throws: it replaces malformed input. Decode
+			// strictly, in the declared charset (UTF-8 by default), so that a body which
+			// is not valid text is treated as binary.
 			try {
-				new String((byte[]) Objects.requireNonNull(response.getBody()), StandardCharsets.UTF_8);
+				charsetOf(headers).newDecoder()
+					.onMalformedInput(CodingErrorAction.REPORT)
+					.onUnmappableCharacter(CodingErrorAction.REPORT)
+					.decode(ByteBuffer.wrap((byte[]) Objects.requireNonNull(response.getBody())));
 				return false;
 			}
 			catch (Exception ex) {
@@ -401,6 +410,21 @@ public class HttpNode implements NodeAction {
 			}
 		}
 		return contentType.startsWith("image/") || contentType.startsWith("audio/") || contentType.startsWith("video/");
+	}
+
+	/**
+	 * The charset declared in the Content-Type header, or UTF-8 when there is none or it
+	 * is not supported.
+	 */
+	private static Charset charsetOf(HttpHeaders headers) {
+		try {
+			MediaType contentType = headers.getContentType();
+			Charset charset = contentType != null ? contentType.getCharset() : null;
+			return charset != null ? charset : StandardCharsets.UTF_8;
+		}
+		catch (IllegalArgumentException ex) {
+			return StandardCharsets.UTF_8;
+		}
 	}
 
 	public static Builder builder() {
