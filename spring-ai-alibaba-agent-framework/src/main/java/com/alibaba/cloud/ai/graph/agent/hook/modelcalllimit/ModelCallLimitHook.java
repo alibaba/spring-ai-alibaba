@@ -15,14 +15,15 @@
  */
 package com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit;
 
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,6 +37,8 @@ import java.util.concurrent.CompletableFuture;
  * This hook monitors the number of model calls made during agent execution
  * and can terminate the agent when specified limits are reached. It supports
  * both thread-level and run-level call counting with configurable exit behaviors.
+ * A thread budget spans invocations when a checkpoint saver restores the same
+ * thread. A run budget belongs to the current invocation only.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {
@@ -57,13 +60,27 @@ public class ModelCallLimitHook extends ModelHook {
 		return new Builder();
 	}
 
+	private String counterKey(String prefix) {
+		return prefix + getAgentName() + "_" + getName();
+	}
+
+	@Override
+	public Map<String, KeyStrategy> getKeyStrategys() {
+		return threadLimit == null ? Map.of() : Map.of(counterKey(THREAD_COUNT_KEY), new ReplaceStrategy());
+	}
+
+	private int threadCount(OverAllState state) {
+		return state.<Number>value(counterKey(THREAD_COUNT_KEY)).map(Number::intValue).orElse(0);
+	}
+
+	private int runCount(RunnableConfig config) {
+		return (int) config.context().getOrDefault(counterKey(RUN_COUNT_KEY), 0);
+	}
+
 	@Override
 	public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
+		int runModelCallCount = runCount(config);
+		int threadModelCallCount = threadLimit == null ? runModelCallCount : threadCount(state);
 
 		// Check if limits are already exceeded (before making the call)
 		boolean threadLimitExceeded = threadLimit != null && threadModelCallCount >= threadLimit;
@@ -87,12 +104,15 @@ public class ModelCallLimitHook extends ModelHook {
 						runLimit
 				);
 
-				List<Message> messages = new ArrayList<>();
-				messages.add(new AssistantMessage(message));
-
+				var answer = new AssistantMessage(message);
 				Map<String, Object> updates = new HashMap<>();
-				updates.put("messages", messages);
+				updates.put("messages", List.of(answer));
 				updates.put("jump_to", JumpTo.end);
+				// A restored output key otherwise takes precedence over the new message.
+				String outputKey = getAgent() == null ? null : getAgent().getOutputKey();
+				if (outputKey != null && !outputKey.isEmpty()) {
+					updates.put(outputKey, answer);
+				}
 				return CompletableFuture.completedFuture(updates);
 			}
 		}
@@ -102,17 +122,13 @@ public class ModelCallLimitHook extends ModelHook {
 
 	@Override
 	public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
-
-		// Increment counters after the model call in context
-		config.context().put(THREAD_COUNT_KEY, threadModelCallCount + 1);
-		config.context().put(RUN_COUNT_KEY, runModelCallCount + 1);
-
-		return CompletableFuture.completedFuture(Map.of());
+		// Only the thread budget belongs in the checkpoint. A restored graph may
+		// carry an old execution id or no execution id at all.
+		config.context().put(counterKey(RUN_COUNT_KEY), runCount(config) + 1);
+		if (threadLimit == null) {
+			return CompletableFuture.completedFuture(Map.of());
+		}
+		return CompletableFuture.completedFuture(Map.of(counterKey(THREAD_COUNT_KEY), threadCount(state) + 1));
 	}
 
 	private String buildLimitExceededMessage(int threadCount, int runCount, Integer threadLimit, Integer runLimit) {
