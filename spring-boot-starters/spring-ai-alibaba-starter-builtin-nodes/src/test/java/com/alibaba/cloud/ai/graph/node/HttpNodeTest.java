@@ -481,7 +481,7 @@ public class HttpNodeTest {
 
 		// Text that is not valid UTF-8 keeps its ASCII characters and gets replacement
 		// characters for the rest.
-		assertEquals("caf\uFFFD,1\nna\uFFFDve,2\n",
+		assertEquals(text.replace('\u00E9', '\uFFFD').replace('\u00EF', '\uFFFD'),
 				fetch("text/plain", text.getBytes(StandardCharsets.ISO_8859_1)).get("body"));
 	}
 
