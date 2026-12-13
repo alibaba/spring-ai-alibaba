@@ -1036,11 +1036,6 @@ public class NodeExecutor extends BaseGraphExecutor {
 	}
 
 	private Mono<Void> finishStreamingStep(GraphRunnerContext context, Map<String, Object> update,
-			Optional<InterruptionMetadata> interruption) {
-		return finishStreamingStep(context, update, interruption, List.of(update));
-	}
-
-	private Mono<Void> finishStreamingStep(GraphRunnerContext context, Map<String, Object> update,
 			Optional<InterruptionMetadata> interruption, List<Map<String, Object>> writes) {
 		return checkpointAfterTransition(context, update, interruption.isEmpty(), writes)
 				.doOnNext(output -> interruption.ifPresent(context::setReturnFromEmbedWithValue))
@@ -1094,7 +1089,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				context.mergeIntoCurrentState(resultMap);
 			}
 
-			return finishStreamingStep(context, partialStateWithoutGraphFlux, interruptAfterMetadata);
+			var committedWrites = new ArrayList<Map<String, Object>>();
+			committedWrites.add(partialStateWithoutGraphFlux);
+			if (!resultMap.isEmpty()) {
+				committedWrites.add(resultMap);
+			}
+			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
 		return processedFlux
@@ -1225,7 +1225,10 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 			context.mergeIntoCurrentState(partialStateWithoutParallelGraphFlux);
 			updates.forEach(context::mergeIntoCurrentState);
-			return finishStreamingStep(context, partialStateWithoutParallelGraphFlux, interruptAfterMetadata);
+			var committedWrites = new ArrayList<Map<String, Object>>();
+			committedWrites.add(partialStateWithoutParallelGraphFlux);
+			committedWrites.addAll(updates);
+			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
 		return mergedFlux
