@@ -277,8 +277,8 @@ public class ParallelAgent extends FlowAgent {
 			Set<String> duplicateKeys = new HashSet<>();
 
 			for (Agent subAgent : subAgents) {
-				if (subAgent instanceof ReactAgent subReactAgent) {
-					String outputKey = subReactAgent.getOutputKey();
+				if (subAgent instanceof BaseAgent baseAgent) {
+					String outputKey = baseAgent.getOutputKey();
 					if (outputKey != null) {
 						if (!outputKeys.add(outputKey)) {
 							// This key was already seen, it's a duplicate
