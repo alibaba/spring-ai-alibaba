@@ -621,7 +621,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		return Flux.fromIterable(streams)
 			.concatMap(stream -> {
 				var last = new AtomicReference<Object>();
-				return transformGraphFluxToFlux(context, stream, last)
+				return transformGraphFluxToFlux(context, stream, last, NODE_ERROR)
 					.concatMap(event -> {
 						if (event.isError()) {
 							return Mono.fromFuture(event.getOutput()).then(Mono.<GraphResponse<NodeOutput>>empty());
@@ -743,18 +743,26 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 * @param rawFlux the raw flux to transform
 	 * @param key the key associated with the flux (for logging and completion result)
 	 * @param nodeId the node ID to use for building streaming output
+	 * @param failureScene the lifecycle scene reported when the flux fails; a branch
+	 * reports {@code StateGraph.NODE_ERROR} because the aggregation may still let the
+	 * graph succeed
 	 * @return Flux of GraphResponse with transformed elements
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
-			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId) {
+			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId, String failureScene) {
 		return Flux.deferContextual(reactorContext -> {
 			var events = reactorContext.<RunEventContext>getOrDefault(RunEventContext.class, null);
-			return transformFluxToGraphResponse(context, rawFlux, key, nodeId, events);
+			return transformFluxToGraphResponse(context, rawFlux, key, nodeId, events, failureScene);
 		});
 	}
 
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
-			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId, RunEventContext scope) {
+			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId) {
+		return transformFluxToGraphResponse(context, rawFlux, key, nodeId, ERROR);
+	}
+
+	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(GraphRunnerContext context, Flux<?> rawFlux,
+			String key, String nodeId, RunEventContext scope, String failureScene) {
 		var lastChatResponseRef = new AtomicReference<ChatResponse>(null);
 		var lastGraphResponseRef = new AtomicReference<GraphResponse<NodeOutput>>(null);
 		var upstreamAlreadyEmittedCompletion = new AtomicBoolean(false);
@@ -779,7 +787,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				// Handle actual error signals from the Flux
 				log.error("Error signal occurred in embedded Flux stream for key '{}': {}",
 					key, error.getMessage());
-				context.doListeners(ERROR, nodeId, new Exception(error));
+				context.doListeners(failureScene, nodeId, new Exception(error));
 				GraphResponse<NodeOutput> errorResponse = GraphResponse.error(error);
 				lastGraphResponseRef.set(errorResponse);
 				return Flux.just(errorResponse);
@@ -1043,17 +1051,18 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 * @param graphFlux the GraphFlux to handle
 	 * @param partialState the partial state
 	 * @param resultValue the atomic reference to store the result value
+	 * @param failureScene the lifecycle scene reported when the flux fails
 	 * @return Flux of GraphResponse with GraphFlux handling result
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformGraphFluxToFlux(GraphRunnerContext context,
-			GraphFlux<?> graphFlux, AtomicReference<Object> resultValue) {
+			GraphFlux<?> graphFlux, AtomicReference<Object> resultValue, String failureScene) {
 		// Use nodeId from GraphFlux instead of context to preserve real node identity
 		String effectiveNodeId = graphFlux.getNodeId();
 		String key = graphFlux.getKey() != null ? graphFlux.getKey() : "result";
 
 		// Step 1: Apply getEmbedFlux transformation logic to graphFlux.getFlux()
 		Flux<GraphResponse<NodeOutput>> transformedFlux = transformFluxToGraphResponse(
-				context, graphFlux.getFlux(), key, effectiveNodeId);
+				context, graphFlux.getFlux(), key, effectiveNodeId, failureScene);
 
 		// Step 2: Apply handleEmbeddedFlux processing logic (directly implemented)
 
@@ -1099,7 +1108,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		AtomicReference<Object> lastDataRef = new AtomicReference<>();
 
 		// Process the GraphFlux stream with preserved node ID
-		Flux<GraphResponse<NodeOutput>> processedFlux = transformGraphFluxToFlux(context, graphFlux, lastDataRef);
+		Flux<GraphResponse<NodeOutput>> processedFlux = transformGraphFluxToFlux(context, graphFlux, lastDataRef, ERROR);
 
 		// Handle completion and result mapping
 		Mono<Void> updateContextMono = Mono.defer(() -> {
@@ -1259,7 +1268,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					AtomicReference<Object> nodeDataRef = new AtomicReference<>();
 					results.add(nodeDataRef);
 
-					return transformGraphFluxToFlux(context, graphFlux, nodeDataRef)
+					return transformGraphFluxToFlux(context, graphFlux, nodeDataRef, ERROR)
 							.subscribeOn(scheduler);
 				}).collect(Collectors.toList());
 		
