@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.observation.edge;
 import com.alibaba.cloud.ai.graph.observation.GraphMetricsGenerator;
 import com.alibaba.cloud.ai.graph.observation.graph.GraphObservationHandler;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import org.slf4j.Logger;
@@ -35,6 +36,8 @@ public class GraphEdgeObservationHandler implements ObservationHandler<GraphEdge
 
 	private static final Logger logger = LoggerFactory.getLogger(GraphObservationHandler.class);
 
+	private static final String TIMER_SAMPLE_KEY = GraphEdgeObservationHandler.class.getName() + ".timerSample";
+
 	private final MeterRegistry meterRegistry;
 
 	/**
@@ -46,6 +49,17 @@ public class GraphEdgeObservationHandler implements ObservationHandler<GraphEdge
 	}
 
 	/**
+	 * Starts the timer for a graph edge observation. The sample is stored on the context
+	 * so that it is discarded together with the observation even when no terminal event
+	 * arrives.
+	 * @param context the edge observation context
+	 */
+	@Override
+	public void onStart(GraphEdgeObservationContext context) {
+		context.put(TIMER_SAMPLE_KEY, Timer.start(meterRegistry));
+	}
+
+	/**
 	 * Handles the completion of a graph edge observation. Logs successful edge execution
 	 * details and generates success metrics.
 	 * @param context the edge observation context containing execution details
@@ -53,8 +67,9 @@ public class GraphEdgeObservationHandler implements ObservationHandler<GraphEdge
 	@Override
 	public void onStop(GraphEdgeObservationContext context) {
 		logger.info("Graph graphName: {} state: {} nextNode : {}", context.getGraphEdgeName(),
-				context.getState().toString(), context.getNextNode());
+				String.valueOf(context.getState()), context.getNextNode());
 		GraphMetricsGenerator.generate(context, meterRegistry, true);
+		recordDuration(context, true);
 	}
 
 	/**
@@ -65,8 +80,17 @@ public class GraphEdgeObservationHandler implements ObservationHandler<GraphEdge
 	@Override
 	public void onError(GraphEdgeObservationContext context) {
 		logger.info("Graph graphName: {} state: {} nextNode : {}", context.getGraphEdgeName(),
-				context.getState().toString(), context.getNextNode());
+				String.valueOf(context.getState()), context.getNextNode());
 		GraphMetricsGenerator.generate(context, meterRegistry, false);
+		recordDuration(context, false);
+	}
+
+	private void recordDuration(GraphEdgeObservationContext context, boolean isSuccess) {
+		Object sample = context.get(TIMER_SAMPLE_KEY);
+		if (sample instanceof Timer.Sample timerSample) {
+			GraphMetricsGenerator.recordDuration(context, meterRegistry, timerSample, isSuccess);
+			context.remove(TIMER_SAMPLE_KEY);
+		}
 	}
 
 	/**

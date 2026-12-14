@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.observation.graph;
 
 import com.alibaba.cloud.ai.graph.observation.GraphMetricsGenerator;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import org.slf4j.Logger;
@@ -33,6 +34,8 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 
 	private static final Logger logger = LoggerFactory.getLogger(GraphObservationHandler.class);
 
+	private static final String TIMER_SAMPLE_KEY = GraphObservationHandler.class.getName() + ".timerSample";
+
 	private final MeterRegistry meterRegistry;
 
 	/**
@@ -44,6 +47,17 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 	}
 
 	/**
+	 * Starts the timer for a graph observation. The sample is stored on the context so
+	 * that it is discarded together with the observation even when no terminal event
+	 * arrives.
+	 * @param context the graph observation context
+	 */
+	@Override
+	public void onStart(GraphObservationContext context) {
+		context.put(TIMER_SAMPLE_KEY, Timer.start(meterRegistry));
+	}
+
+	/**
 	 * Handles successful graph observation completion. Logs graph information and
 	 * generates success metrics.
 	 */
@@ -52,6 +66,7 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
 				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
 		GraphMetricsGenerator.generate(context, meterRegistry, true);
+		recordDuration(context, true);
 	}
 
 	/**
@@ -63,6 +78,15 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
 				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
 		GraphMetricsGenerator.generate(context, meterRegistry, false);
+		recordDuration(context, false);
+	}
+
+	private void recordDuration(GraphObservationContext context, boolean isSuccess) {
+		Object sample = context.get(TIMER_SAMPLE_KEY);
+		if (sample instanceof Timer.Sample timerSample) {
+			GraphMetricsGenerator.recordDuration(context, meterRegistry, timerSample, isSuccess);
+			context.remove(TIMER_SAMPLE_KEY);
+		}
 	}
 
 	/**

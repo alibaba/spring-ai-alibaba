@@ -17,12 +17,14 @@ package com.alibaba.cloud.ai.graph.observation;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.observation.graph.GraphObservationHandler;
 import com.alibaba.cloud.ai.graph.observation.node.GraphNodeObservationHandler;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
@@ -41,8 +43,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  */
 class GraphObservationMetricsWiringTest {
 
+	private static final long OBSERVED_MILLIS = 20L;
+
 	@Test
-	void listenerLifecycleProducesCountMeters() {
+	void listenerLifecycleProducesCountAndLatencyMeters() {
 		SimpleMeterRegistry meters = new SimpleMeterRegistry();
 		ObservationRegistry registry = ObservationRegistry.create();
 		registry.observationConfig()
@@ -55,16 +59,32 @@ class GraphObservationMetricsWiringTest {
 
 		listener.onStart(StateGraph.START, state, null);
 		listener.before("nodeA", state, null, System.currentTimeMillis());
+		sleep(OBSERVED_MILLIS);
 		listener.after("nodeA", state, null, System.currentTimeMillis());
 		listener.onComplete(StateGraph.END, state, null);
 
 		Counter nodeCounter = meters.find("spring.ai.alibaba.graph.node").counter();
+		Timer nodeTimer = meters.find("spring.ai.alibaba.graph.node.duration").timer();
 		Counter graphCounter = meters.find("spring.ai.alibaba.graph").counter();
+		Timer graphTimer = meters.find("spring.ai.alibaba.graph.duration").timer();
 
 		assertNotNull(nodeCounter, "a completed node must be counted through the handler");
 		assertEquals(1.0, nodeCounter.count());
-		assertNotNull(graphCounter, "a completed graph must be counted through the handler");
-		assertEquals(1.0, graphCounter.count());
+		assertNotNull(nodeTimer, "a completed node must record its latency through the handler");
+		assertEquals(1, nodeTimer.count());
+		assertEquals(1.0, graphCounter.count(), "a completed graph must be counted through the handler");
+		assertNotNull(graphTimer, "a completed graph must record its latency through the handler");
+		assertEquals(1, graphTimer.count());
+		assertEquals(true, nodeTimer.totalTime(TimeUnit.MILLISECONDS) >= OBSERVED_MILLIS / 2);
+	}
+
+	private static void sleep(long millis) {
+		try {
+			Thread.sleep(millis);
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 }
