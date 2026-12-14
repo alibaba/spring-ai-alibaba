@@ -41,4 +41,32 @@ Parallel tool deltas can interleave. Tool results are assembled in the model's c
 
 The typed event endpoints are `/run_sse/v2`, `/resume_sse/v2` and `/graph_run_sse/v2`. They accept the same request bodies as the corresponding original endpoints. The SSE event ID combines the run ID and delivery sequence. Select optional payloads with `reasoning=true`, `toolPayload=true` or repeated `stateKey` query parameters.
 
-To resume an approval, submit its interruption ID to the resume endpoint with the same thread ID. Resuming starts a new run with a new run ID. Checkpoint recovery resumes graph execution. SSE event IDs identify delivered events within an invocation.
+These endpoints accept JSON via `POST` and return `text/event-stream`. This example assumes Studio is running locally and the `parent` agent requires approval for its `review` tool.
+
+```bash
+curl --no-buffer http://localhost:8080/run_sse/v2 \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' \
+  --data '{"appName":"parent","userId":"user","threadId":"thread","newMessage":{"messageType":"user","content":"Review this request"}}'
+```
+
+When a tool call requires approval, read `data.interruptionId` and `data.toolFeedbacks` from the `run_paused` event. The interruption ID selects the pause. If you omit `toolFeedbacks`, the run pauses again. For each pending call, copy its `id` and `name` and set `result` to one of its `allowedDecisions`.
+
+Use the same `appName`, `userId`, and `threadId` to resume. For example, if you approve the `review` call, send the following request with the interruption ID, tool call ID, and tool name from your event.
+
+```bash
+curl --no-buffer http://localhost:8080/resume_sse/v2 \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' \
+  --data '{
+    "appName": "parent",
+    "userId": "user",
+    "threadId": "thread",
+    "interruptionId": "<interruption-id>",
+    "toolFeedbacks": [
+      {"id": "review-call", "name": "review", "result": "APPROVED"}
+    ]
+  }'
+```
+
+Resuming from the checkpoint starts a new run with a new run ID. Check `data.resumedInterruptionId` in `run_started` against the interruption ID you sent. A successful run ends with `run_completed`. SSE event IDs identify delivered events within an invocation.
