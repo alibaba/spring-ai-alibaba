@@ -63,8 +63,8 @@ public class DefaultGraphEdgeObservationConvention implements GraphEdgeObservati
 	@Override
 	@Nullable
 	public String getContextualName(GraphEdgeObservationContext context) {
-		if (StringUtils.hasText(context.getName())) {
-			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getName());
+		if (StringUtils.hasText(context.getGraphEdgeName())) {
+			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getGraphEdgeName());
 		}
 		return DEFAULT_OPERATION_NAME;
 	}

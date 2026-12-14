@@ -58,27 +58,18 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 	}
 
 	/**
-	 * Handles successful graph observation completion. Logs graph information and
-	 * generates success metrics.
+	 * Handles graph observation completion. This is the only place where the graph is
+	 * accounted for: Micrometer dispatches onError and then onStop for a failed
+	 * observation, so recording in both callbacks would count the failure twice and would
+	 * also count it as a success. The outcome is read from the context instead.
 	 */
 	@Override
 	public void onStop(GraphObservationContext context) {
 		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
 				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
-		GraphMetricsGenerator.generate(context, meterRegistry, true);
-		recordDuration(context, true);
-	}
-
-	/**
-	 * Handles graph observation errors. Logs graph information and generates error
-	 * metrics.
-	 */
-	@Override
-	public void onError(GraphObservationContext context) {
-		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
-				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
-		GraphMetricsGenerator.generate(context, meterRegistry, false);
-		recordDuration(context, false);
+		boolean isSuccess = context.getError() == null;
+		GraphMetricsGenerator.generate(context, meterRegistry, isSuccess);
+		recordDuration(context, isSuccess);
 	}
 
 	private void recordDuration(GraphObservationContext context, boolean isSuccess) {

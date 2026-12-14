@@ -59,25 +59,17 @@ public class GraphNodeObservationHandler implements ObservationHandler<GraphNode
 	}
 
 	/**
-	 * Handles the completion of a graph node observation. Logs successful node execution
-	 * details and generates success metrics.
+	 * Handles the completion of a graph node observation. This is the only place where the
+	 * node is accounted for: Micrometer dispatches onError and then onStop for a failed
+	 * observation, so recording in both callbacks would count the failure twice and would
+	 * also count it as a success. The outcome is read from the context instead.
 	 * @param context the node observation context containing execution details
 	 */
 	@Override
 	public void onStop(GraphNodeObservationContext context) {
-		GraphMetricsGenerator.generate(context, meterRegistry, true);
-		recordDuration(context, true);
-	}
-
-	/**
-	 * Handles errors during graph node observation. Logs error details and generates
-	 * failure metrics.
-	 * @param context the node observation context containing error details
-	 */
-	@Override
-	public void onError(GraphNodeObservationContext context) {
-		GraphMetricsGenerator.generate(context, meterRegistry, false);
-		recordDuration(context, false);
+		boolean isSuccess = context.getError() == null;
+		GraphMetricsGenerator.generate(context, meterRegistry, isSuccess);
+		recordDuration(context, isSuccess);
 	}
 
 	private void recordDuration(GraphNodeObservationContext context, boolean isSuccess) {

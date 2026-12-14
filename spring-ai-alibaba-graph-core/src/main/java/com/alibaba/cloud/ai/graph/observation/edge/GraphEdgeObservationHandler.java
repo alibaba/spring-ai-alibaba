@@ -60,29 +60,19 @@ public class GraphEdgeObservationHandler implements ObservationHandler<GraphEdge
 	}
 
 	/**
-	 * Handles the completion of a graph edge observation. Logs successful edge execution
-	 * details and generates success metrics.
+	 * Handles the completion of a graph edge observation. This is the only place where the
+	 * edge is accounted for: Micrometer dispatches onError and then onStop for a failed
+	 * observation, so recording in both callbacks would count the failure twice and would
+	 * also count it as a success. The outcome is read from the context instead.
 	 * @param context the edge observation context containing execution details
 	 */
 	@Override
 	public void onStop(GraphEdgeObservationContext context) {
 		logger.info("Graph graphName: {} state: {} nextNode : {}", context.getGraphEdgeName(),
 				String.valueOf(context.getState()), context.getNextNode());
-		GraphMetricsGenerator.generate(context, meterRegistry, true);
-		recordDuration(context, true);
-	}
-
-	/**
-	 * Handles errors during graph edge observation. Logs error details and generates
-	 * failure metrics.
-	 * @param context the edge observation context containing error details
-	 */
-	@Override
-	public void onError(GraphEdgeObservationContext context) {
-		logger.info("Graph graphName: {} state: {} nextNode : {}", context.getGraphEdgeName(),
-				String.valueOf(context.getState()), context.getNextNode());
-		GraphMetricsGenerator.generate(context, meterRegistry, false);
-		recordDuration(context, false);
+		boolean isSuccess = context.getError() == null;
+		GraphMetricsGenerator.generate(context, meterRegistry, isSuccess);
+		recordDuration(context, isSuccess);
 	}
 
 	private void recordDuration(GraphEdgeObservationContext context, boolean isSuccess) {

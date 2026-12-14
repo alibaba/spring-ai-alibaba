@@ -73,8 +73,8 @@ public class DefaultGraphNodeObservationConvention implements GraphNodeObservati
 	@Override
 	@Nullable
 	public String getContextualName(GraphNodeObservationContext context) {
-		if (StringUtils.hasText(context.getName())) {
-			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getName());
+		if (StringUtils.hasText(context.getNodeName())) {
+			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getNodeName());
 		}
 		return DEFAULT_OPERATION_NAME;
 	}
