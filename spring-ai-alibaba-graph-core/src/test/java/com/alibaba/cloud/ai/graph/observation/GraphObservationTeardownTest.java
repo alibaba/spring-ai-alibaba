@@ -1,0 +1,101 @@
+/*
+ * Copyright 2024-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.alibaba.cloud.ai.graph.observation;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.observation.graph.GraphObservationHandler;
+import com.alibaba.cloud.ai.graph.observation.node.GraphNodeObservationHandler;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * The last word about a node can arrive after the graph ended: an ANY_OF aggregation picks
+ * a sibling as soon as it finishes, so the graph reaches END while the failed branch is
+ * still being reported to the listeners. The teardown must keep the per node bookkeeping
+ * alive until those notifications have run, otherwise the failure is dropped and the node
+ * meters report a node that neither succeeded nor failed.
+ */
+class GraphObservationTeardownTest {
+
+	private static final String NODE_METER = "spring.ai.alibaba.graph.node";
+
+	private static final String NODE_SUCCESS_TAG = "spring.ai.alibaba.graph.node.success";
+
+	private static final String NODE_DURATION_METER = "spring.ai.alibaba.graph.node.duration";
+
+	private static final String GRAPH_METER = "spring.ai.alibaba.graph";
+
+	private static final String GRAPH_SUCCESS_TAG = "spring.ai.alibaba.graph.success";
+
+	@Test
+	void failureNotifiedAfterTheGraphEndedIsStillCounted() {
+		SimpleMeterRegistry meters = new SimpleMeterRegistry();
+		ObservationRegistry registry = ObservationRegistry.create();
+		registry.observationConfig()
+			.observationHandler(new GraphNodeObservationHandler(meters))
+			.observationHandler(new GraphObservationHandler(meters));
+
+		GraphObservationLifecycleListener listener = new GraphObservationLifecycleListener(registry);
+		Map<String, Object> state = new HashMap<>();
+		state.put(GraphLifecycleListener.EXECUTION_ID_KEY, "execution-1");
+		RunnableConfig config = RunnableConfig.builder()
+			.addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, "branch-task")
+			.build();
+
+		listener.onStart(StateGraph.START, state, null);
+		listener.before("nodeA", state, config, System.currentTimeMillis());
+		// The aggregation picked the sibling, so the graph ends before the failed branch is
+		// reported: this is the ordering that must not lose the failure.
+		listener.onComplete(StateGraph.END, state, null);
+		listener.onNodeError("nodeA", state, new IllegalStateException("branch failed"), config);
+
+		assertEquals(1.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "false"),
+				"a failure notified after the graph ended must still be counted");
+		assertEquals(0.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "true"),
+				"the failed node must not be counted as a success");
+		assertEquals(1, timerCount(meters, NODE_DURATION_METER, NODE_SUCCESS_TAG, "false"),
+				"the failed node must still record its latency sample");
+		assertEquals(1.0, counterCount(meters, GRAPH_METER, GRAPH_SUCCESS_TAG, "true"),
+				"the graph itself succeeded because the aggregation absorbed the failed branch");
+
+		// The bookkeeping is dropped once the pending notification ran, so a repeated
+		// notification cannot count the same failure twice.
+		listener.onNodeError("nodeA", state, new IllegalStateException("branch failed"), config);
+		assertEquals(1.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "false"),
+				"the same failure must not be counted twice");
+	}
+
+	private static double counterCount(SimpleMeterRegistry meters, String name, String tagKey, String tagValue) {
+		Counter counter = meters.find(name).tag(tagKey, tagValue).counter();
+		return counter == null ? 0.0 : counter.count();
+	}
+
+	private static long timerCount(SimpleMeterRegistry meters, String name, String tagKey, String tagValue) {
+		Timer timer = meters.find(name).tag(tagKey, tagValue).timer();
+		return timer == null ? 0L : timer.count();
+	}
+
+}
