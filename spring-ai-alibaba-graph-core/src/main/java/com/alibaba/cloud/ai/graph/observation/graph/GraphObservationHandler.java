@@ -20,8 +20,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Handler for graph observation events. Processes graph observation contexts and
@@ -31,8 +29,6 @@ import org.slf4j.LoggerFactory;
  * @since 2025/6/29
  */
 public class GraphObservationHandler implements ObservationHandler<GraphObservationContext> {
-
-	private static final Logger logger = LoggerFactory.getLogger(GraphObservationHandler.class);
 
 	private static final String TIMER_SAMPLE_KEY = GraphObservationHandler.class.getName() + ".timerSample";
 
@@ -62,11 +58,12 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 	 * accounted for: Micrometer dispatches onError and then onStop for a failed
 	 * observation, so recording in both callbacks would count the failure twice and would
 	 * also count it as a success. The outcome is read from the context instead.
+	 * <p>
+	 * The state is deliberately not logged: this handler runs on every terminal
+	 * observation and the graph state holds internal keys and arbitrarily large values.
 	 */
 	@Override
 	public void onStop(GraphObservationContext context) {
-		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
-				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
 		boolean isSuccess = context.getError() == null;
 		GraphMetricsGenerator.generate(context, meterRegistry, isSuccess);
 		recordDuration(context, isSuccess);

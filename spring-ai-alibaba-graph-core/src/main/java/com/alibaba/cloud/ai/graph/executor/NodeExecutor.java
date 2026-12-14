@@ -87,8 +87,9 @@ import static com.alibaba.cloud.ai.graph.RunnableConfig.HUMAN_FEEDBACK_METADATA_
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
-import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_BEFORE;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_CANCELLED;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.internal.node.ParallelNode.getExecutor;
 
 /**
@@ -556,6 +557,10 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
+			// The aggregation cancels the subscription of the branch it picked after the
+			// branch has already terminated, so the cancellation has to be told apart from
+			// the cancellation of a branch that never completed.
+			var terminated = new AtomicBoolean(false);
 			var afterNotified = new AtomicBoolean();
 			Runnable notifyAfter = () -> {
 				if (afterNotified.compareAndSet(false, true)) {
@@ -570,8 +575,15 @@ public class NodeExecutor extends BaseGraphExecutor {
 					}
 				})
 				.doOnError(error -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_ERROR, error))
-				.doOnTerminate(notifyAfter)
-				.doOnCancel(notifyAfter);
+				.doOnTerminate(() -> {
+					terminated.set(true);
+					notifyAfter.run();
+				})
+				.doOnCancel(() -> {
+					if (!terminated.get()) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_CANCELLED);
+					}
+				});
 			return observeNode(invocation, nodeEvents, branchPause::get);
 		});
 	}

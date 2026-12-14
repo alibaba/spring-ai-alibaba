@@ -15,9 +15,12 @@
  */
 package com.alibaba.cloud.ai.graph.observation;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ForkJoinPool;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
@@ -36,11 +39,14 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Same shape as {@link ParallelBranchFailureMetricTest} but the failing branch fails while
@@ -69,15 +75,20 @@ class ParallelStreamBranchFailureMetricTest {
 			.observationHandler(new GraphObservationHandler(meters));
 
 		var nodeErrors = new ConcurrentHashMap<String, Integer>();
+		var failureReported = new CompletableFuture<Void>();
 		GraphLifecycleListener recorder = new GraphLifecycleListener() {
 			@Override
 			public void onNodeError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
 				nodeErrors.merge(nodeId, 1, Integer::sum);
+				failureReported.complete(null);
 			}
 		};
 
-		AsyncNodeActionWithConfig okStream = AsyncNodeActionWithConfig
-			.node_async((state, config) -> Map.of("messages", Flux.just("okStream")));
+		// ANY_OF picks the first branch that completes, so the healthy branch has to wait
+		// for the failing one; otherwise the scheduler may cancel badStream before its
+		// error is accounted for and the assertions race.
+		AsyncNodeActionWithConfig okStream = AsyncNodeActionWithConfig.node_async(
+				(state, config) -> Map.of("messages", Mono.fromFuture(failureReported).thenMany(Flux.just("okStream"))));
 		AsyncNodeActionWithConfig badStream = AsyncNodeActionWithConfig
 			.node_async((state, config) -> Map.of("messages", Flux.error(new IllegalStateException("stream failed"))));
 		AsyncNodeActionWithConfig merge = AsyncNodeActionWithConfig
@@ -97,10 +108,15 @@ class ParallelStreamBranchFailureMetricTest {
 			.addEdge("badStream", "merge")
 			.addEdge("merge", END);
 
+		// Listeners are dispatched last in first out, so offering the recorder first makes
+		// it run after the observation listener. The failure is then accounted for before
+		// failureReported opens the gate below; without that order the aggregation can
+		// cancel the failing branch while its error is still being dispatched, and the
+		// cancellation would discard the observation that the failure was recorded on.
 		var app = workflow
 			.compile(CompileConfig.builder()
-				.withLifecycleListener(new GraphObservationLifecycleListener(registry))
 				.withLifecycleListener(recorder)
+				.withLifecycleListener(new GraphObservationLifecycleListener(registry))
 				.build());
 
 		NodeOutput last = app
@@ -109,7 +125,7 @@ class ParallelStreamBranchFailureMetricTest {
 						.addParallelNodeAggregationStrategy("merge", NodeAggregationStrategy.ANY_OF)
 						.addParallelNodeExecutor(START, ForkJoinPool.commonPool())
 						.build())
-			.blockLast();
+			.blockLast(Duration.ofSeconds(5));
 
 		assertNotNull(last, "the graph must produce output because ANY_OF absorbs the failed stream");
 		assertEquals(1.0, nodeCounter(meters, "badStream", "false"),
@@ -123,6 +139,81 @@ class ParallelStreamBranchFailureMetricTest {
 		assertEquals(1, nodeErrors.getOrDefault("badStream", 0),
 				"a failed branch must be reported to a lifecycle listener once, not once per dispatch point");
 		assertEquals(0, nodeErrors.getOrDefault("okStream", 0), "the branch that succeeded must not report a failure");
+	}
+
+	@Test
+	void cancelledBranchIsCountedAsNeitherSuccessNorFailure() throws Exception {
+		SimpleMeterRegistry meters = new SimpleMeterRegistry();
+		ObservationRegistry registry = ObservationRegistry.create();
+		registry.observationConfig()
+			.observationHandler(new GraphNodeObservationHandler(meters))
+			.observationHandler(new GraphObservationHandler(meters));
+
+		var slowSubscribed = new CompletableFuture<Void>();
+		AsyncNodeActionWithConfig slowStream = AsyncNodeActionWithConfig.node_async((state, config) ->
+				Map.of("messages", Flux.never().doOnSubscribe(subscription -> slowSubscribed.complete(null))));
+		AsyncNodeActionWithConfig fastStream = AsyncNodeActionWithConfig.node_async(
+				(state, config) -> Map.of("messages", Mono.fromFuture(slowSubscribed).thenMany(Flux.just("fastStream"))));
+		AsyncNodeActionWithConfig merge = AsyncNodeActionWithConfig
+			.node_async((state, config) -> Map.of("messages", "merge"));
+
+		var workflow = new StateGraph(() -> {
+			Map<String, KeyStrategy> strategies = new HashMap<>();
+			strategies.put("messages", new AppendStrategy());
+			return strategies;
+		})
+			.addNode("slowStream", slowStream)
+			.addNode("fastStream", fastStream)
+			.addNode("merge", merge)
+			.addEdge(START, "slowStream")
+			.addEdge(START, "fastStream")
+			.addEdge("slowStream", "merge")
+			.addEdge("fastStream", "merge")
+			.addEdge("merge", END);
+
+		// Record which terminal scene each node is reported with. A cancelled branch used
+		// to be reported through after(), the same callback a completed node uses, so a
+		// listener could not tell the two apart.
+		var terminalScenes = new CopyOnWriteArrayList<String>();
+		GraphLifecycleListener recorder = new GraphLifecycleListener() {
+			@Override
+			public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long curTime) {
+				terminalScenes.add("after:" + nodeId);
+			}
+
+			@Override
+			public void onNodeCancelled(String nodeId, Map<String, Object> state, RunnableConfig config) {
+				terminalScenes.add("cancelled:" + nodeId);
+			}
+		};
+
+		var app = workflow
+			.compile(CompileConfig.builder()
+				.withLifecycleListener(recorder)
+				.withLifecycleListener(new GraphObservationLifecycleListener(registry))
+				.build());
+
+		NodeOutput last = app
+			.stream(Map.of(),
+					RunnableConfig.builder()
+						.addParallelNodeAggregationStrategy("merge", NodeAggregationStrategy.ANY_OF)
+						.addParallelNodeExecutor(START, ForkJoinPool.commonPool())
+						.build())
+			.blockLast(Duration.ofSeconds(5));
+
+		assertNotNull(last, "ANY_OF completes the graph once the fast branch finishes");
+		assertEquals(1.0, nodeCounter(meters, "fastStream", "true"), "the branch that completed must be a success");
+		assertEquals(0.0, nodeCounter(meters, "slowStream", "true"),
+				"a branch cancelled by the aggregation never completed and must not be a success");
+		assertEquals(0.0, nodeCounter(meters, "slowStream", "false"),
+				"a cancelled branch did not fail either and must not be a failure");
+		assertEquals(1.0, graphCounter(meters, "true"), "the graph itself succeeds");
+		assertTrue(terminalScenes.contains("cancelled:slowStream"),
+				"the cancelled branch must be reported as cancelled, got " + terminalScenes);
+		assertFalse(terminalScenes.contains("after:slowStream"),
+				"a cancelled branch must not be reported as a completed node, got " + terminalScenes);
+		assertFalse(terminalScenes.contains("cancelled:fastStream"),
+				"the branch that completed must not be reported as cancelled, got " + terminalScenes);
 	}
 
 	private static double nodeCounter(SimpleMeterRegistry meters, String node, String success) {

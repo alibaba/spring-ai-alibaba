@@ -111,6 +111,11 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 	}
 
 	@Override
+	public void onNodeCancelled(String nodeId, Map<String, Object> state, RunnableConfig config) {
+		cancelNodeObservation(nodeId, state);
+	}
+
+	@Override
 	public void onError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
 		log.error("Error in graph/node {}: {}", nodeId, ex.getMessage());
 		// Handle Node Error
@@ -240,6 +245,28 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 
 		ctx.nodeObservations.put(nodeId, nodeObservation);
 		ctx.nodeScopes.put(nodeId, scope);
+	}
+
+	private void cancelNodeObservation(String nodeId, Map<String, Object> state) {
+		GraphObservationContext ctx = getContext(state);
+		if (ctx == null)
+			return;
+
+		Observation.Scope scope = ctx.nodeScopes.remove(nodeId);
+		if (scope != null) {
+			scope.close();
+		}
+
+		Observation nodeObservation = ctx.nodeObservations.remove(nodeId);
+		if (nodeObservation != null) {
+			// A cancelled branch neither completed nor failed, so the observation is
+			// stopped without an outcome and the handler skips the meters.
+			if (nodeObservation.getContext() instanceof GraphNodeObservationContext nodeContext) {
+				nodeContext.markCancelled();
+			}
+			nodeObservation.stop();
+			log.debug("Node {} observation cancelled", nodeId);
+		}
 	}
 
 	private void stopNodeObservation(String nodeId, Map<String, Object> state) {

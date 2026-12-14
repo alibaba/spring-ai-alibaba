@@ -67,6 +67,12 @@ public class GraphNodeObservationHandler implements ObservationHandler<GraphNode
 	 */
 	@Override
 	public void onStop(GraphNodeObservationContext context) {
+		if (context.isCancelled()) {
+			// A cancelled branch never completed, so it is neither a success nor a
+			// failure; counting it either way would distort the node meters.
+			context.remove(TIMER_SAMPLE_KEY);
+			return;
+		}
 		boolean isSuccess = context.getError() == null;
 		GraphMetricsGenerator.generate(context, meterRegistry, isSuccess);
 		recordDuration(context, isSuccess);
