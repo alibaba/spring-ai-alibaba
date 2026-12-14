@@ -1176,8 +1176,28 @@ public class NodeExecutor extends BaseGraphExecutor {
 																	AtomicReference<Object> resultValue) throws Exception {
 
 		if (parallelGraphFlux.isEmpty()) {
-			// Handle empty ParallelGraphFlux
-			return handleNonStreamingResult(context, partialState, resultValue);
+			Map<String, Object> stateWithoutParallelGraphFlux = partialState.entrySet()
+					.stream()
+					.filter(e -> !(e.getValue() instanceof ParallelGraphFlux))
+					.collect(toStateMap());
+			// Align with the non-streaming path: interruptAfter inspects the pre-merge state, then the
+			// node result is merged before the checkpoint is taken.
+			var interruption = interruptAfter(context, stateWithoutParallelGraphFlux);
+			context.mergeIntoCurrentState(stateWithoutParallelGraphFlux);
+			return checkpointAfterTransition(context, stateWithoutParallelGraphFlux, interruption.isEmpty())
+					.flatMapMany(output -> {
+						if (interruption.isPresent()) {
+							resultValue.set(interruption.get());
+							try {
+								return Flux.just(context.pauseResponse(interruption.get()));
+							}
+							catch (Exception error) {
+								return Flux.error(error);
+							}
+						}
+						return Flux.just(GraphResponse.of(output),
+								GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)));
+					});
 		}
 
 		var results = new ArrayList<AtomicReference<Object>>();
@@ -1231,20 +1251,6 @@ public class NodeExecutor extends BaseGraphExecutor {
 		return mergedFlux
 				.concatWith(updateContextMono.thenMany(Flux
 					.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
-	}
-
-	/**
-	 * Handles non-streaming result processing.
-	 * @param context the graph runner context
-	 * @param partialState the partial state
-	 * @param resultValue the atomic reference to store the result value
-	 * @return Flux of GraphResponse with non-streaming result
-	 */
-	private Flux<GraphResponse<NodeOutput>> handleNonStreamingResult(GraphRunnerContext context,
-																	 Map<String, Object> partialState, AtomicReference<Object> resultValue) throws Exception {
-		return checkpointAfterTransition(context, partialState, true)
-				.flatMapMany(output -> Flux.just(GraphResponse.of(output),
-						GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue))));
 	}
 
 	/**
