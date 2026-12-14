@@ -50,9 +50,11 @@ curl --no-buffer http://localhost:8080/run_sse/v2 \
   --data '{"appName":"parent","userId":"user","threadId":"thread","newMessage":{"messageType":"user","content":"Review this request"}}'
 ```
 
-When a tool call requires approval, read `data.interruptionId` and `data.toolFeedbacks` from the `run_paused` event. The interruption ID selects the pause. If you omit `toolFeedbacks`, the run pauses again. For each pending call, copy its `id` and `name` and set `result` to one of its `allowedDecisions`.
+When a tool call requires approval, read `data.interruptionId` and `data.toolFeedbacks` from the `run_paused` event. The interruption ID selects the pause. If you omit `toolFeedbacks`, the run pauses again.
 
-Use the same `appName`, `userId`, and `threadId` to resume. For example, if you approve the `review` call, send the following request with the interruption ID, tool call ID, and tool name from your event.
+For each pending call, copy its `id` and `name` and set `result` to one of its `allowedDecisions`. In the same feedback entry, `EDITED` also requires `arguments` as a string containing valid JSON, and `RESPONDED` requires a nonblank `response`.
+
+Use the same `appName`, `userId`, and `threadId` to resume. This example shows how to approve the `review` call (`APPROVED`). Replace the interruption ID, tool call ID, and tool name with the values from your event.
 
 ```bash
 curl --no-buffer http://localhost:8080/resume_sse/v2 \
