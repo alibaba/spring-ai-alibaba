@@ -49,8 +49,8 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 	 */
 	@Override
 	public void onStop(GraphObservationContext context) {
-		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(), context.getState().toString(),
-				context.getOutput().toString());
+		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
+				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
 		GraphMetricsGenerator.generate(context, meterRegistry, true);
 	}
 
@@ -60,8 +60,8 @@ public class GraphObservationHandler implements ObservationHandler<GraphObservat
 	 */
 	@Override
 	public void onError(GraphObservationContext context) {
-		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(), context.getState().toString(),
-				context.getOutput().toString());
+		logger.info("Graph graphName: {} state: {} output : {}", context.getGraphName(),
+				String.valueOf(context.getState()), String.valueOf(context.getOutput()));
 		GraphMetricsGenerator.generate(context, meterRegistry, false);
 	}
 

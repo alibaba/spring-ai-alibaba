@@ -19,6 +19,7 @@ package com.alibaba.cloud.ai.graph.observation;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.observation.metric.SpringAiAlibabaObservationMetricAttributes;
+import com.alibaba.cloud.ai.graph.observation.node.GraphNodeObservationContext;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
@@ -129,8 +130,14 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			return;
 		}
 
-		// Start Graph Observation
+		// Start Graph Observation. The graph context is supplied so that the typed
+		// observation handlers (GraphObservationHandler and friends) receive it; without a
+		// context of the expected type their supportsContext check fails and no metric is
+		// ever recorded. The fully qualified name is required because this listener has an
+		// inner class with the same simple name.
 		Observation graphObs = Observation.createNotStarted("spring.ai.alibaba.graph.graph-execution",
+				() -> new com.alibaba.cloud.ai.graph.observation.graph.GraphObservationContext("graph-execution",
+						state, null),
 				observationRegistry);
 
 		// Set Standard Metric Attributes
@@ -200,9 +207,12 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			return;
 		}
 
+		// Supply the node context so that GraphNodeObservationHandler is notified; see the
+		// note in startGraphObservation for why a typed context is mandatory.
 		Observation nodeObservation = Observation.createNotStarted("spring.ai.alibaba.graph.node." + nodeId,
+				() -> new GraphNodeObservationContext(nodeId, "execute"),
 				observationRegistry)
-				.parentObservation(ctx.graphObservation);
+			.parentObservation(ctx.graphObservation);
 
 		// Record Standard Metric Attributes
 		nodeObservation.lowCardinalityKeyValue(
