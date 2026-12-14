@@ -86,7 +86,7 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 			var branch = subAgents.stream().filter(agent -> agent.name().equals(agentName)).findFirst()
 					.orElseThrow(() -> new IllegalStateException("Unknown routing branch " + agentName));
 			String key = branch.getOutputKey();
-			String text = state.value(key).map(AgentScopeRoutingMergeNode::extractText)
+			String text = state.value(key).map(output -> extractText(output, key))
 					.filter(value -> !value.isBlank()).orElseThrow(() ->
 							new IllegalStateException("Missing output " + key + " from " + agentName));
 			formattedResults.add("**From " + capitalize(branch.name()) + ":**\n" + text);
@@ -140,18 +140,22 @@ public class AgentScopeRoutingMergeNode implements NodeAction {
 		return formattedResult.substring(split + 1).strip();
 	}
 
-	private static String extractText(Object output) {
+	private static String extractText(Object output, String outputKey) {
 		if (output instanceof Message message) {
+			return message.getText();
+		}
+		if (output instanceof List<?> messages && !messages.isEmpty()
+				&& messages.get(messages.size() - 1) instanceof Message message) {
 			return message.getText();
 		}
 		if (output instanceof GraphResponse<?> gr) {
 			Optional<?> val = gr.resultValue();
 			if (val.isPresent()) {
 				Object v = val.get();
-				if (v instanceof Message m) {
-					return m.getText();
+				if (v instanceof Map<?, ?> map) {
+					v = map.get(outputKey);
 				}
-				return v.toString();
+				return extractText(v, outputKey);
 			}
 			return "";
 		}

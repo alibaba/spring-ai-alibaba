@@ -19,6 +19,7 @@ import com.alibaba.cloud.ai.agent.agentscope.AgentScopeAgent;
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
 import com.alibaba.cloud.ai.graph.GraphRepresentation;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.strategy.FlowGraphBuildingStrategyRegistry;
@@ -258,6 +259,22 @@ class AgentScopeRoutingAgentTest {
 			var both = flow.invoke("question-4", config).orElseThrow();
 			assertThat(both.value("merged_result", String.class).orElseThrow())
 					.contains("question-4", "reply-left task", "reply-right task").doesNotContain("question-3");
+		}
+	}
+
+	@Test
+	void routesOnlyTheSelectedAppendBranchAndReturnsItsPlainAnswer() throws Exception {
+		var router = new RouterModel();
+		try (var left = AgentScopeAgent.fromBuilder(ReActAgent.builder().name("left").model(new WorkerModel()))
+				.name("left").outputKey("first").outputKeyStrategy(KeyStrategy.APPEND)
+				.includeContents(false).build()) {
+			var flow = AgentScopeRoutingAgent.builder().name("route-append").model(router)
+					.subAgents(List.of(left)).build();
+			var config = RunnableConfig.builder().threadId("route-append-thread").build();
+			var state = flow.invoke("question-1", config).orElseThrow();
+			assertThat(state.value("merged_result", String.class).orElseThrow())
+					.isEqualTo("reply-question-for-left")
+					.doesNotContain("[", "AssistantMessage");
 		}
 	}
 
