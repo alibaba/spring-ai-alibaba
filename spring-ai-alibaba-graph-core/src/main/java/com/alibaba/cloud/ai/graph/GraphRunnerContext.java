@@ -65,7 +65,6 @@ import reactor.core.publisher.Mono;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_BEFORE;
-import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.StateGraph.ERROR;
 import static java.lang.String.format;
@@ -715,9 +714,6 @@ public class GraphRunnerContext {
 						break;
 					case NODE_AFTER:
 						listener.after(nodeId, getCurrentStateData(), config, SystemClock.now());
-						break;
-					case NODE_ERROR:
-						listener.onNodeError(nodeId, getCurrentStateData(), e, config);
 						break;
 					case ERROR:
 						listener.onError(nodeId, getCurrentStateData(), e, config);

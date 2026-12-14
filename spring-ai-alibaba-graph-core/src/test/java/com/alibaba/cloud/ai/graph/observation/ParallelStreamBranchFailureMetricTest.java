@@ -17,9 +17,11 @@ package com.alibaba.cloud.ai.graph.observation;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.NodeAggregationStrategy;
 import com.alibaba.cloud.ai.graph.NodeOutput;
@@ -66,6 +68,14 @@ class ParallelStreamBranchFailureMetricTest {
 			.observationHandler(new GraphNodeObservationHandler(meters))
 			.observationHandler(new GraphObservationHandler(meters));
 
+		var nodeErrors = new ConcurrentHashMap<String, Integer>();
+		GraphLifecycleListener recorder = new GraphLifecycleListener() {
+			@Override
+			public void onNodeError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
+				nodeErrors.merge(nodeId, 1, Integer::sum);
+			}
+		};
+
 		AsyncNodeActionWithConfig okStream = AsyncNodeActionWithConfig
 			.node_async((state, config) -> Map.of("messages", Flux.just("okStream")));
 		AsyncNodeActionWithConfig badStream = AsyncNodeActionWithConfig
@@ -88,7 +98,10 @@ class ParallelStreamBranchFailureMetricTest {
 			.addEdge("merge", END);
 
 		var app = workflow
-			.compile(CompileConfig.builder().withLifecycleListener(new GraphObservationLifecycleListener(registry)).build());
+			.compile(CompileConfig.builder()
+				.withLifecycleListener(new GraphObservationLifecycleListener(registry))
+				.withLifecycleListener(recorder)
+				.build());
 
 		NodeOutput last = app
 			.stream(Map.of(),
@@ -107,6 +120,9 @@ class ParallelStreamBranchFailureMetricTest {
 				"the graph itself succeeds because ANY_OF absorbs the failed stream");
 		assertEquals(0.0, graphCounter(meters, "false"),
 				"the graph must not be counted as a failure when a single branch failed");
+		assertEquals(1, nodeErrors.getOrDefault("badStream", 0),
+				"a failed branch must be reported to a lifecycle listener once, not once per dispatch point");
+		assertEquals(0, nodeErrors.getOrDefault("okStream", 0), "the branch that succeeded must not report a failure");
 	}
 
 	private static double nodeCounter(SimpleMeterRegistry meters, String node, String success) {

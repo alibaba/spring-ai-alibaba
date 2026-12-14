@@ -621,7 +621,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		return Flux.fromIterable(streams)
 			.concatMap(stream -> {
 				var last = new AtomicReference<Object>();
-				return transformGraphFluxToFlux(context, stream, last, NODE_ERROR)
+				return transformGraphFluxToFlux(context, stream, last, null)
 					.concatMap(event -> {
 						if (event.isError()) {
 							return Mono.fromFuture(event.getOutput()).then(Mono.<GraphResponse<NodeOutput>>empty());
@@ -743,9 +743,10 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 * @param rawFlux the raw flux to transform
 	 * @param key the key associated with the flux (for logging and completion result)
 	 * @param nodeId the node ID to use for building streaming output
-	 * @param failureScene the lifecycle scene reported when the flux fails; a branch
-	 * reports {@code StateGraph.NODE_ERROR} because the aggregation may still let the
-	 * graph succeed
+	 * @param failureScene the lifecycle scene reported when the flux fails, or null when
+	 * the caller reports the failure itself; a parallel branch passes null because the
+	 * error is turned back into a reactive error and reported once at the branch
+	 * boundary, and because that boundary carries the branch state and configuration
 	 * @return Flux of GraphResponse with transformed elements
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
@@ -787,7 +788,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 				// Handle actual error signals from the Flux
 				log.error("Error signal occurred in embedded Flux stream for key '{}': {}",
 					key, error.getMessage());
-				context.doListeners(failureScene, nodeId, new Exception(error));
+				if (failureScene != null) {
+					context.doListeners(failureScene, nodeId, new Exception(error));
+				}
 				GraphResponse<NodeOutput> errorResponse = GraphResponse.error(error);
 				lastGraphResponseRef.set(errorResponse);
 				return Flux.just(errorResponse);
@@ -1051,7 +1054,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 * @param graphFlux the GraphFlux to handle
 	 * @param partialState the partial state
 	 * @param resultValue the atomic reference to store the result value
-	 * @param failureScene the lifecycle scene reported when the flux fails
+	 * @param failureScene the lifecycle scene reported when the flux fails, or null when
+	 * the caller reports the failure itself
 	 * @return Flux of GraphResponse with GraphFlux handling result
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformGraphFluxToFlux(GraphRunnerContext context,
