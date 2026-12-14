@@ -42,13 +42,13 @@ public final class EmbeddedDurable implements DurableGateway {
 					DurableJson.parse(payload.toString()));
 			return JSON.readTree(this.runtime.invoke(request).toString());
 		}
-		catch (NoSuchMethodError ex) {
+		catch (LinkageError ex) {
 			// Linkage errors are fatal to Reactor and would leave the parent future pending.
-			if (ex.getMessage() == null || !ex.getMessage().contains("com.networknt.schema.")) {
-				throw ex;
+			if (ex.getMessage() != null && ex.getMessage().contains("com.networknt.schema.")) {
+				throw new IllegalStateException("Incompatible Durable schema validator. Embedded AgentScope "
+						+ "2.1.0-beta2 requires json-schema-validator 2.0.0. Use DurableHttpGateway with Spring AI validation.", ex);
 			}
-			throw new IllegalStateException("Incompatible Durable schema validator. Embedded AgentScope "
-					+ "2.1.0-beta2 requires json-schema-validator 2.0.0. Use DurableHttpGateway with Spring AI validation.", ex);
+			throw new IllegalStateException("Failed to invoke Durable operation " + operation, ex);
 		}
 		catch (DurableException ex) {
 			throw new Failure(ex.code().name(), ex.getMessage(), ex);

@@ -17,11 +17,13 @@ package com.alibaba.cloud.ai.agent.durable;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
 import io.agentscope.durable.DurableJson;
+import io.agentscope.durable.DurableProtocol;
 import io.agentscope.durable.DurableRuntime;
 import io.agentscope.durable.DurableTypes.Commit;
 import io.agentscope.durable.DurableTypes.SessionKey;
@@ -48,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,6 +58,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DurableAgentTest {
 
@@ -299,6 +306,24 @@ class DurableAgentTest {
 		var graph = new StateGraph().addNode("refund", node.asNode())
 				.addEdge(StateGraph.START, "refund").addEdge("refund", StateGraph.END);
 		assertThatThrownBy(graph::compile).hasMessageContaining("checkpoint saver");
+	}
+
+	@Test
+	void linkageErrorCompletesTheNodeFutureExceptionally() throws Exception {
+		var runtime = mock(DurableRuntime.class);
+		var linkageError = new NoSuchMethodError("some.other.Library#method");
+		when(runtime.invoke(any(DurableProtocol.Request.class))).thenThrow(linkageError);
+		var node = DurableAgent.builder().runtime(runtime).definition("refund").outputKey("result").build();
+		var action = node.asNode().actionFactory().apply(CompileConfig.builder().build());
+		var config = RunnableConfig.builder().threadId("order-42")
+				.addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, "task-42").build();
+		var future = action.apply(new OverAllState(Map.of("input", "order-42")), config);
+
+		var execution = assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+		assertThat(execution.getCause()).isInstanceOfSatisfying(IllegalStateException.class, ex -> {
+			assertThat(ex).hasMessage("Failed to invoke Durable operation createSession");
+			assertThat(ex.getCause()).isSameAs(linkageError);
+		});
 	}
 
 	@Test
