@@ -17,9 +17,11 @@ package com.alibaba.cloud.ai.graph.observation;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.NodeAggregationStrategy;
 import com.alibaba.cloud.ai.graph.NodeOutput;
@@ -64,15 +66,27 @@ class ParallelBranchFailureMetricTest {
 			.observationHandler(new GraphNodeObservationHandler(meters))
 			.observationHandler(new GraphObservationHandler(meters));
 
-		AsyncNodeActionWithConfig okBranch = AsyncNodeActionWithConfig.node_async((state, config) -> {
-			sleep(150);
-			return Map.of("messages", "okBranch");
-		});
+		// The healthy branch has to stay unfinished until the failing branch has been
+		// reported, and it must not do that by occupying a worker: with a single worker
+		// the failed branch would never run and ANY_OF would cancel it first.
+		var failureReported = new CompletableFuture<Void>();
+		AsyncNodeActionWithConfig okBranch = (state, config) -> failureReported
+			.thenApply(ignored -> Map.<String, Object>of("messages", "okBranch"));
 		AsyncNodeActionWithConfig badBranch = AsyncNodeActionWithConfig.node_async((state, config) -> {
 			throw new IllegalStateException("branch failed");
 		});
 		AsyncNodeActionWithConfig merge = AsyncNodeActionWithConfig
 			.node_async((state, config) -> Map.of("messages", "merge"));
+
+		// Releases the healthy branch from inside the failure callback, which is the worst
+		// case for the aggregation: the winner is ready while the failed branch is still
+		// being accounted for.
+		GraphLifecycleListener recorder = new GraphLifecycleListener() {
+			@Override
+			public void onNodeError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
+				failureReported.complete(null);
+			}
+		};
 
 		var workflow = new StateGraph(() -> {
 			Map<String, KeyStrategy> strategies = new HashMap<>();
@@ -88,8 +102,17 @@ class ParallelBranchFailureMetricTest {
 			.addEdge("badBranch", "merge")
 			.addEdge("merge", END);
 
+		// Listeners are dispatched last in first out, so the recorder is offered first to
+		// run after the observation listener. That ordering belongs to this test: releasing
+		// the healthy branch earlier would let the graph finish and drop the observation
+		// that the failure is recorded on. Whether a cancellation arriving during the
+		// notification may swallow the failure is a production concern, and the executor
+		// answers it by claiming the terminal scene before the callbacks run.
 		var app = workflow
-			.compile(CompileConfig.builder().withLifecycleListener(new GraphObservationLifecycleListener(registry)).build());
+			.compile(CompileConfig.builder()
+				.withLifecycleListener(recorder)
+				.withLifecycleListener(new GraphObservationLifecycleListener(registry))
+				.build());
 
 		NodeOutput last = app
 			.stream(Map.of(),
@@ -118,15 +141,6 @@ class ParallelBranchFailureMetricTest {
 	private static double graphCounter(SimpleMeterRegistry meters, String success) {
 		Counter counter = meters.find(GRAPH_METER).tag(GRAPH_SUCCESS_TAG, success).counter();
 		return counter == null ? 0.0 : counter.count();
-	}
-
-	private static void sleep(long millis) {
-		try {
-			Thread.sleep(millis);
-		}
-		catch (InterruptedException ex) {
-			Thread.currentThread().interrupt();
-		}
 	}
 
 }

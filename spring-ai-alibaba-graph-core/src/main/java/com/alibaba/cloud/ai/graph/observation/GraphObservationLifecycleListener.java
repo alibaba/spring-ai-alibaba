@@ -105,8 +105,7 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 	@Override
 	public void onNodeError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
 		// A parallel branch failed while the aggregation still lets the graph continue, so
-		// only the node observation is closed here. handleError removes it from the maps,
-		// which makes the NODE_AFTER that follows a no-op.
+		// only the node observation is closed here; handleError removes it from the maps.
 		handleError(nodeId, state, ex);
 	}
 

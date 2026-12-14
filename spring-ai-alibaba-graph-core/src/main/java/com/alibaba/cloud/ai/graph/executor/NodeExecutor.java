@@ -557,16 +557,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
-			// The aggregation cancels the subscription of the branch it picked after the
-			// branch has already terminated, so the cancellation has to be told apart from
-			// the cancellation of a branch that never completed.
-			var terminated = new AtomicBoolean(false);
-			var afterNotified = new AtomicBoolean();
-			Runnable notifyAfter = () -> {
-				if (afterNotified.compareAndSet(false, true)) {
-					notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
-				}
-			};
+			// A branch reports exactly one terminal scene. The claim is taken before the
+			// callbacks run, so a sibling that completes while a listener is still being
+			// notified cannot have the aggregation cancel this branch underneath it; the
+			// aggregation also cancels the subscription of the branch it picked after that
+			// branch finished, and that cancellation is not a node outcome.
+			var terminalClaimed = new AtomicBoolean(false);
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
 				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
 				.doOnNext(event -> {
@@ -574,13 +570,18 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
-				.doOnError(error -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_ERROR, error))
-				.doOnTerminate(() -> {
-					terminated.set(true);
-					notifyAfter.run();
+				.doOnError(error -> {
+					if (terminalClaimed.compareAndSet(false, true)) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_ERROR, error);
+					}
+				})
+				.doOnComplete(() -> {
+					if (terminalClaimed.compareAndSet(false, true)) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
+					}
 				})
 				.doOnCancel(() -> {
-					if (!terminated.get()) {
+					if (terminalClaimed.compareAndSet(false, true)) {
 						notifyBranchListener(context, branch.nodeId(), state, config, NODE_CANCELLED);
 					}
 				});

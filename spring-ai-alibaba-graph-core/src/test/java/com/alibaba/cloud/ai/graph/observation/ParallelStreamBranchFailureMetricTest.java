@@ -108,11 +108,11 @@ class ParallelStreamBranchFailureMetricTest {
 			.addEdge("badStream", "merge")
 			.addEdge("merge", END);
 
-		// Listeners are dispatched last in first out, so offering the recorder first makes
-		// it run after the observation listener. The failure is then accounted for before
-		// failureReported opens the gate below; without that order the aggregation can
-		// cancel the failing branch while its error is still being dispatched, and the
-		// cancellation would discard the observation that the failure was recorded on.
+		// Offering the recorder first makes it run after the observation listener (listeners
+		// are dispatched last in first out), so the gate opens only once the failure has
+		// been accounted for. Opening it earlier would let the graph finish and drop the
+		// observation; the executor claims the terminal scene before the callbacks so a
+		// cancellation during the notification cannot do the same.
 		var app = workflow
 			.compile(CompileConfig.builder()
 				.withLifecycleListener(recorder)
