@@ -25,8 +25,10 @@ import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -49,6 +51,15 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 	private static final Logger log = LoggerFactory.getLogger(GraphObservationLifecycleListener.class);
 
 	private static final Map<String, GraphObservationContext> CONTEXTS = new ConcurrentHashMap<>();
+
+	/**
+	 * How many finished executions may stay readable while a node notification is still in
+	 * flight. A late notification arrives within the same step, so a small window is
+	 * enough, and a callback that never arrives cannot pin contexts forever.
+	 */
+	private static final int MAX_FINISHED_EXECUTIONS = 32;
+
+	private static final Deque<String> FINISHED_EXECUTIONS = new ConcurrentLinkedDeque<>();
 
 	private final ObservationRegistry observationRegistry;
 
@@ -89,16 +100,34 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			return;
 		}
 		ctx.graphFinished.set(true);
-		releaseIfDrained(executionId, ctx);
+		if (releaseIfDrained(executionId, ctx)) {
+			return;
+		}
+		// A node notification is still in flight, typically a branch whose sibling the
+		// aggregation picked first. Keep the execution readable for it, but bound how many
+		// finished executions wait that way: a notification that never arrives, such as one
+		// addressed to a stream child id instead of the node that opened the observation,
+		// must not pin the context and the graph state it holds forever.
+		if (!FINISHED_EXECUTIONS.contains(executionId)) {
+			FINISHED_EXECUTIONS.addLast(executionId);
+		}
+		while (FINISHED_EXECUTIONS.size() > MAX_FINISHED_EXECUTIONS) {
+			String oldest = FINISHED_EXECUTIONS.pollFirst();
+			if (oldest == null) {
+				break;
+			}
+			CONTEXTS.remove(oldest);
+		}
 	}
 
-	private static void releaseIfDrained(String executionId, GraphObservationContext ctx) {
+	private static boolean releaseIfDrained(String executionId, GraphObservationContext ctx) {
 		if (!ctx.graphFinished.get() || !ctx.nodeObservations.isEmpty()) {
-			return;
+			return false;
 		}
 		if (!CONTEXTS.remove(executionId, ctx)) {
-			return;
+			return false;
 		}
+		FINISHED_EXECUTIONS.remove(executionId);
 		for (Observation.Scope scope : ctx.nodeScopes.values()) {
 			try {
 				scope.close();
@@ -107,6 +136,15 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			}
 		}
 		ctx.nodeScopes.clear();
+		return true;
+	}
+
+	/**
+	 * Number of executions the listener still keeps. Visible for testing.
+	 * @return how many execution contexts are registered
+	 */
+	static int trackedExecutions() {
+		return CONTEXTS.size();
 	}
 
 	private static void releaseIfDrained(Map<String, Object> state, GraphObservationContext ctx) {

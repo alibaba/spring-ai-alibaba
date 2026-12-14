@@ -18,18 +18,28 @@ package com.alibaba.cloud.ai.graph.observation;
 import java.util.HashMap;
 import java.util.Map;
 
+import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.observation.graph.GraphObservationHandler;
 import com.alibaba.cloud.ai.graph.observation.node.GraphNodeObservationHandler;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 
+import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The last word about a node can arrive after the graph ended: an ANY_OF aggregation picks
@@ -86,6 +96,72 @@ class GraphObservationTeardownTest {
 		listener.onNodeError("nodeA", state, new IllegalStateException("branch failed"), config);
 		assertEquals(1.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "false"),
 				"the same failure must not be counted twice");
+	}
+
+	@Test
+	void streamChildFailureLeavesNoRetainedExecution() throws Exception {
+		SimpleMeterRegistry meters = new SimpleMeterRegistry();
+		ObservationRegistry registry = ObservationRegistry.create();
+		registry.observationConfig()
+			.observationHandler(new GraphNodeObservationHandler(meters))
+			.observationHandler(new GraphObservationHandler(meters));
+
+		// The node and its stream carry different ids: the observation is opened for
+		// parent, the error is reported for child. Nothing may be left behind once the graph
+		// failed.
+		StateGraph workflow = new StateGraph(() -> {
+			Map<String, KeyStrategy> strategies = new HashMap<>();
+			strategies.put("stream", new AppendStrategy());
+			return strategies;
+		}).addEdge(START, "parent")
+			.addNode("parent", node_async(state -> Map.of("stream",
+					GraphFlux.of("child", Flux.error(new IllegalStateException("child failed"))))))
+			.addEdge("parent", END);
+
+		var app = workflow.compile(CompileConfig.builder()
+			.withLifecycleListener(new GraphObservationLifecycleListener(registry))
+			.build());
+
+		int retainedBefore = GraphObservationLifecycleListener.trackedExecutions();
+		RuntimeException error = assertThrows(RuntimeException.class,
+				() -> app.stream(Map.of(), RunnableConfig.builder().threadId("thread-1").build()).blockLast());
+		assertEquals("child failed", error.getMessage());
+		assertEquals(retainedBefore, GraphObservationLifecycleListener.trackedExecutions(),
+				"a graph that failed must not leave its observation behind");
+	}
+
+	@Test
+	void finishedExecutionsThatOweANotificationAreBounded() {
+		SimpleMeterRegistry meters = new SimpleMeterRegistry();
+		ObservationRegistry registry = ObservationRegistry.create();
+		registry.observationConfig()
+			.observationHandler(new GraphNodeObservationHandler(meters))
+			.observationHandler(new GraphObservationHandler(meters));
+
+		GraphObservationLifecycleListener listener = new GraphObservationLifecycleListener(registry);
+		int retainedBefore = GraphObservationLifecycleListener.trackedExecutions();
+		int executions = 40;
+		for (int i = 0; i < executions; i++) {
+			Map<String, Object> state = Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "execution-" + i);
+			listener.onStart(START, state, null);
+			listener.before("nodeA", state, null, System.currentTimeMillis());
+			// The graph ends while the node is still unreported, which is the shape a late
+			// notification needs the context for.
+			listener.onComplete(END, state, null);
+		}
+
+		assertTrue(GraphObservationLifecycleListener.trackedExecutions() - retainedBefore <= 32,
+				"finished executions waiting for a notification must not accumulate: "
+						+ GraphObservationLifecycleListener.trackedExecutions());
+
+		// Report the nodes that are still retained, so the cases in this class do not share
+		// that state.
+		for (int i = 0; i < executions; i++) {
+			listener.onNodeError("nodeA", Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "execution-" + i),
+					new IllegalStateException("reported late"), null);
+		}
+		assertEquals(retainedBefore, GraphObservationLifecycleListener.trackedExecutions(),
+				"a late notification must release the execution it was waiting for");
 	}
 
 	private static double counterCount(SimpleMeterRegistry meters, String name, String tagKey, String tagValue) {
