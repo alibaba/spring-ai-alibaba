@@ -87,6 +87,7 @@ import static com.alibaba.cloud.ai.graph.RunnableConfig.HUMAN_FEEDBACK_METADATA_
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_BEFORE;
 import static com.alibaba.cloud.ai.graph.internal.node.ParallelNode.getExecutor;
 
@@ -568,6 +569,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
+				.doOnError(error -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_ERROR, error))
 				.doOnTerminate(notifyAfter)
 				.doOnCancel(notifyAfter);
 			return observeNode(invocation, nodeEvents, branchPause::get);
@@ -576,9 +578,14 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 	private static void notifyBranchListener(GraphRunnerContext context, String nodeId, OverAllState state,
 			RunnableConfig config, String event) {
+		notifyBranchListener(context, nodeId, state, config, event, null);
+	}
+
+	private static void notifyBranchListener(GraphRunnerContext context, String nodeId, OverAllState state,
+			RunnableConfig config, String event, Throwable error) {
 		LifeListenerUtil.processListenersLIFO(nodeId,
 				new LinkedBlockingDeque<>(context.getCompiledGraph().compileConfig.lifecycleListeners()),
-				state.data(), config, event, null);
+				state.data(), config, event, error);
 	}
 
 	private Flux<GraphResponse<NodeOutput>> streamBranchResult(GraphRunnerContext context, String nodeId,

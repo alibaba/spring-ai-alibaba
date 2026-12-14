@@ -85,6 +85,13 @@ public class StateGraph {
 	public static final String NODE_AFTER = "__NODE_AFTER__";
 
 	/**
+	 * Constant representing the failure of a single node. Unlike {@link #ERROR} this does
+	 * not mean the graph failed: a parallel branch can fail while the aggregation still
+	 * lets the graph continue.
+	 */
+	public static final String NODE_ERROR = "__NODE_ERROR__";
+
+	/**
 	 * Collection of nodes in the graph.
 	 */
 	final Nodes nodes = new Nodes();

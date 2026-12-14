@@ -27,6 +27,7 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_BEFORE;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 
 /**
@@ -75,6 +76,9 @@ public class LifeListenerUtil {
 			}
 			else if (NODE_AFTER.equals(scene)) {
 				listener.after(currentNodeId, currentState, runnableConfig, SystemClock.now());
+			}
+			else if (NODE_ERROR.equals(scene)) {
+				listener.onNodeError(currentNodeId, currentState, e, runnableConfig);
 			}
 
 			// Recursively process remaining listeners
