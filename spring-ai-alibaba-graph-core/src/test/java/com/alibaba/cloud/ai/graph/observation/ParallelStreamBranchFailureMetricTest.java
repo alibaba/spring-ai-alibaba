@@ -21,7 +21,9 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
@@ -175,6 +177,10 @@ class ParallelStreamBranchFailureMetricTest {
 		// to be reported through after(), the same callback a completed node uses, so a
 		// listener could not tell the two apart.
 		var terminalScenes = new CopyOnWriteArrayList<String>();
+		// The aggregation cancels the branch it did not pick after the winner finished, so
+		// the cancellation is dispatched from that branch's own thread and can land after
+		// the graph has already produced its last output.
+		var cancellationReported = new CountDownLatch(1);
 		GraphLifecycleListener recorder = new GraphLifecycleListener() {
 			@Override
 			public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long curTime) {
@@ -184,6 +190,7 @@ class ParallelStreamBranchFailureMetricTest {
 			@Override
 			public void onNodeCancelled(String nodeId, Map<String, Object> state, RunnableConfig config) {
 				terminalScenes.add("cancelled:" + nodeId);
+				cancellationReported.countDown();
 			}
 		};
 
@@ -208,6 +215,8 @@ class ParallelStreamBranchFailureMetricTest {
 		assertEquals(0.0, nodeCounter(meters, "slowStream", "false"),
 				"a cancelled branch did not fail either and must not be a failure");
 		assertEquals(1.0, graphCounter(meters, "true"), "the graph itself succeeds");
+		assertTrue(cancellationReported.await(5, TimeUnit.SECONDS),
+				"the cancelled branch must be reported as cancelled, got " + terminalScenes);
 		assertTrue(terminalScenes.contains("cancelled:slowStream"),
 				"the cancelled branch must be reported as cancelled, got " + terminalScenes);
 		assertFalse(terminalScenes.contains("after:slowStream"),
