@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -280,11 +281,37 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			if (ex != null) {
 				obs.error(ex);
 			}
+			// The graph failed, so a node observation that is still open never got its own
+			// terminal scene. That is the case for a node whose stream fails under a child
+			// id: the error is reported for the child, the owner stays open, and its later
+			// after() would record a success for a node that failed. Close it with the error
+			// here instead.
+			failOpenNodeObservations(ctx, ex);
 		}
 
 		obs.stop();
 		// Unregister context
 		unregister(executionId);
+	}
+
+	private static void failOpenNodeObservations(GraphObservationContext ctx, Throwable ex) {
+		for (String key : List.copyOf(ctx.nodeObservations.keySet())) {
+			Observation.Scope scope = ctx.nodeScopes.remove(key);
+			if (scope != null) {
+				scope.close();
+			}
+			Observation nodeObservation = ctx.nodeObservations.remove(key);
+			if (nodeObservation == null) {
+				continue;
+			}
+			nodeObservation.lowCardinalityKeyValue(
+					SpringAiAlibabaObservationMetricAttributes.GRAPH_NODE_SUCCESS.value(),
+					"false");
+			if (ex != null) {
+				nodeObservation.error(ex);
+			}
+			nodeObservation.stop();
+		}
 	}
 
 	private void startNodeObservation(String nodeId, Map<String, Object> state, RunnableConfig config) {

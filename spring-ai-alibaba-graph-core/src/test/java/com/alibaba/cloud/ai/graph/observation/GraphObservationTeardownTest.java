@@ -131,6 +131,10 @@ class GraphObservationTeardownTest {
 		assertEquals("child failed", error.getMessage());
 		assertEquals(retainedBefore, GraphObservationLifecycleListener.trackedExecutions(),
 				"a graph that failed must not leave its observation behind");
+		assertEquals(1.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "false"),
+				"the node whose stream failed must be counted as a failure");
+		assertEquals(0.0, counterCount(meters, NODE_METER, NODE_SUCCESS_TAG, "true"),
+				"the node whose stream failed must not be counted as a success");
 	}
 
 	@Test
