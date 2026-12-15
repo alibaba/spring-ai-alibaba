@@ -1,0 +1,21 @@
+{
+  "name": "@saa/adapter-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@saa/protocol": "workspace:*",
+    "@saa/runtime-sdk": "workspace:*",
+    "acorn": "8.15.0"
+  }
+}

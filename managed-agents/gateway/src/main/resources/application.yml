@@ -1,0 +1,67 @@
+server:
+  shutdown: graceful
+  port: ${MANAGED_AGENTS_GATEWAY_PORT:18080}
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  application:
+    name: managed-agents-gateway
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            # Long-lived SSE (/v1/sessions/*/events/stream) must not be cut by the default timeout.
+            connect-timeout: 5000
+            response-timeout: 1h
+            pool:
+              # Retire idle NAT/Pod connections before the deployment drain window ends.
+              # Pool expiry applies between requests; active SSE streams are not timed out.
+              max-idle-time: 5s
+              max-life-time: 60s
+              eviction-interval: 2s
+              leasing-strategy: lifo
+          default-filters:
+            # Never forward client-supplied internal auth headers through the public gateway.
+            - RemoveRequestHeader=X-Managed-Agents-Internal-Token
+            - RemoveRequestHeader=X-Managed-Agents-Internal-User
+            - RemoveRequestHeader=X-Managed-Agents-Internal-Environment
+            - RemoveRequestHeader=X-Managed-Agents-Runtime-Token
+            - RemoveRequestHeader=X-Managed-Agents-Environment-Key
+          routes:
+            - id: reject-internal
+              uri: no://op
+              order: -1
+              predicates:
+                - Path=/api/internal/**,/internal/**,/v1/tool-workers/**,/actuator/**
+              filters:
+                - SetStatus=404
+            - id: agent-session-lifecycle
+              uri: ${managed-agents.agent-service-url}
+              order: 0
+              predicates:
+                - Path=/v1/sessions,/v1/sessions/**
+            - id: control-api
+              uri: ${managed-agents.control-plane-url}
+              order: 10
+              predicates:
+                - Path=/api/**,/hooks/**
+            - id: control-spa
+              uri: ${managed-agents.control-plane-url}
+              order: 100
+              predicates:
+                - Path=/**
+
+managed-agents:
+  control-plane-url: ${MANAGED_AGENTS_CONTROL_URL:http://localhost:8080}
+  agent-service-url: ${MANAGED_AGENTS_AGENT_SERVICE_URL:http://localhost:8084}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+      discovery:
+        enabled: false

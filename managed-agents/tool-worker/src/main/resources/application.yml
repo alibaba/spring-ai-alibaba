@@ -1,0 +1,46 @@
+server:
+  port: ${MANAGED_AGENTS_PORT:8085}
+  shutdown: graceful
+spring:
+  application:
+    name: managed-tool-worker
+  main:
+    web-application-type: reactive
+  http:
+    codecs:
+      max-in-memory-size: 16MB
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+managed-agents:
+  vault:
+    master-key: ${MANAGED_AGENTS_VAULT_MASTER_KEY:}
+  durable:
+    jdbc-url: ${MANAGED_DURABLE_JDBC_URL:jdbc:postgresql://localhost:5432/managed}
+    jdbc-pool-max-size: ${MANAGED_DURABLE_JDBC_POOL_MAX_SIZE:64}
+    jdbc-pool-acquire-timeout-ms: ${MANAGED_DURABLE_JDBC_POOL_ACQUIRE_TIMEOUT_MS:15000}
+    jdbc-user: ${MANAGED_DURABLE_JDBC_USER:postgres}
+    jdbc-password: ${MANAGED_DURABLE_JDBC_PASSWORD:}
+    initialize-schema: ${MANAGED_DURABLE_INITIALIZE_SCHEMA:false}
+    objects: ${MANAGED_DURABLE_OBJECTS:database}
+    object-directory: ${MANAGED_DURABLE_OBJECT_DIRECTORY:./data/objects}
+    object-endpoint: ${MANAGED_DURABLE_OBJECT_ENDPOINT:}
+    object-bucket: ${MANAGED_DURABLE_OBJECT_BUCKET:}
+    object-access-key: ${MANAGED_DURABLE_OBJECT_ACCESS_KEY:}
+    object-secret-key: ${MANAGED_DURABLE_OBJECT_SECRET_KEY:}
+    hands-token: ${MANAGED_AGENTS_HANDS_TOKEN:}
+    service-url: ${MANAGED_DURABLE_SERVICE_URL:http://localhost:9084/internal/durable/}
+    hands-parallelism: ${MANAGED_DURABLE_HANDS_PARALLELISM:0}
+    hands-recovery-parallelism: ${MANAGED_DURABLE_HANDS_RECOVERY_PARALLELISM:0}
+    hands-batch-parallelism: ${MANAGED_DURABLE_HANDS_BATCH_PARALLELISM:0}
+    hands-command-cache-messages: ${MANAGED_DURABLE_HANDS_COMMAND_CACHE_MESSAGES:256}
+    hands-command-cache-bytes: ${MANAGED_DURABLE_HANDS_COMMAND_CACHE_BYTES:16777216}
+    hands-command-consumption-threads: ${MANAGED_DURABLE_HANDS_COMMAND_CONSUMPTION_THREADS:32}
+    hands-control-cache-messages: ${MANAGED_DURABLE_HANDS_CONTROL_CACHE_MESSAGES:32}
+    hands-control-consumption-threads: ${MANAGED_DURABLE_HANDS_CONTROL_CONSUMPTION_THREADS:8}
+    hands-publication-slots: ${MANAGED_DURABLE_HANDS_PUBLICATION_SLOTS:32}
+    hands-drain-timeout: ${MANAGED_DURABLE_HANDS_DRAIN_TIMEOUT:20s}
+    local-sandbox-enabled: ${MANAGED_DURABLE_LOCAL_SANDBOX_ENABLED:false}
+    local-sandboxes: ${MANAGED_DURABLE_LOCAL_SANDBOX_DIRECTORY:./data/sandboxes}

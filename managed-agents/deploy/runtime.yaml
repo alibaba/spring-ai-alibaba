@@ -1,0 +1,38 @@
+# Runtime and Agent Worker for the self-hosted development stack.
+services:
+  runtime:
+    image: ${SAA_RUNTIME_IMAGE:-saa-independent-runtime:0.1.0}
+    restart: unless-stopped
+    environment:
+      SAA_HOST: 0.0.0.0
+      DATABASE_URL: postgres://managed_agents:${POSTGRES_PASSWORD:?Required}@db/managed_agents
+      SAA_PLATFORM_KEY: ${MANAGED_AGENTS_RUNTIME_KEY:?Required}
+      SAA_CONFIG_JSON: >-
+        {"agents":[],"tokens":{
+        "${SAA_WORKER_TOKEN:?Required}":{"kind":"worker","subject":"agent-pool","tenant":"default","harnesses":["typescript","pi"],"modelRoutes":["${SAA_MODEL_ROUTE:?Required}"]},
+        "${MANAGED_AGENTS_RUNTIME_HANDS_TOKEN:?Required}":{"kind":"hands","subject":"tools","tenant":"default","target":"managed-tools"}}}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/readyz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      db: {condition: service_healthy}
+  agent-worker:
+    image: ${SAA_AGENT_IMAGE:-saa-independent-node-worker:0.1.0}
+    restart: unless-stopped
+    environment:
+      SAA_URL: http://runtime:8100
+      SAA_HARNESSES: typescript,pi
+      SAA_TOKEN: ${SAA_WORKER_TOKEN:?Required}
+      SAA_STREAM: "true"
+      SAA_MODEL: ${SAA_MODEL:?Required}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:?Required}
+      OPENAI_API_KEY: ${MANAGED_MODEL_API_KEY:?Required}
+    depends_on:
+      runtime: {condition: service_healthy}
+  agent-service:
+    environment:
+      MANAGED_AGENTS_RUNTIME_HARNESSES: typescript,pi
+    depends_on:
+      runtime: {condition: service_healthy}

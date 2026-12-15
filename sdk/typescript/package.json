@@ -1,0 +1,24 @@
+{
+  "name": "@saa/agent-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./managed": {
+      "types": "./dist/managed.d.ts",
+      "default": "./dist/managed.js"
+    }
+  }
+}

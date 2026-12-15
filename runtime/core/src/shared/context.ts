@@ -1,0 +1,235 @@
+import {
+  id,
+  type Data,
+  type Principal,
+  type Role,
+  type EventRecord,
+} from "@saa/protocol";
+import {
+  uuid,
+  hash,
+  conflict,
+  allow,
+  found,
+  type Thread,
+  type Session,
+} from "./records.js";
+import { cursor } from "./cursors.js";
+import type { Transaction } from "@saa/storage";
+
+// The host wires the session projection into the same transaction as the execution.
+export interface RuntimeTransaction extends Transaction {
+  changedSession?: { tenant: string; sid: string };
+  project(context: Context, event: EventRecord): Promise<void>;
+}
+export class Context {
+  readonly tenant: string;
+  constructor(
+    public tx: RuntimeTransaction,
+    public actor: Principal,
+    public sid: string,
+    public session: Session,
+    public seq: number,
+    public floor: number,
+    public role: Role,
+  ) {
+    this.tenant = actor.tenant;
+  }
+  get now() {
+    return this.tx.now;
+  }
+  get sk(): [string, string] {
+    return [this.tenant, this.sid];
+  }
+  static async open(tx: RuntimeTransaction, actor: Principal, sid: string) {
+    const row = found(
+      await tx.one(
+        "SELECT * FROM saa_sessions WHERE tenant=? AND sid=?" +
+          (tx.pg && !tx.readOnly ? " FOR UPDATE" : ""),
+        actor.tenant,
+        id(sid, "sessionId"),
+      ),
+    );
+    if (tx.pg && !tx.readOnly)
+      tx.now = Number(
+        (
+          await tx.one(
+            "SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms",
+          )
+        ).ms,
+      );
+    let role: Role = "owner";
+    if (actor.kind === "user") {
+      const member = found(
+        await tx.one(
+          "SELECT role FROM saa_members WHERE tenant=? AND sid=? AND subject=?",
+          actor.tenant,
+          sid,
+          actor.subject,
+        ),
+      );
+      role = member.role;
+    }
+    const session: Session = JSON.parse(row.payload);
+    if (actor.kind === "user")
+      allow(Boolean(session.grant) === Boolean(actor.platform));
+    return new Context(
+      tx,
+      actor,
+      sid,
+      session,
+      Number(row.seq),
+      Number(row.floor_seq),
+      role,
+    );
+  }
+  permit() {
+    const grant = this.session.grant;
+    if (!grant) return "active";
+    if (!grant.allowed) return "revoked";
+    return grant.until <= this.now ? "expired" : "active";
+  }
+  async canRun(subject: string) {
+    return !!(await this.tx.one(
+      `SELECT 1 FROM saa_members m WHERE tenant=? AND sid=? AND subject=? AND role IN ('owner','editor')
+    AND NOT EXISTS(SELECT 1 FROM saa_restrictions r WHERE r.tenant=m.tenant AND r.subject=m.subject AND r.disabled=1)`,
+      ...this.sk,
+      subject,
+    ));
+  }
+  async event(
+    type: string,
+    data: Data = {},
+    t?: { turnId: string; threadId: string },
+    threadId = t?.threadId,
+  ) {
+    this.tx.changedSession = { tenant: this.tenant, sid: this.sid };
+    const seq = ++this.seq;
+    const event: EventRecord = {
+      seq: String(seq),
+      cursor: cursor(this.tenant, this.sid, seq),
+      sessionId: this.sid,
+      at: this.now,
+      type,
+      data,
+      turnId: t?.turnId,
+      threadId,
+    };
+    await this.tx.exec(
+      "INSERT INTO saa_events(tenant,sid,seq,tid,turn_id,payload) VALUES(?,?,?,?,?,?)",
+      ...this.sk,
+      seq,
+      threadId ?? null,
+      t?.turnId ?? null,
+      JSON.stringify(event),
+    );
+    await this.tx.exec(
+      "UPDATE saa_sessions SET seq=?,payload=? WHERE tenant=? AND sid=?",
+      seq,
+      JSON.stringify(this.session),
+      ...this.sk,
+    );
+    await this.tx.project(this, event);
+    if (
+      this.tx.emitHints &&
+      [
+        "turn.accepted",
+        "model.retry",
+        "tool.retry",
+        "model.scheduled",
+        "turn.waiting",
+        "turn.resumed",
+        "turn.awakened",
+        "tool.dispatched",
+        "turn.state",
+        "turn.succeeded",
+        "turn.failed",
+        "turn.canceled",
+        "approval.requested",
+      ].includes(type)
+    ) {
+      const messageId = uuid();
+      const hint = {
+        messageId,
+        sessionId: this.sid,
+        threadId,
+        turnId: t?.turnId,
+        type,
+        seq: event.seq,
+        generation: seq,
+        executionId: data.executionId,
+      };
+      await this.tx.exec(
+        "INSERT INTO saa_outbox(tenant,sid,message_id,available,body) VALUES(?,?,?,?,?)",
+        ...this.sk,
+        messageId,
+        data.wakeAt ?? data.retryAt ?? this.now,
+        JSON.stringify(hint),
+      );
+    }
+    return event;
+  }
+  async once<T extends Data>(
+    scope: string,
+    rid: string,
+    data: Data,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    id(rid, "requestId");
+    const digest = hash(data);
+    const old = await this.tx.one(
+      "SELECT * FROM saa_receipts WHERE tenant=? AND sid=? AND scope=? AND rid=?",
+      ...this.sk,
+      scope,
+      rid,
+    );
+    if (old) {
+      conflict(
+        old.subject === this.actor.subject && old.digest === digest,
+        "request ID already bound",
+      );
+      return JSON.parse(old.response);
+    }
+    const result = await action();
+    await this.tx.exec(
+      "INSERT INTO saa_receipts(tenant,sid,scope,rid,subject,digest,response) VALUES(?,?,?,?,?,?,?)",
+      ...this.sk,
+      scope,
+      rid,
+      this.actor.subject,
+      digest,
+      JSON.stringify(result),
+    );
+    return result;
+  }
+  async thread(tid: string): Promise<Thread> {
+    return JSON.parse(
+      found(
+        await this.tx.one(
+          "SELECT payload FROM saa_threads WHERE tenant=? AND sid=? AND tid=?",
+          ...this.sk,
+          id(tid),
+        ),
+      ).payload,
+    );
+  }
+  async saveThread(th: Thread, create = false) {
+    if (create)
+      conflict(
+        await this.tx.exec(
+          "INSERT INTO saa_threads(tenant,sid,tid,payload) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+          ...this.sk,
+          th.threadId,
+          JSON.stringify(th),
+        ),
+        "thread already exists",
+      );
+    else
+      await this.tx.exec(
+        "UPDATE saa_threads SET payload=? WHERE tenant=? AND sid=? AND tid=?",
+        JSON.stringify(th),
+        ...this.sk,
+        th.threadId,
+      );
+  }
+}

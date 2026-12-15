@@ -1,0 +1,157 @@
+# Copyright 2024-2026 the original author or authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: managed-agents
+
+x-store: &store
+  MANAGED_DURABLE_JDBC_URL: jdbc:postgresql://db:5432/managed_agents?currentSchema=durable
+  MANAGED_DURABLE_JDBC_USER: managed_agents
+  MANAGED_DURABLE_JDBC_PASSWORD: ${POSTGRES_PASSWORD:?Required}
+  MANAGED_DURABLE_OBJECTS: database
+x-mq: &mq
+  MANAGED_DURABLE_MQ_ENDPOINT: ${MANAGED_DURABLE_MQ_ENDPOINT:?Set the LiteTopic RocketMQ 5 gRPC proxy address}
+  MANAGED_DURABLE_MQ_ACCESS_KEY: ${MANAGED_DURABLE_MQ_ACCESS_KEY:-}
+  MANAGED_DURABLE_MQ_SECRET_KEY: ${MANAGED_DURABLE_MQ_SECRET_KEY:-}
+  MANAGED_DURABLE_MQ_NAMESPACE: ${MANAGED_DURABLE_MQ_NAMESPACE:-managed}
+x-java-health: &java-health
+  test: [CMD-SHELL, 'curl -fsS http://localhost:$${MANAGED_AGENTS_PORT}/actuator/health >/dev/null']
+  interval: 10s
+  timeout: 5s
+  retries: 30
+  start_period: 60s
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: managed_agents
+      POSTGRES_USER: managed_agents
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Required}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U managed_agents -d managed_agents']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  schema-durable:
+    image: ${IMAGE_REPOSITORY:?Required}/managed-agents-agent-service:${SERVICE_VERSION:?Required}
+    entrypoint: [java, -Dloader.main=io.ma.managed.server.durable.ManagedSchemaMain, -cp, /app.jar, org.springframework.boot.loader.launch.PropertiesLauncher]
+    environment: *store
+    depends_on:
+      db: {condition: service_healthy}
+  schema-control:
+    image: ${IMAGE_REPOSITORY}/managed-agents-control-plane:${SERVICE_VERSION}
+    command: [--storage-driver=postgres, --migrate-only]
+    environment:
+      CONTROL_PLANE_PRODUCT_DSN: postgres://managed_agents:${POSTGRES_PASSWORD}@db:5432/managed_agents?sslmode=disable
+      CONTROL_PLANE_STORAGE_DSN: postgres://managed_agents:${POSTGRES_PASSWORD}@db:5432/managed_agents?sslmode=disable&search_path=rt
+    depends_on:
+      db: {condition: service_healthy}
+  gateway:
+    image: ${IMAGE_REPOSITORY}/managed-agents-gateway:${SERVICE_VERSION}
+    environment:
+      MANAGED_AGENTS_GATEWAY_PORT: 18080
+      MANAGED_AGENTS_CONTROL_URL: http://control-plane:8080
+      MANAGED_AGENTS_AGENT_SERVICE_URL: http://agent-service:8084
+      MANAGED_AGENTS_USER_FILES_ENABLED: ${MANAGED_AGENTS_USER_FILES_ENABLED:-true}
+    ports:
+      - '${BIND_ADDRESS:-127.0.0.1}:${CONTROL_PLANE_PUBLIC_PORT:-${GATEWAY_PORT:-18080}}:18080'
+    healthcheck:
+      <<: *java-health
+      test: [CMD, curl, -fsS, http://localhost:18080/actuator/health]
+    depends_on:
+      agent-service: {condition: service_healthy}
+  control-plane:
+    image: ${IMAGE_REPOSITORY}/managed-agents-control-plane:${SERVICE_VERSION}
+    command: [--storage-driver=postgres, --schema-mode=validate, --enable-runtime-workers=true, "--execution-slots=${CONTROL_PLANE_EXECUTION_SLOTS:-0}"]
+    environment:
+      <<: *mq
+      CONTROL_PLANE_HTTP_BIND: ':8081'
+      CONTROL_PLANE_PUBLIC_BIND: ':8080'
+      MANAGED_AGENTS_USER_FILES_ENABLED: ${MANAGED_AGENTS_USER_FILES_ENABLED:-true}
+      CONTROL_PLANE_ENABLE_KUBERNETES: 'false'
+      CONTROL_PLANE_SEED_USERS: 'false'
+      CONTROL_PLANE_PRODUCT_DSN: postgres://managed_agents:${POSTGRES_PASSWORD}@db:5432/managed_agents?sslmode=disable
+      CONTROL_PLANE_STORAGE_DSN: postgres://managed_agents:${POSTGRES_PASSWORD}@db:5432/managed_agents?sslmode=disable&search_path=rt
+      CONTROL_PLANE_BOOTSTRAP_ADMIN: ${CONTROL_PLANE_BOOTSTRAP_ADMIN:-admin}
+      CONTROL_PLANE_BOOTSTRAP_PASSWORD: ${CONTROL_PLANE_BOOTSTRAP_PASSWORD:?Required}
+      MANAGED_AGENTS_JWT_SECRET: ${MANAGED_AGENTS_JWT_SECRET:?Required}
+      MANAGED_AGENTS_INTERNAL_TOKEN: ${MANAGED_AGENTS_INTERNAL_TOKEN:?Required}
+      MANAGED_AGENTS_VAULT_MASTER_KEY: ${MANAGED_AGENTS_VAULT_MASTER_KEY}
+      MANAGED_AGENTS_AGENT_SERVICE_URL: http://agent-service:8084
+      MANAGED_AGENTS_CHANNEL_SLOTS: ${MANAGED_AGENTS_CHANNEL_SLOTS:-0}
+      MANAGED_AGENTS_ALLOW_LOCAL_ENVIRONMENT: ${MANAGED_DURABLE_LOCAL_SANDBOX_ENABLED:-false}
+      CONTROL_PLANE_WORKSPACE_ROOT: /data/workspaces
+      CONTROL_PLANE_ARTIFACT_ROOT: /data/artifacts
+    volumes:
+      - workspaces:/data/workspaces
+      - artifacts:/data/artifacts
+    healthcheck:
+      test: [CMD, /control-plane, --healthcheck]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      schema-control: {condition: service_completed_successfully}
+  agent-service:
+    image: ${IMAGE_REPOSITORY}/managed-agents-agent-service:${SERVICE_VERSION}
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      <<: [*store, *mq]
+      MANAGED_AGENTS_PORT: 8084
+      MANAGED_AGENTS_RUNTIME_URL: ${MANAGED_AGENTS_RUNTIME_URL:-http://runtime:8100}
+      MANAGED_AGENTS_RUNTIME_KEY: ${MANAGED_AGENTS_RUNTIME_KEY:?Runtime signing key required}
+      MANAGED_AGENTS_RUNTIME_HARNESS: ${MANAGED_AGENTS_RUNTIME_HARNESS:-typescript}
+      MANAGED_AGENTS_RUNTIME_HANDS: ${MANAGED_AGENTS_RUNTIME_HANDS:-managed-tools}
+      MANAGED_AGENTS_VAULT_MASTER_KEY: ${MANAGED_AGENTS_VAULT_MASTER_KEY:?Required}
+      MANAGED_AGENTS_JWT_SECRET: ${MANAGED_AGENTS_JWT_SECRET}
+      MANAGED_AGENTS_INTERNAL_TOKEN: ${MANAGED_AGENTS_INTERNAL_TOKEN}
+      MANAGED_AGENTS_HANDS_TOKEN: ${MANAGED_AGENTS_HANDS_TOKEN:?Required}
+      MANAGED_AGENTS_CONTROL_PLANE_URL: http://control-plane:8081
+      MANAGED_DURABLE_MODEL_BINDINGS: ${MANAGED_DURABLE_MODEL_BINDINGS:?Set the admitted model alias catalog}
+      MANAGED_DURABLE_SERVICE_PARALLELISM: ${MANAGED_DURABLE_SERVICE_PARALLELISM:-0}
+    healthcheck: *java-health
+    depends_on:
+      schema-durable: {condition: service_completed_successfully}
+  tool-worker:
+    image: ${IMAGE_REPOSITORY}/managed-agents-tool-worker:${SERVICE_VERSION}
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      <<: *store
+      MANAGED_AGENTS_PORT: 8085
+      MANAGED_AGENTS_RUNTIME_URL: ${MANAGED_AGENTS_RUNTIME_URL:-http://runtime:8100}
+      MANAGED_AGENTS_RUNTIME_HANDS_TOKEN: ${MANAGED_AGENTS_RUNTIME_HANDS_TOKEN:?Tool Worker token required}
+      MANAGED_AGENTS_VAULT_MASTER_KEY: ${MANAGED_AGENTS_VAULT_MASTER_KEY:?Required}
+      MANAGED_DURABLE_SERVICE_URL: http://agent-service:9084/internal/durable/
+      MANAGED_AGENTS_HANDS_TOKEN: ${MANAGED_AGENTS_HANDS_TOKEN}
+      MANAGED_DURABLE_HANDS_PARALLELISM: ${MANAGED_DURABLE_HANDS_PARALLELISM:-0}
+      MANAGED_DURABLE_HANDS_RECOVERY_PARALLELISM: ${MANAGED_DURABLE_HANDS_RECOVERY_PARALLELISM:-0}
+      MANAGED_DURABLE_HANDS_BATCH_PARALLELISM: ${MANAGED_DURABLE_HANDS_BATCH_PARALLELISM:-0}
+      MANAGED_DURABLE_LOCAL_SANDBOX_ENABLED: ${MANAGED_DURABLE_LOCAL_SANDBOX_ENABLED:-false}
+      MANAGED_DURABLE_LOCAL_SANDBOX_DIRECTORY: /data/sandboxes
+      E2B_API_KEY: ${E2B_API_KEY:-}
+    volumes:
+      - sandboxes:/data/sandboxes
+    healthcheck: *java-health
+    depends_on:
+      agent-service: {condition: service_healthy}
+volumes:
+  postgres:
+  workspaces:
+  artifacts:
+  sandboxes:

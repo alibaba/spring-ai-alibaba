@@ -1,0 +1,50 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "protocol"
+    },
+    {
+      "path": "storage"
+    },
+    {
+      "path": "core"
+    },
+    {
+      "path": "sdk/mcp-ts"
+    },
+    {
+      "path": "connectors"
+    },
+    {
+      "path": "server"
+    },
+    {
+      "path": "app-server"
+    },
+    {
+      "path": "sdk/typescript"
+    },
+    {
+      "path": "sdk/adapter-ts"
+    },
+    {
+      "path": "sdk/hands-ts"
+    },
+    {
+      "path": "workers/typescript"
+    },
+    {
+      "path": "workers/hands"
+    },
+    {
+      "path": "clients/cli"
+    },
+    {
+      "path": "clients/acp"
+    },
+    {
+      "path": "adapters/harness-tools"
+    }
+  ]
+}

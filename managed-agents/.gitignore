@@ -1,0 +1,228 @@
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### IntelliJ IDEA ###
+.idea/
+*.iws
+*.iml
+*.ipr
+
+### Eclipse ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!/control-plane/console/src/features/build/
+!/control-plane/console/src/features/build/**
+!**/src/main/**/build/
+!**/src/test/**/build/
+### VS Code ###
+.vscode/
+.claude/
+.codex
+.cursor
+### Mac OS ###
+.DS_Store
+
+.flattened-pom.xml
+**/dependency-reduced-pom.xml
+
+### Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+### Docs
+docs/_build
+.venv/
+
+
+# vibe coding
+.claude
+openspec
+.omc/
+.qoder/
+.cursor/
+.codex-tmp/
+
+##Log
+logs/
+
+## Frontend (all console/ directories across examples and extensions)
+# Dependencies
+**/console/node_modules/
+# Build output
+**/console/dist/
+**/console/build/
+**/console/.output/
+# Vite / bundler caches
+**/console/.vite/
+**/console/.cache/
+**/console/.parcel-cache/
+# Type-check / tsc output
+**/console/*.tsbuildinfo
+# Env files (may contain secrets)
+**/console/.env.local
+**/console/.env.*.local
+# Coverage
+**/console/coverage/
+# Storybook
+**/console/storybook-static/
+# boba-tea-shop: generated static assets served by the supervisor-agent
+**/boba-tea-shop/supervisor-agent/**/static/
+# copilotkit: console-maven-plugin npm build output served from the jar
+managed-agents-examples/managed-agents-copilotkit/src/main/resources/static/
+
+##managed-agents
+.managed-agents/
+
+## harness db
+**/*.db
+
+.dev-stack/
+
+# controlplane local build artifacts
+/control-plane/bin/
+/control-plane/control-plane
+/control-plane/control-plane.exe
+/control-plane/*.test
+/control-plane/cover.out
+/control-plane/coverage.*
+/control-plane/.idea/
+/.dev-stack/
+
+# Managed Agents release hygiene (reports remain local / CI artifacts).
+/docs/test-reports/
+/control-plane/ui/*
+!/control-plane/ui/.gitkeep
+/control-plane/console/test-results/
+/control-plane/console/playwright-report/
+/release/dist/
+/deploy/.env
+/deploy/*.env
+/deploy/*.local.yaml
+/control-plane/sdk/dsh/node_modules/
+/control-plane/sdk/dsh/dist/
+/control-plane/sdk/dsh/*.tgz
+/control-plane/sdk/python/dist/
+/control-plane/sdk/python/.pytest_cache/
+
+# Mintlify documentation dependencies and local preview
+/docs/node_modules/
+/docs/.mintlify/
+
+# Standalone Service SDK caches and local environments
+**/node_modules/
+**/.venv/
+**/.pytest_cache/
+**/sdk/python/build/
+
+# Native-runtime objects produced by local service tests
+/*/data/managed-runtime-blobs/
+
+# Compiled binaries and packaged distributions
+/aliyun
+*.class
+*.jar
+*.war
+*.ear
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.test
+*.zip
+*.tar
+*.tar.*
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.7z
+*.rpm
+*.deb
+*.whl
+# Keep the Maven wrapper if one is added to the repository.
+!.mvn/wrapper/maven-wrapper.jar
+
+# Local configuration, runtime files and temporary output
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.log
+*.pid
+*.pid.lock
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-shm
+*.db-wal
+.cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local test runs and raw load-test captures (keep test sources and documentation).
+# Generated local document drafts, figures and supporting scratch scripts.
+/outputs/
+/tests/**/results/
+/tests/**/test-results/
+/tests/**/output/
+/tests/**/reports/
+/tests/pts/**/*.jsonl
+/tests/pts/**/*.jtl
+/tests/pts/**/sessions*.csv
+/tests/pts/**/*.jmx
+*.hprof
+*.heapdump
+*.jfr
+*.pcap
+*.pcapng
+
+# Harness TypeScript packages
+/agent-harness-runtime/typescript/packages/*/dist/
+/agent-harness-runtime/java/*/data/
+
+# Local scratch directories, test coverage and compiler/package-manager caches.
+/tmp/
+/temp/
+coverage/
+*.tsbuildinfo
+.pnpm-store/
+.turbo/
+.nyc_output/
+
+.venv/
+__pycache__/
+
+# Generated historical acceptance results. Retain reusable analysis scripts.
+/docs/acceptance/**/*.json
+/docs/acceptance/**/*.md

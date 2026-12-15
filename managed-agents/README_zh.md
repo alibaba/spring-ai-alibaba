@@ -1,0 +1,22 @@
+# Managed Agents
+
+Managed Agents 管理 Agent 发布、资源、授权和会话。独立 Durable Runtime 负责执行调度、持久状态与恢复。
+
+[Gateway](gateway/) 为所有客户端提供统一入口。控制台、管理 API 和 Webhook 由 Control Plane 处理，`/v1/sessions` 及其子路径（含 SSE）由 Gateway 直接路由到 Agent Service。前端源码在 [control-plane/console/](control-plane/console/)，构建产物由同一个 Go 服务托管。应用可以通过 [Java SDK](../sdk/java/README_zh.md) 或 [TypeScript SDK](../sdk/typescript/) 接入。
+
+Agent Service 负责创建和管理会话、执行 Turn、推送事件。版本和授权已下发时，登录仍有效的所有者可以在控制面停机期间创建首个会话。管理索引通过 RocketMQ 异步更新。详见[会话管理与故障边界](docs/durable-reconstruction.md)。
+
+[控制台](http://127.0.0.1:18080/)和 [Personal Agent](http://127.0.0.1:18080/personal) 共用一个前端、一个部署包和登录状态。旧链接 `/personal.html` 仍可打开。
+
+- [架构与支持边界](docs/durable-reconstruction.md)
+- [API 入门](docs/api-quickstart.md)
+- [API 参考](docs/api-reference.md)
+- [部署](deploy/README.md)
+
+Agent Service 的 `platform` 包处理平台业务，`execution.remote` 负责签名调用 Runtime 和转换执行结果。Agent Worker 运行 Harness，Tool Worker 认领并执行工具。RocketMQ 传递权限、资源和会话索引变更。
+
+## 包名与升级
+
+Java 模块的 Maven 组名和包名前缀为 `io.ma.managed`，控制台和 DSH 插件使用 `@ma` 作为 npm 作用域。已有 Java 客户端需要更新依赖坐标和 import 后重新构建。使用 JFR 采集耗时的应用请同步更新事件过滤器，事件名为 `io.ma.ManagedStage` 和 `io.ma.GatewaySessionRoute`。
+
+可选的 Kubernetes Operator 使用 `managed.ma.internal/v1alpha1`。切换 API 组前，请先导出现有自定义资源，并安排资源引用、标签和终结器的迁移。安装新 CRD 不会自动迁移已有资源，验证迁移结果前请保留原 CRD。

@@ -1,0 +1,130 @@
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { moveObject, s3 } from "@saa/storage";
+import { openAtStartup } from "./startup.js";
+import { DurableRuntime } from "@saa/core";
+import { JobConnector, type ConnectorConfig } from "@saa/connectors";
+import { parseStrict, type Definition } from "@saa/protocol";
+import { httpHost } from "./server.js";
+import { replaceCredentials, type Access } from "./auth.js";
+
+export type RuntimeConfig = Access & {
+  agents: Definition[];
+  connectors?: ConnectorConfig[];
+};
+export async function startRuntime(
+  env = process.env,
+  supplied?: RuntimeConfig,
+  assets?: ReadonlyMap<string, { mime: string; body: Buffer }>,
+) {
+  const config: RuntimeConfig =
+    supplied ??
+    parseStrict(
+      env.SAA_CONFIG_JSON ??
+        readFileSync(env.SAA_CONFIG ?? ".saa/config.json", "utf8"),
+    );
+  if (env.SAA_LOCAL_JOB_URL)
+    for (const c of config.connectors ?? [])
+      if (c.tenant === "local" && c.target === "ci")
+        c.url = env.SAA_LOCAL_JOB_URL;
+  if (!config.tokens || Object.keys(config.tokens).some((k) => k.length < 16))
+    throw Error("Use unique tokens with at least 16 characters");
+  if (env.SAA_DELEGATION_KEY) config.delegationKey = env.SAA_DELEGATION_KEY;
+  if (config.delegationKey && config.delegationKey.length < 32)
+    throw Error("Use at least 32 bytes for delegation");
+  if (env.SAA_PLATFORM_KEY) {
+    if (Buffer.byteLength(env.SAA_PLATFORM_KEY) < 32)
+      throw Error("Use at least 32 bytes for platform delegation");
+    config.platformKey = env.SAA_PLATFORM_KEY;
+  }
+  if (!supplied && !env.SAA_CONFIG_JSON) {
+    process.on("SIGHUP", () => {
+      try {
+        const next = parseStrict(
+          readFileSync(env.SAA_CONFIG ?? ".saa/config.json", "utf8"),
+        );
+        replaceCredentials(config, {
+          tokens: next.tokens,
+          platformKey: env.SAA_PLATFORM_KEY || next.platformKey,
+          delegationKey: env.SAA_DELEGATION_KEY || next.delegationKey,
+        });
+      } catch {
+        console.warn(
+          "Credential reload rejected, existing credentials retained",
+        );
+      }
+    });
+  }
+  const mode = env.SAA_MODE ?? "all";
+  if (mode !== "all" && mode !== "session" && mode !== "worker")
+    throw Error("Invalid SAA_MODE");
+  const objects = s3(env);
+  const runtime = new DurableRuntime(
+    await openAtStartup(env.DATABASE_URL),
+    config.agents,
+    Number(env.SAA_LEASE_MS ?? 15000),
+    env.SAA_OUTBOX === "true",
+    objects,
+  );
+  const server = httpHost(runtime, config, mode, assets);
+  const shutdown = new AbortController();
+  let sweeping = false;
+  let moving = false;
+  const offload =
+    objects && mode !== "session"
+      ? setInterval(async () => {
+          if (moving) return;
+          moving = true;
+          try {
+            for (let i = 0; i < 16 && !shutdown.signal.aborted; i++)
+              if (!(await moveObject(runtime.db, objects))) break;
+          } catch {
+            console.warn("Artifact transfer deferred");
+          } finally {
+            moving = false;
+          }
+        }, 1500)
+      : undefined;
+  const sweep =
+    mode === "session"
+      ? undefined
+      : setInterval(async () => {
+          if (sweeping) return;
+          sweeping = true;
+          try {
+            await runtime.expireDue();
+          } catch {
+            console.warn("Deadline sweep deferred");
+          } finally {
+            sweeping = false;
+          }
+        }, 1000);
+  const jobs =
+    mode === "session"
+      ? []
+      : (config.connectors ?? []).map((c) =>
+          new JobConnector(runtime, c).run(shutdown.signal),
+        );
+  const ready = once(server, "listening");
+  server.listen(Number(env.PORT ?? 8100), env.SAA_HOST ?? "127.0.0.1");
+  try {
+    await ready;
+  } catch (err) {
+    await stop();
+    throw err;
+  }
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw Error("TCP address required");
+  return { server, port: address.port, stop };
+  async function stop() {
+    if (shutdown.signal.aborted) return;
+    shutdown.abort();
+    clearInterval(sweep);
+    clearInterval(offload);
+    server.close();
+    server.closeAllConnections();
+    await Promise.allSettled(jobs);
+    await runtime.close();
+  }
+}

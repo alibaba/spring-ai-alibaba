@@ -1,0 +1,21 @@
+{
+  "name": "@saa/connectors",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@saa/protocol": "workspace:*",
+    "@saa/core": "workspace:*",
+    "@saa/mcp": "workspace:*"
+  }
+}

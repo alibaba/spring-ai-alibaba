@@ -1,0 +1,8 @@
+{
+ "id":"device","version":"1","stateVersion":"1","harness":"spring-ai",
+ "instructions":"Use the desktop tools only for files the user requested. Wait for approval.",
+ "tools":[
+  {"name":"list_files","description":"List files relative to the project","route":"hands","workspace":"project","target":"desktop","idempotent":true,"schema":{"type":"object","properties":{"path":{"type":"string"}}}},
+  {"name":"read_file","description":"Read a single file in the project","route":"hands","workspace":"project","target":"desktop","idempotent":true,"approval":true,"schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}
+ ]
+}

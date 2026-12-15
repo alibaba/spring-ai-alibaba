@@ -1,0 +1,13 @@
+packages:
+  - protocol
+  - core
+  - storage
+  - server
+  - app-server
+  - connectors
+  - sdk/*
+  - clients/*
+  - workers/*
+  - adapters/*
+allowBuilds:
+  esbuild: true

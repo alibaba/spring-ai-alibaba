@@ -1,0 +1,25 @@
+{
+  "name": "@saa/server",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    }
+  },
+  "dependencies": {
+    "@saa/protocol": "workspace:*",
+    "@saa/core": "workspace:*",
+    "@saa/storage": "workspace:*",
+    "@saa/connectors": "workspace:*"
+  },
+  "bin": {
+    "saa-server": "dist/index.js"
+  }
+}

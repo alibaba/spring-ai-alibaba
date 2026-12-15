@@ -1,0 +1,19 @@
+images:
+  runtime: saa-runtime:0.1.0
+  worker: saa-worker:0.1.0
+replicas:
+  api: 2
+  coordinator: 2
+  worker: 2
+secrets:
+  api: saa-runtime-env
+  coordinator: saa-runtime-env
+  worker: saa-worker-env
+runtimeConfig: saa-runtime-config
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi

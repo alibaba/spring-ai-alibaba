@@ -1,0 +1,5 @@
+apiVersion: v2
+name: saa
+version: 0.1.0
+appVersion: "0.1.0"
+description: Standalone Durable Runtime with a separate worker

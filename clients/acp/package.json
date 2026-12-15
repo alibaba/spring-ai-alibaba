@@ -1,0 +1,22 @@
+{
+  "name": "@saa/acp",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@saa/agent-sdk": "workspace:*"
+  },
+  "bin": {
+    "saa-acp": "dist/index.js"
+  }
+}

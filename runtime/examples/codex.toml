@@ -1,0 +1,5 @@
+[mcp_servers.saa]
+command = "saa-mcp"
+env_vars = ["SAA_URL", "SAA_TOKEN_FILE", "SAA_AGENT"]
+enabled_tools = ["saa_start", "saa_follow_up", "saa_status", "saa_cancel"]
+tool_timeout_sec = 60

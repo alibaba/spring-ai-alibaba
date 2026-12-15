@@ -1,0 +1,259 @@
+{
+  "HTTP": {
+    "POST /v1/sessions": [
+      "createSession",
+      "create"
+    ],
+    "GET /v1/sessions": [
+      "list",
+      "sessions"
+    ],
+    "GET /v1/sessions/{id}": [
+      "view",
+      "session"
+    ],
+    "GET /v1/sessions/{id}/events": [
+      "listEvents",
+      "events"
+    ],
+    "GET /v1/sessions/{id}/events/stream": [
+      "watch",
+      "stream"
+    ],
+    "POST /v1/sessions/{id}/requests": [
+      "request",
+      "request"
+    ],
+    "POST /v1/sessions/inbox": [
+      "inbox",
+      "inbox"
+    ]
+  },
+  "operation": {
+    "submit": [
+      "submit",
+      "submit"
+    ],
+    "session": [
+      "view",
+      "session"
+    ],
+    "snapshot": [
+      "snapshot",
+      "snapshot"
+    ],
+    "runs": [
+      "listRuns",
+      "runs"
+    ],
+    "history": [
+      "listMessages",
+      "history"
+    ],
+    "capabilities": [
+      "capabilities",
+      "capabilities"
+    ],
+    "receipt": [
+      "receipt",
+      "receipt"
+    ],
+    "metadata": [
+      "rename",
+      "metadata"
+    ],
+    "run": [
+      "run",
+      "run"
+    ],
+    "interactions": [
+      "interactions",
+      "interactions"
+    ],
+    "events": [
+      "listEvents",
+      "events"
+    ],
+    "steer": [
+      "steer",
+      "steer"
+    ],
+    "convertQueuedToSteer": [
+      "convertQueuedToSteer",
+      "convertQueuedToSteer"
+    ],
+    "inject": [
+      "inject",
+      "inject"
+    ],
+    "respond": [
+      "respond",
+      "respond"
+    ],
+    "resume": [
+      "resume",
+      "resume"
+    ],
+    "signal": [
+      "signal",
+      "signal"
+    ],
+    "withdraw": [
+      "withdraw",
+      "withdraw"
+    ],
+    "cancel": [
+      "cancel",
+      "cancel"
+    ],
+    "checkpoints": [
+      "checkpoints",
+      "checkpoints"
+    ],
+    "restore": [
+      "restore",
+      "restore"
+    ],
+    "fork": [
+      "fork",
+      "fork"
+    ],
+    "lifecycle": [
+      "lifecycle",
+      "lifecycle"
+    ],
+    "jobs": ["jobs", "jobs"],
+    "evaluation": ["evaluation", "evaluation"],
+    "editQueued": ["editQueued", "editQueued"],
+    "withdrawQueued": ["withdrawQueued", "withdrawQueued"],
+    "cancelBatch": ["cancelBatch", "cancelBatch"],
+    "usage": [
+      "usage",
+      "usage"
+    ],
+    "budget": [
+      "budget",
+      "budget"
+    ],
+    "budget.set": [
+      "setBudget",
+      "setBudget"
+    ],
+    "files": [
+      "files",
+      "files"
+    ],
+    "file.put": [
+      "upload",
+      "upload"
+    ],
+    "file.get": [
+      "file",
+      "file"
+    ],
+    "file.content": [
+      "download",
+      "fileContent"
+    ],
+    "artifacts": [
+      "artifacts",
+      "artifacts"
+    ],
+    "artifact.get": [
+      "artifact",
+      "artifact"
+    ],
+    "artifact.publish": [
+      "publish",
+      "publish"
+    ],
+    "artifact.delete": [
+      "deleteArtifact",
+      "deleteArtifact"
+    ],
+    "members": [
+      "members",
+      "members"
+    ],
+    "invite": [
+      "invite",
+      "invite"
+    ],
+    "revoke": [
+      "revoke",
+      "revoke"
+    ],
+    "connectChannel": [
+      "connectChannel",
+      "connectChannel"
+    ],
+    "disconnectChannel": [
+      "disconnectChannel",
+      "disconnectChannel"
+    ],
+    "taskTree": [
+      "taskTree",
+      "taskTree"
+    ],
+    "respondTask": [
+      "respondTask",
+      "respondTask"
+    ],
+    "steerTask": [
+      "steerTask",
+      "steerTask"
+    ],
+    "cancelTask": [
+      "cancelTask",
+      "cancelTask"
+    ],
+    "triggers": [
+      "triggers",
+      "triggers"
+    ],
+    "createTrigger": [
+      "createTrigger",
+      "createTrigger"
+    ],
+    "fireTrigger": [
+      "fireTrigger",
+      "fireTrigger"
+    ],
+    "disableTrigger": [
+      "disableTrigger",
+      "disableTrigger"
+    ],
+    "deliveries": [
+      "deliveries",
+      "deliveries"
+    ],
+    "claimDelivery": [
+      "claimDelivery",
+      "claimDelivery"
+    ],
+    "ackDelivery": [
+      "ackDelivery",
+      "ackDelivery"
+    ],
+    "retryDelivery": [
+      "retryDelivery",
+      "retryDelivery"
+    ],
+    "teamAudit": [
+      "teamAudit",
+      "teamAudit"
+    ],
+    "reauthorizeTask": [
+      "reauthorizeTask",
+      "reauthorizeTask"
+    ],
+    "reconcileTask": [
+      "reconcileTask",
+      "reconcileTask"
+    ],
+    "retryTask": [
+      "retryTask",
+      "retryTask"
+    ]
+  }
+}

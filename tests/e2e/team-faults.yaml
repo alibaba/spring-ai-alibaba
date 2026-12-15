@@ -1,0 +1,10 @@
+# Only for a disposable, local, deterministic model stack.
+services:
+  team-faults:
+    image: python:3.12-slim-bookworm
+    command: [python, -u, /relay.py]
+    volumes:
+      - ${TEAM_RELAY:?test relay required}:/relay.py:ro
+  agent-service:
+    environment:
+      MANAGED_AGENTS_CONTROL_PLANE_URL: http://team-faults:8079

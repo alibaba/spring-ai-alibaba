@@ -1,0 +1,11 @@
+.git
+.github
+.mvn
+.saa
+.artifacts
+**/node_modules
+**/dist
+**/target
+**/.env*
+**/.DS_Store
+.idea

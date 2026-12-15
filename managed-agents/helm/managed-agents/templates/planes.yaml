@@ -1,0 +1,190 @@
+# Copyright 2024-2026 the original author or authors.
+# Licensed under the Apache License, Version 2.0.
+{{- if not .Values.schema.only }}
+{{- $name := include "service.name" . }}
+{{- if not (has .Values.durable.objects (list "database" "file" "s3" "oss")) }}{{- fail "durable.objects must be database, file, s3 or oss" }}{{- end }}
+{{- $repository := required "imageRepository is required" .Values.imageRepository }}
+{{- range $plane, $port := dict "gateway" 18080 "control-plane" 8081 "agent-service" 8084 "tool-worker" 8085 }}
+{{- $config := index $.Values $plane }}
+{{- if lt (int $config.replicas) 1 }}{{- fail (printf "%s.replicas must be positive" $plane) }}{{- end }}
+{{- if and (ne $plane "gateway") (not $config.existingSecret) }}{{- fail (printf "%s.existingSecret is required" $plane) }}{{- end }}
+{{- if and $.Values.schema.enabled $config.existingSecret (eq $config.existingSecret $.Values.schema.existingSecret) }}{{- fail "Workloads cannot use migration credentials" }}{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $plane }}
+  labels:
+    {{- include "service.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $plane }}
+spec:
+  {{- with $config.strategy }}
+  strategy: {{ toJson . }}
+  {{- else }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  {{- end }}
+  replicas: {{ $config.replicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $plane }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $plane }}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector: {{ toJson . }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations: {{ toJson . }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: {{ $plane }}
+          image: {{ $config.image | default (printf "%s/managed-agents-%s:%s" $repository $plane ($.Values.imageTag | default $.Chart.AppVersion)) | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          {{- if eq $plane "control-plane" }}
+          args:
+            - --storage-driver=postgres
+            - --schema-mode=validate
+            - --enable-runtime-workers=true
+            - {{ printf "--execution-slots=%v" $.Values.durable.controlPlaneExecutionSlots | quote }}
+          {{- end }}
+          {{- if ne $plane "gateway" }}
+          envFrom:
+            - secretRef: {name: {{ $config.existingSecret | quote }}}
+          {{- end }}
+          env:
+            {{- if or (eq $plane "gateway") (eq $plane "control-plane") }}
+            - {name: MANAGED_AGENTS_USER_FILES_ENABLED, value: {{ $.Values.userFilesEnabled | quote }}}
+            {{- end }}
+            {{- if eq $plane "gateway" }}
+            - {name: MANAGED_AGENTS_GATEWAY_PORT, value: {{ $port | quote }}}
+            - {name: MANAGED_AGENTS_CONTROL_URL, value: "http://{{ $name }}-control-plane:8080"}
+            - {name: MANAGED_AGENTS_AGENT_SERVICE_URL, value: "http://{{ $name }}-agent-service:8084"}
+            {{- else }}
+            - {name: MANAGED_AGENTS_PORT, value: {{ $port | quote }}}
+            {{- end }}
+            {{- if eq $plane "control-plane" }}
+            - {name: MANAGED_DURABLE_MQ_NAMESPACE, value: {{ $.Values.durable.mqNamespace | quote }}}
+            - {name: CONTROL_PLANE_HTTP_BIND, value: ":8081"}
+            - {name: CONTROL_PLANE_PUBLIC_BIND, value: ":8080"}
+            - {name: CONTROL_PLANE_ENABLE_KUBERNETES, value: "false"}
+            {{- if not $.Values.localDev }}
+            - {name: CONTROL_PLANE_SEED_USERS, value: "false"}
+            {{- end }}
+            - {name: MANAGED_AGENTS_LOCAL_DEV, value: {{ $.Values.localDev | quote }}}
+            - {name: MANAGED_AGENTS_ALLOW_LOCAL_ENVIRONMENT, value: {{ $.Values.allowLocalEnvironment | quote }}}
+            - {name: MANAGED_AGENTS_AGENT_SERVICE_URL, value: "http://{{ $name }}-agent-service:8084"}
+            - {name: MANAGED_AGENTS_CHANNEL_SLOTS, value: {{ $.Values.durable.controlPlaneChannelSlots | quote }}}
+            - {name: CONTROL_PLANE_WORKSPACE_ROOT, value: /data/workspaces}
+            - {name: CONTROL_PLANE_ARTIFACT_ROOT, value: /data/artifacts}
+            {{- else if eq $plane "agent-service" }}
+            - {name: MANAGED_AGENTS_CONTROL_PLANE_URL, value: "http://{{ $name }}-control-plane:8081"}
+            - {name: MANAGED_DURABLE_INTERNAL_PORT, value: "9084"}
+            - {name: MANAGED_DURABLE_SERVICE_PARALLELISM, value: {{ $.Values.durable.serviceParallelism | quote }}}
+            - {name: MANAGED_DURABLE_BRAIN_PARALLELISM, value: {{ $.Values.durable.brainParallelism | quote }}}
+            - {name: MANAGED_DURABLE_MQ_RECEIVE_WAIT_MS, value: {{ $.Values.durable.mqReceiveWaitMs | quote }}}
+            {{- else if eq $plane "tool-worker" }}
+            - {name: MANAGED_DURABLE_SERVICE_URL, value: "http://{{ $name }}-agent-service:9084/internal/durable/"}
+            {{- end }}
+            {{- if has $plane (list "agent-service" "tool-worker") }}
+            - {name: MANAGED_DURABLE_MQ_NAMESPACE, value: {{ $.Values.durable.mqNamespace | quote }}}
+            - {name: MANAGED_DURABLE_INITIALIZE_SCHEMA, value: "false"}
+            - {name: MANAGED_DURABLE_OBJECTS, value: {{ $.Values.durable.objects | quote }}}
+            {{- if eq $.Values.durable.objects "file" }}
+            - {name: MANAGED_DURABLE_OBJECT_DIRECTORY, value: /data/objects}
+            {{- end }}
+            {{- end }}
+            {{- if and $.Values.durable.liveEventsSecret (has $plane (list "agent-service" "tool-worker")) }}
+            - name: MANAGED_AGENTS_DURABLE_LIVE_EVENTS_REDIS_URI
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.durable.liveEventsSecret | quote }}, key: uri}
+            - {name: MANAGED_AGENTS_DURABLE_LIVE_EVENTS_CHANNEL, value: {{ printf "managed-durable:%s:%s:live-events" $.Release.Namespace $.Release.Name | quote }}}
+            {{- end }}
+            {{- if eq $plane "tool-worker" }}
+            - {name: MANAGED_DURABLE_HANDS_PARALLELISM, value: {{ $.Values.durable.handsParallelism | quote }}}
+            - {name: MANAGED_DURABLE_HANDS_RECOVERY_PARALLELISM, value: {{ $.Values.durable.handsRecoveryParallelism | quote }}}
+            - {name: MANAGED_DURABLE_HANDS_BATCH_PARALLELISM, value: {{ $.Values.durable.handsBatchParallelism | quote }}}
+            - {name: MANAGED_DURABLE_LOCAL_SANDBOX_ENABLED, value: {{ $.Values.allowLocalEnvironment | quote }}}
+            - {name: MANAGED_DURABLE_LOCAL_SANDBOX_DIRECTORY, value: /data/sandboxes}
+            {{- end }}
+          {{- if eq $plane "agent-service" }}
+          lifecycle:
+            preStop: {exec: {command: [sh, -c, "sleep 10"]}}
+          {{- end }}
+          ports:
+            - {name: http, containerPort: {{ $port }}}
+            {{- if eq $plane "control-plane" }}
+            - {name: public, containerPort: 8080}
+            {{- end }}
+            {{- if eq $plane "agent-service" }}
+            - {name: durable, containerPort: 9084}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: {{ ternary "/healthz" "/actuator/health" (eq $plane "control-plane") }}, port: http}
+            periodSeconds: 5
+          startupProbe:
+            httpGet: {path: {{ ternary "/healthz" "/actuator/health" (eq $plane "control-plane") }}, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+          {{- $mounts := list }}
+          {{- if eq $plane "control-plane" }}{{- $mounts = list "workspaces" "artifacts" }}{{- end }}
+          {{- if and (eq $plane "tool-worker") $.Values.allowLocalEnvironment }}{{- $mounts = append $mounts "sandboxes" }}{{- end }}
+          {{- if and (eq $.Values.durable.objects "file") (has $plane (list "agent-service" "tool-worker")) }}{{- $mounts = append $mounts "objects" }}{{- end }}
+          {{- if $mounts }}
+          volumeMounts:
+            {{- range $kind := $mounts }}
+            - {name: {{ $kind }}, mountPath: "/data/{{ $kind }}"}
+            {{- end }}
+      volumes:
+        {{- range $kind := $mounts }}
+        {{- $pvc := index $.Values.persistence $kind }}
+        - name: {{ $kind }}
+          persistentVolumeClaim: {claimName: {{ $pvc.existingClaim | default (printf "%s-%s" $name $kind) }}}
+        {{- end }}
+          {{- end }}
+{{- if ne $plane "gateway" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $plane }}
+  labels:
+    {{- include "service.labels" $ | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $plane }}}
+  ports:
+    - {name: http, port: {{ $port }}, targetPort: http}
+    {{- if eq $plane "control-plane" }}
+    - {name: public, port: 8080, targetPort: public}
+    {{- end }}
+    {{- if eq $plane "agent-service" }}
+    - {name: durable, port: 9084, targetPort: durable}
+    {{- end }}
+{{- end }}
+{{- end }}
+---
+# Preserve the public Service name and port for existing clients and Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-public
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway}
+  ports:
+    - {name: http, port: {{ .Values.service.port }}, targetPort: http}
+{{- end }}

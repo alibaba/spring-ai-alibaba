@@ -1,0 +1,11 @@
+{{- if .Values.schema.only }}
+Schema initialization is complete. Apply business-role grants before installing service workloads.
+{{- else }}
+Managed Agents is installed in {{ .Release.Namespace }}.
+Wait for every Deployment, then access the console:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "service.name" . }}-public 18080:{{ .Values.service.port }}
+Open http://localhost:18080 and use the bootstrap administrator from your existing Secret.
+The Chart does not install PostgreSQL, RocketMQ or a storage provisioner. Persistent volumes are retained on uninstall.
+Secret updates require a rolling restart. Back up the database, Durable objects, workspaces, artifacts and vault key together before upgrading.
+{{- end }}

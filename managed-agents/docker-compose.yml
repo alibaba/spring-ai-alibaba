@@ -1,0 +1,67 @@
+# Source build of the complete Agent Service architecture.
+# Run ./deploy/init-env.sh VERSION LOCAL_IMAGE_NAMESPACE, then:
+# docker compose --env-file deploy/.env up --build --wait
+name: managed-agents-dev
+services:
+  db:
+    extends:
+      file: ./deploy/compose.yaml
+      service: db
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
+  schema-control:
+    extends:
+      file: ./deploy/compose.yaml
+      service: schema-control
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.control
+  schema-durable:
+    extends:
+      file: ./deploy/compose.yaml
+      service: schema-durable
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.service
+      args:
+        MODULE: agent-service
+  control-plane:
+    extends:
+      file: ./deploy/compose.yaml
+      service: control-plane
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.control
+  gateway:
+    extends:
+      file: ./deploy/compose.yaml
+      service: gateway
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.service
+      args:
+        MODULE: gateway
+  agent-service:
+    extends:
+      file: ./deploy/compose.yaml
+      service: agent-service
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.service
+      args:
+        MODULE: agent-service
+  tool-worker:
+    extends:
+      file: ./deploy/compose.yaml
+      service: tool-worker
+    build:
+      context: ..
+      dockerfile: managed-agents/docker/Dockerfile.service
+      args:
+        MODULE: tool-worker
+volumes:
+  postgres:
+  workspaces:
+  artifacts:
+  sandboxes:

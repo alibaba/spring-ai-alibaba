@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2023","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"noImplicitOverride":true,"noFallthroughCasesInSwitch":true,"declaration":true,"composite":true,"sourceMap":true,"skipLibCheck":true,"forceConsistentCasingInFileNames":true}}

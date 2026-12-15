@@ -1,0 +1,25 @@
+{
+  "name": "@saa/hands",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@saa/hands-sdk": "workspace:*",
+    "@saa/protocol": "workspace:*",
+    "@saa/runtime-sdk": "workspace:*",
+    "@saa/mcp": "workspace:*"
+  },
+  "bin": {
+    "saa-hands": "dist/index.js"
+  }
+}

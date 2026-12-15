@@ -1,0 +1,30 @@
+# Paths are relative to deploy/compose.yaml. Local testing only.
+services:
+  db:
+    image: postgres:17-alpine
+  mq:
+    image: eclipse-temurin:21-jre-jammy
+    entrypoint: [bash, /start.sh]
+    environment:
+      MANAGED_DURABLE_MQ_NAMESPACE: ${MANAGED_DURABLE_MQ_NAMESPACE:-managed}
+    volumes:
+      - ${ROCKETMQ_DIST:?Provide the absolute RocketMQ 5.5.1 distribution directory}:/rocketmq:ro
+      - ./local/rocketmq.sh:/start.sh:ro
+      - ./managed-mq-init.sh:/init.sh:ro
+      - mq-data:/data
+    healthcheck:
+      test: [CMD, bash, -c, 'true >/dev/tcp/localhost/19981']
+      interval: 5s
+      timeout: 3s
+      retries: 40
+  model:
+    image: python:3.12-slim-bookworm
+    command: [python, -u, /model.py]
+    volumes:
+      - ./local/model.py:/model.py:ro
+  agent-service:
+    depends_on:
+      mq: {condition: service_healthy}
+      model: {condition: service_started}
+volumes:
+  mq-data:

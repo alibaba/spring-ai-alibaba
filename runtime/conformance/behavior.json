@@ -1,0 +1,32 @@
+[
+  {
+    "scenario": "duplicate-submit",
+    "given": "accepted",
+    "command": "retry",
+    "expect": "same-turn"
+  },
+  {
+    "scenario": "changed-input",
+    "given": "accepted",
+    "command": "reuse-request-id",
+    "expect": "CONFLICT"
+  },
+  {
+    "scenario": "approval-race",
+    "given": "decided",
+    "command": "opposite-answer",
+    "expect": "CONFLICT"
+  },
+  {
+    "scenario": "expired-cursor",
+    "given": "compacted",
+    "command": "watch",
+    "expect": "RESET_REQUIRED"
+  },
+  {
+    "scenario": "stale-owner",
+    "given": "reassigned",
+    "command": "commit",
+    "expect": "FENCED"
+  }
+]

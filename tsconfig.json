@@ -1,0 +1,14 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "sdk/typescript"
+    },
+    {
+      "path": "clients/cli"
+    },
+    {
+      "path": "clients/acp"
+    }
+  ]
+}

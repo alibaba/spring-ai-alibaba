@@ -1,0 +1,41 @@
+server:
+  port: ${MANAGED_AGENTS_PORT:8084}
+  shutdown: graceful
+spring:
+  application:
+    name: managed-agent-service
+  main:
+    web-application-type: reactive
+  http:
+    codecs:
+      max-in-memory-size: 16MB
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+managed-agents:
+  vault:
+    master-key: ${MANAGED_AGENTS_VAULT_MASTER_KEY:}
+  durable:
+    jdbc-url: ${MANAGED_DURABLE_JDBC_URL:jdbc:postgresql://localhost:5432/managed}
+    jdbc-pool-max-size: ${MANAGED_DURABLE_JDBC_POOL_MAX_SIZE:32}
+    service-parallelism: ${MANAGED_DURABLE_SERVICE_PARALLELISM:0}
+    jdbc-pool-acquire-timeout-ms: ${MANAGED_DURABLE_JDBC_POOL_ACQUIRE_TIMEOUT_MS:15000}
+    jdbc-user: ${MANAGED_DURABLE_JDBC_USER:postgres}
+    jdbc-password: ${MANAGED_DURABLE_JDBC_PASSWORD:}
+    initialize-schema: ${MANAGED_DURABLE_INITIALIZE_SCHEMA:false}
+    objects: ${MANAGED_DURABLE_OBJECTS:database}
+    object-directory: ${MANAGED_DURABLE_OBJECT_DIRECTORY:./data/objects}
+    object-endpoint: ${MANAGED_DURABLE_OBJECT_ENDPOINT:}
+    object-bucket: ${MANAGED_DURABLE_OBJECT_BUCKET:}
+    object-access-key: ${MANAGED_DURABLE_OBJECT_ACCESS_KEY:}
+    object-secret-key: ${MANAGED_DURABLE_OBJECT_SECRET_KEY:}
+    brain-parallelism: ${MANAGED_DURABLE_BRAIN_PARALLELISM:0}
+    hands-token: ${MANAGED_AGENTS_HANDS_TOKEN:}
+    internal-port: ${MANAGED_DURABLE_INTERNAL_PORT:9084}
+    model-bindings: ${MANAGED_DURABLE_MODEL_BINDINGS:{}}
+  control-plane-url: ${MANAGED_AGENTS_CONTROL_PLANE_URL:http://localhost:8080}
+  internal-token: ${MANAGED_AGENTS_INTERNAL_TOKEN:}
+  jwt:
+    secret: ${MANAGED_AGENTS_JWT_SECRET:}

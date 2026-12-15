@@ -1,0 +1,15 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "$id":"urn:saa:v1",
+ "type":"object","required":["version","data"],"additionalProperties":false,
+ "properties":{"version":{"const":"saa.v1"},"data":{"type":"object"}},
+ "$defs":{
+   "id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+   "submit":{"type":"object","required":["sessionId","requestId","input"],"properties":{"sessionId":{"$ref":"#/$defs/id"},"threadId":{"$ref":"#/$defs/id"},"requestId":{"$ref":"#/$defs/id"},"input":{"type":"string","minLength":1}}},
+   "programStep":{"type":"object","required":["index"],"properties":{"index":{"type":"integer","minimum":0},"label":{"$ref":"#/$defs/id"}}},
+   "workerClaim":{"type":"object","required":["harness","stateVersion"],"properties":{"agentId":{"$ref":"#/$defs/id"},"definitionVersion":{"$ref":"#/$defs/id"},"harness":{"$ref":"#/$defs/id"},"stateVersion":{"$ref":"#/$defs/id"}}},
+   "operation":{"type":"object","required":["stepId","operationId"],"properties":{"stepId":{"$ref":"#/$defs/id"},"operationId":{"$ref":"#/$defs/id"},"attemptId":{"$ref":"#/$defs/id"}}},
+   "lease":{"type":"object","required":["sessionId","threadId","turnId","runId","epoch","revision"],"properties":{"sessionId":{"$ref":"#/$defs/id"},"threadId":{"$ref":"#/$defs/id"},"turnId":{"$ref":"#/$defs/id"},"runId":{"$ref":"#/$defs/id"},"epoch":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":0}}},
+   "event":{"type":"object","required":["sessionId","seq","cursor","type","at","data"],"properties":{"seq":{"type":"string","pattern":"^[0-9]+$"},"cursor":{"type":"string"},"type":{"type":"string"},"data":{"type":"object"},"at":{"type":"integer"}}}
+ }
+}

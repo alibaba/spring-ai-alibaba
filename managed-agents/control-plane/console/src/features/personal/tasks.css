@@ -1,0 +1,111 @@
+.inbox-entry {
+  justify-content: flex-start;
+  font-weight: 600;
+  color: var(--green);
+  padding: 8px 12px;
+}
+.inbox-entry b {
+  margin-left: auto;
+  font-size: 12px;
+  background: var(--light);
+  border-radius: 12px;
+  padding: 1px 8px;
+}
+.inbox-entry i,
+.task-link i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #eb9431;
+  flex: none;
+}
+.task-link {
+  text-align: left;
+  justify-content: flex-start;
+  white-space: normal;
+  background: #f6f9f7;
+  border: 1px solid var(--line);
+  padding: 12px;
+}
+.task-link div {
+  display: grid;
+  gap: 2px;
+  margin-right: auto;
+  min-width: 0;
+}
+.task-link small,
+.task-line small {
+  white-space: nowrap;
+}
+.task-empty {
+  padding: 36px 8px;
+  text-align: center;
+  color: var(--muted);
+  background: #f7faf8;
+  border-radius: 12px;
+}
+.task-root {
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.task-child {
+  border-left: 2px solid #bdd6cb;
+  padding: 4px 0 6px 12px;
+  margin: 4px 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.task-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.task-line em {
+  margin-left: auto;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font: 500 12px system-ui;
+  background: #eef2f3;
+  color: #54635e;
+}
+.task-line em.waiting {
+  background: #fff2d9;
+  color: #804f13;
+}
+.task-line em.SUCCEEDED {
+  color: var(--green);
+  background: var(--light);
+}
+.task-line em.FAILED {
+  color: #973e25;
+  background: #ffede5;
+}
+.settings .task-review {
+  padding: 12px;
+  background: #f3f7f4;
+  border-radius: 10px;
+  gap: 8px;
+}
+.task-toast {
+  position: fixed;
+  bottom: 25px;
+  right: 20px;
+  z-index: 20;
+  background: #154e42;
+  color: white;
+  max-width: 85vw;
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 5px 28px #18281b21;
+  padding: 12px 16px;
+}
+.settings .row label input[type="checkbox"] {
+  width: auto;
+  vertical-align: middle;
+}

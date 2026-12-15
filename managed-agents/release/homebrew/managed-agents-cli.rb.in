@@ -1,0 +1,52 @@
+# Copyright 2024-2026 the original author or authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+class ManagedAgentsCli < Formula
+  desc "Managed Agents CLI and Runtime Host"
+  homepage "https://github.com/alibaba/spring-ai-alibaba"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "@RELEASE_BASE_URL@/managed-agents-cli-@VERSION@-darwin-arm64.tar.gz"
+      sha256 "@SHA256_DARWIN_ARM64@"
+    end
+    on_intel do
+      url "@RELEASE_BASE_URL@/managed-agents-cli-@VERSION@-darwin-amd64.tar.gz"
+      sha256 "@SHA256_DARWIN_AMD64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@RELEASE_BASE_URL@/managed-agents-cli-@VERSION@-linux-arm64.tar.gz"
+      sha256 "@SHA256_LINUX_ARM64@"
+    end
+    on_intel do
+      url "@RELEASE_BASE_URL@/managed-agents-cli-@VERSION@-linux-amd64.tar.gz"
+      sha256 "@SHA256_LINUX_AMD64@"
+    end
+  end
+
+  def install
+    bin.install "mactl", "managed-agents-runtime-host"
+    pkgshare.install "README.md"
+  end
+
+  test do
+    assert_match "mactl version 2.1.0-BETA1", shell_output("#{bin}/mactl version")
+    assert_match "-control-plane", shell_output("#{bin}/managed-agents-runtime-host -help 2>&1")
+  end
+end

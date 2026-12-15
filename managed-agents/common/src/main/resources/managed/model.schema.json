@@ -1,0 +1,123 @@
+{
+  "type": "object",
+  "properties": {
+    "provider": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "api": {
+      "enum": [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages"
+      ]
+    },
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048
+    },
+    "credentialEnv": {
+      "type": "string",
+      "pattern": "^MANAGED_MODEL_[A-Z0-9_]+$"
+    },
+    "contextWindow": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "outputLimit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "reasoning": {
+      "type": "boolean"
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "number",
+          "minimum": 0
+        },
+        "output": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cacheRead": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cacheWrite": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "cacheRead",
+        "cacheWrite"
+      ],
+      "additionalProperties": false
+    },
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "reasoning": {
+          "enum": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        "topP": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "parallelToolCalls": {
+          "type": "boolean"
+        },
+        "toolChoice": {
+          "enum": [
+            "auto",
+            "none",
+            "required"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "requestTimeoutSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600
+    }
+  },
+  "required": [
+    "provider",
+    "id"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,52 @@
+{
+  "definition": {
+    "id": "inspect", "version": "v1", "harness": "typed", "stateVersion": "1", "instructions": "",
+    "tools": [
+      {"name":"lookup","schema":{},"activity":true,"route":"callback"},
+      {"name":"helper","schema":{},"route":"delegate"}
+    ]
+  },
+  "input": "item",
+  "subject": "author",
+  "controls": [],
+  "observable": {"version": 1, "value": {"step": "lookup"}},
+  "phase": "ready",
+  "appState": {"visits": 1},
+  "checkpoint": {},
+  "program": {
+    "initialState": {},
+    "frames": [
+      {
+        "label": "query",
+        "patch": [{"op":"add","path":"/step","value":"lookup"}],
+        "command": {"kind":"dispatch","calls":[{"callId":"program.0.0","name":"lookup","args":{"item":"item"}}]},
+        "controls": [],
+        "result": {"outcomes":[{"name":"lookup","callId":"program.0.0","executionId":"a","resultId":"r1","result":5,"failed":false}]}
+      },
+      {
+        "label":"delay",
+        "command":{"kind":"wait","key":"delay","delayMs":1500,"timerOnly":true},
+        "controls": [],
+        "result":{"key":"delay","timeout":true}
+      },
+      {
+        "label":"approval",
+        "command":{"kind":"wait","key":"go","delayMs":2000},
+        "controls":[{"requestId":"m","input":"proceed"}],
+        "result":{"key":"go","value":"yes","subject":"author"}
+      },
+      {
+        "label":"child",
+        "command":{"kind":"dispatch","calls":[{"callId":"program.3.0","name":"helper","args":{"task":"proceed"}}]},
+        "controls": [],
+        "result":{"outcomes":[{"name":"helper","callId":"program.3.0","executionId":"b","resultId":"r2","result":"ok","failed":false}]}
+      },
+      {
+        "label":"summarize",
+        "command":{"kind":"prepare","modelInput":{"n":5,"child":"ok","answer":"yes"}},
+        "controls": [],
+        "result":{"decision":{"text":"done","calls":[]},"outcomes":[]}
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>durable-java</artifactId><version>0.1.0</version></parent>
+  <artifactId>adapter-sdk</artifactId>
+  <dependencies>
+    <dependency><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>agent-sdk</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+
+</project>

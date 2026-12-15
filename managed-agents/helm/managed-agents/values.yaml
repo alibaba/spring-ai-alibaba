@@ -1,0 +1,71 @@
+# Copyright 2024-2026 the original author or authors.
+# Licensed under the Apache License, Version 2.0.
+imageRepository: ""
+imageTag: ""
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+nodeSelector: {}
+tolerations: []
+affinity: {}
+localDev: false
+allowLocalEnvironment: false
+schema:
+  enabled: true
+  only: false
+  existingSecret: ""
+  activeDeadlineSeconds: 600
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+service: {type: ClusterIP, port: 8080}
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tls: []
+durable:
+  objects: database
+  mqNamespace: managed
+  mqReceiveWaitMs: 10000
+  liveEventsSecret: ""
+  brainParallelism: 0
+  handsParallelism: 0
+  handsRecoveryParallelism: 0
+  handsBatchParallelism: 0
+  serviceParallelism: 0
+  controlPlaneExecutionSlots: 0
+  controlPlaneChannelSlots: 0
+persistence:
+  objects: {existingClaim: "", storageClass: "", accessModes: [ReadWriteMany], size: 10Gi}
+  workspaces: {existingClaim: "", storageClass: "", accessModes: [ReadWriteMany], size: 10Gi}
+  artifacts: {existingClaim: "", storageClass: "", accessModes: [ReadWriteMany], size: 10Gi}
+  sandboxes: {existingClaim: "", storageClass: "", accessModes: [ReadWriteMany], size: 10Gi}
+userFilesEnabled: true
+gateway:
+  replicas: 2
+  image: ""
+  resources:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {memory: 1Gi}
+control-plane:
+  replicas: 2
+  image: ""
+  existingSecret: ""
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {memory: 2Gi}
+agent-service:
+  replicas: 2
+  image: ""
+  existingSecret: ""
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {memory: 2Gi}
+tool-worker:
+  replicas: 2
+  image: ""
+  existingSecret: ""
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {memory: 2Gi}

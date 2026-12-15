@@ -1,0 +1,22 @@
+{
+  "name": "spring-ai-alibaba",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "build:console": "npm --prefix managed-agents/control-plane/console run build",
+    "format": "prettier --write \"sdk/typescript/src/**/*.ts\" \"clients/*/src/**/*.ts\"",
+    "test": "node tools/managed-contract.mjs --check && pnpm run build && node --test conformance/*.test.mjs",
+    "start": "tools/managed-native.sh up -d --wait"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "prettier": "^3.5.3",
+    "typescript": "~5.9.3"
+  }
+}

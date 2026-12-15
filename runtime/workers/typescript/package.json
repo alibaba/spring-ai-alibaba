@@ -1,0 +1,25 @@
+{
+  "name": "@saa/ts-worker",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    "./adapter": { "types": "./dist/adapter.d.ts", "default": "./dist/adapter.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@saa/adapter-sdk": "workspace:*",
+    "@saa/protocol": "workspace:*",
+    "@saa/runtime-sdk": "workspace:*"
+  },
+  "bin": {
+    "saa-ts-worker": "dist/index.js"
+  }
+}

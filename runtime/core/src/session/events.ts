@@ -1,0 +1,74 @@
+import { check, id, content, type Data } from "@saa/protocol";
+import { Context } from "../shared/context.js";
+import { bound } from "../shared/records.js";
+import { cursor, parseCursor } from "../shared/cursors.js";
+
+export async function events(c: Context, d: Data, scope?: string) {
+  const { tx, sk, actor: p, sid } = c;
+  const max = bound(d.limit, 200, 500);
+  const after = d.cursor
+    ? parseCursor(content(d.cursor), p.tenant, sid, scope)
+    : 0;
+  check(after >= c.floor, "read a new snapshot", "RESET_REQUIRED", 410);
+  check(after <= c.seq, "future cursor");
+  const rows = await tx.rows(
+    "SELECT payload FROM saa_events WHERE tenant=? AND sid=? AND seq>?" +
+      (scope ? " AND (tid=? OR tid IS NULL)" : "") +
+      " ORDER BY seq LIMIT ?",
+    ...sk,
+    after,
+    ...(scope ? [scope] : []),
+    max,
+  );
+  const events = rows.map((row) => {
+    const e = JSON.parse(row.payload);
+    e.cursor = cursor(p.tenant, sid, Number(e.seq), scope);
+    return e;
+  });
+  const end = events.length === max ? Number(events.at(-1).seq) : c.seq;
+  return {
+    events,
+    cursor: cursor(p.tenant, sid, end, scope),
+    highWatermark: String(c.seq),
+    hasMore: end < c.seq,
+  };
+}
+
+// Delivery is at least once. Only a successful consumer advances its own durable cursor.
+export async function consume(c: Context, op: string, d: Data, scope?: string) {
+  const name = id(d.consumer, "consumer");
+  const keys = [...c.sk, c.actor.subject, scope ?? "", name];
+  const previous = Number(
+    (
+      await c.tx.one(
+        "SELECT position FROM saa_consumers WHERE tenant=? AND sid=? AND subject=? AND tid=? AND name=?",
+        ...keys,
+      )
+    )?.position ?? 0,
+  );
+  if (op === "consume") {
+    const start = cursor(c.tenant, c.sid, previous, scope);
+    return {
+      ...(await events(c, { cursor: start, limit: d.limit }, scope)),
+      previous: start,
+    };
+  }
+  const next = parseCursor(content(d.cursor), c.tenant, c.sid, scope);
+  check(next <= c.seq, "future cursor");
+  if (next > previous) {
+    check(
+      d.previous === cursor(c.tenant, c.sid, previous, scope) ||
+        (d.reset === true && previous < c.floor && next >= c.floor),
+      "subscription changed",
+      "CONFLICT",
+      409,
+    );
+    await c.tx.exec(
+      `INSERT INTO saa_consumers(tenant,sid,subject,tid,name,position) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(tenant,sid,subject,tid,name) DO UPDATE SET position=excluded.position WHERE saa_consumers.position<excluded.position`,
+      ...keys,
+      next,
+    );
+  }
+  return { cursor: cursor(c.tenant, c.sid, Math.max(next, previous), scope) };
+}

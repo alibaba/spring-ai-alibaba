@@ -1,0 +1,30 @@
+{
+  "name": "@saa/app-server",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./dist/app.js",
+    "./harness": "./dist/harness.js"
+  },
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "bin": {
+    "saa-app-server": "dist/main.js",
+    "saa-agent-worker": "dist/worker.js"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@saa/adapter-sdk": "workspace:*",
+    "@saa/protocol": "workspace:*",
+    "@saa/runtime-sdk": "workspace:*",
+    "@saa/server": "workspace:*",
+    "@saa/ts-worker": "workspace:*"
+  }
+}

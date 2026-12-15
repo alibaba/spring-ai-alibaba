@@ -1,0 +1,84 @@
+{{- $root := . }}
+{{- range $role, $image := dict "api" "runtime" "coordinator" "runtime" "worker" "worker" }}
+{{- $name := printf "%s-%s" $root.Release.Name $role }}
+{{- $port := 8100 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ index $root.Values.replicas $role }}
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}, component: {{ $role }}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 10001
+      containers:
+        - name: {{ $role }}
+          image: {{ index $root.Values.images $image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsUser: 10001
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if eq $image "runtime" }}
+            - {name: config, mountPath: /run/saa, readOnly: true}
+            {{- end }}
+          envFrom:
+            - secretRef: {name: {{ index $root.Values.secrets $role }}}
+          env:
+            {{- if eq $image "runtime" }}
+            - {name: SAA_CONFIG, value: /run/saa/config.json}
+            - {name: SAA_HOST, value: "0.0.0.0"}
+            - {name: SAA_MODE, value: {{ ternary "session" "worker" (eq $role "api") | quote }}}
+            {{- else if eq $role "worker" }}
+            - {name: SAA_URL, value: "http://{{ $root.Release.Name }}-coordinator:8100"}
+            {{- end }}
+          {{- if ne $role "worker" }}
+          ports:
+            - {containerPort: {{ $port }}, name: http}
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          {{- end }}
+          resources: {{- toYaml $root.Values.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if eq $image "runtime" }}
+        - name: config
+          secret:
+            secretName: {{ $root.Values.runtimeConfig }}
+            defaultMode: 0440
+        {{- end }}
+{{- if ne $role "worker" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector: {app: {{ $name }}}
+  ports:
+    - {name: http, port: {{ $port }}, targetPort: http}
+{{- end }}
+{{- end }}

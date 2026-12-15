@@ -1,0 +1,41 @@
+# Copyright 2024-2026 the original author or authors.
+# Licensed under the Apache License, Version 2.0.
+{{- if .Values.schema.enabled -}}
+{{- $secret := required "schema.existingSecret is required" .Values.schema.existingSecret -}}
+{{- $repository := required "imageRepository is required" .Values.imageRepository -}}
+{{- range $component := list "control-plane" "agent-service" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "service.name" $ }}-schema-{{ $component }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: {{ $.Values.schema.activeDeadlineSeconds }}
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: schema
+          image: {{ (index $.Values $component).image | default (printf "%s/managed-agents-%s:%s" $repository $component ($.Values.imageTag | default $.Chart.AppVersion)) | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- if eq $component "control-plane" }}
+          args: [--storage-driver=postgres, --migrate-only]
+          {{- else }}
+          command: [java, -Dloader.main=io.ma.managed.server.durable.ManagedSchemaMain, -cp, /app.jar, org.springframework.boot.loader.launch.PropertiesLauncher]
+          {{- end }}
+          envFrom:
+            - secretRef: {name: {{ $secret | quote }}}
+          resources:
+            {{- toYaml $.Values.schema.resources | nindent 12 }}
+{{- end }}
+{{- end }}

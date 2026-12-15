@@ -1,0 +1,23 @@
+{
+  "name": "@saa/standalone-durable",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b && esbuild app-server/src/chat.ts --bundle --platform=browser --format=esm --outfile=app-server/dist/chat.bundle.js && cp app-server/web/* app-server/dist/",
+    "format": "prettier --write \"*/src/**/*.ts\" \"{sdk,workers,clients,adapters}/*/src/**/*.ts\"",
+    "test": "node --test conformance/*.test.mjs",
+    "start": "node server/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.15.2",
+    "prettier": "^3.5.3",
+    "typescript": "~5.9.3",
+    "esbuild": "0.28.2"
+  }
+}

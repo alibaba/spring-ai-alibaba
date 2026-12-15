@@ -1,0 +1,20 @@
+{
+  "name": "@saa/storage",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "pg": "^8.16.0",
+    "aws4fetch": "^1.0.20"
+  }
+}

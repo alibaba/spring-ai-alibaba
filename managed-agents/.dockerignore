@@ -1,0 +1,17 @@
+# Local images use verified jars, the Linux control plane and the built UI.
+**/.env
+**/.env.*
+**/*.env
+**/.saa
+**/.artifacts
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.log
+**/*.db
+**/.idea
+**/.DS_Store
+**/test-results
+**/playwright-report
+docs/
+release/dist/
