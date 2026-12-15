@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.observation;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
@@ -30,6 +31,8 @@ import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -138,6 +141,9 @@ class GraphObservationTeardownTest {
 			.observationHandler(new GraphNodeObservationHandler(meters))
 			.observationHandler(new GraphObservationHandler(meters));
 
+		ScopeRecorder scopes = new ScopeRecorder();
+		registry.observationConfig().observationHandler(scopes);
+
 		GraphObservationLifecycleListener listener = new GraphObservationLifecycleListener(registry);
 		int retainedBefore = GraphObservationLifecycleListener.trackedExecutions();
 		int executions = 40;
@@ -162,6 +168,32 @@ class GraphObservationTeardownTest {
 		}
 		assertEquals(retainedBefore, GraphObservationLifecycleListener.trackedExecutions(),
 				"a late notification must release the execution it was waiting for");
+		assertEquals(scopes.opened.get(), scopes.closed.get(),
+				"an execution dropped by the bound must not leave an open scope behind");
+	}
+
+	/** Counts the scopes the listener opens and closes, which the registry reports to handlers. */
+	private static final class ScopeRecorder implements ObservationHandler<Observation.Context> {
+
+		private final AtomicInteger opened = new AtomicInteger();
+
+		private final AtomicInteger closed = new AtomicInteger();
+
+		@Override
+		public void onScopeOpened(Observation.Context context) {
+			this.opened.incrementAndGet();
+		}
+
+		@Override
+		public void onScopeClosed(Observation.Context context) {
+			this.closed.incrementAndGet();
+		}
+
+		@Override
+		public boolean supportsContext(Observation.Context context) {
+			return true;
+		}
+
 	}
 
 	private static double counterCount(SimpleMeterRegistry meters, String name, String tagKey, String tagValue) {

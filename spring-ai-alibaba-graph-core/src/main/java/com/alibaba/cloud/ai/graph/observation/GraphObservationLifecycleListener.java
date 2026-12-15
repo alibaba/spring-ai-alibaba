@@ -116,7 +116,13 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			if (oldest == null) {
 				break;
 			}
-			CONTEXTS.remove(oldest);
+			GraphObservationContext evicted = CONTEXTS.remove(oldest);
+			if (evicted != null) {
+				// The callbacks still to come look the execution up by id, so they will not
+				// find an evicted context. Close its scopes here, otherwise the thread that
+				// opened them keeps the observation and the graph state it holds.
+				closeScopes(evicted);
+			}
 		}
 	}
 
@@ -128,6 +134,11 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			return false;
 		}
 		FINISHED_EXECUTIONS.remove(executionId);
+		closeScopes(ctx);
+		return true;
+	}
+
+	private static void closeScopes(GraphObservationContext ctx) {
 		for (Observation.Scope scope : ctx.nodeScopes.values()) {
 			try {
 				scope.close();
@@ -136,7 +147,6 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 			}
 		}
 		ctx.nodeScopes.clear();
-		return true;
 	}
 
 	/**
