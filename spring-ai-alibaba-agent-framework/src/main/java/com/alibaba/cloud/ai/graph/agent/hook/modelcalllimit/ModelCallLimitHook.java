@@ -42,7 +42,8 @@ import java.util.concurrent.CompletableFuture;
  * A thread budget spans invocations when a checkpoint saver restores the same
  * thread. A run budget belongs to the current invocation only.
  * Structured output corrections and strategy fallbacks consume the same
- * budgets as the initial request, even if the final answer fails validation.
+ * budgets as the initial request, even if the provider fails or the final
+ * answer fails validation.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {
@@ -72,8 +73,8 @@ public class ModelCallLimitHook extends ModelHook {
 
 	@Override
 	public Map<String, KeyStrategy> getKeyStrategys() {
-		return threadLimit == null ? Map.of() : Map.of(counterKey(THREAD_COUNT_KEY), new ReplaceStrategy(),
-				counterKey(TURN_KEY), new ReplaceStrategy());
+		return threadLimit == null ? Map.of(counterKey(TURN_KEY), new ReplaceStrategy())
+				: Map.of(counterKey(THREAD_COUNT_KEY), new ReplaceStrategy(), counterKey(TURN_KEY), new ReplaceStrategy());
 	}
 
 	private int threadCount(OverAllState state) {
@@ -97,7 +98,9 @@ public class ModelCallLimitHook extends ModelHook {
 		Map<String, Object> updates = new HashMap<>();
 		if (state.value(counterKey(TURN_KEY)).isPresent()) {
 			updates.put(counterKey(TURN_KEY), OverAllState.MARK_FOR_REMOVAL);
-			updates.put(counterKey(THREAD_COUNT_KEY), threadModelCallCount);
+			if (threadLimit != null) {
+				updates.put(counterKey(THREAD_COUNT_KEY), threadModelCallCount);
+			}
 		}
 		if (answer == null) {
 			return CompletableFuture.completedFuture(updates);
@@ -123,16 +126,24 @@ public class ModelCallLimitHook extends ModelHook {
 	}
 
 	public StructuredTurn startStructuredTurn(OverAllState state, RunnableConfig config, Map<String, Object> updates) {
+		// A fresh invocation clears this marker in beforeModel. A resume after
+		// terminal validation or limit failure must not repeat the request.
+		var pending = state.<Map<String, Object>>value(counterKey(TURN_KEY)).orElse(null);
+		if (pending != null && pending.containsKey("limitExceeded")) {
+			if (Boolean.TRUE.equals(pending.get("limitExceeded"))) {
+				int failedRun = ((Number) pending.get("runCalls")).intValue();
+				throw new ModelCallLimitExceededException(threadCount(state), failedRun, threadLimit, runLimit);
+			}
+			throw new StructuredOutputException("Cannot resume a failed structured output turn");
+		}
 		int run = runCount(config);
 		var previous = (Counts) config.context().remove(counterKey(RETRY_KEY));
 		var turn = previous == null ? new StructuredTurn(threadLimit == null ? run : threadCount(state), run)
 				: new StructuredTurn(previous.threadCalls(), previous.runCalls());
 		config.context().put(counterKey(TURN_KEY), turn);
-		if (threadLimit != null) {
-			// The graph merges the node update after consuming its stream. Include the
-			// final count even if execution stops before the after-model hook.
-			updates.put(counterKey(TURN_KEY), turn.checkpoint);
-		}
+		// The graph merges this update after consuming the stream. Even without
+		// a thread limit, a resumed after-model hook must recognize an earlier turn.
+		updates.put(counterKey(TURN_KEY), turn.checkpoint);
 		return turn;
 	}
 
@@ -144,13 +155,14 @@ public class ModelCallLimitHook extends ModelHook {
 
 		private int threadCalls;
 		private int runCalls;
-		private RuntimeException failure;
 		private final Map<String, Object> checkpoint = new HashMap<>();
 
 		private StructuredTurn(int threadCalls, int runCalls) {
 			this.threadCalls = threadCalls;
 			this.runCalls = runCalls;
-			checkpoint.put("threadCalls", threadCalls);
+			if (threadLimit != null) {
+				checkpoint.put("threadCalls", threadCalls);
+			}
 		}
 
 		/** Reserves a request or returns the terminal message for an exhausted END budget. */
@@ -161,7 +173,9 @@ public class ModelCallLimitHook extends ModelHook {
 				return limit;
 			}
 			threadCalls++;
-			checkpoint.put("threadCalls", threadCalls);
+			if (threadLimit != null) {
+				checkpoint.put("threadCalls", threadCalls);
+			}
 			runCalls++;
 			return null;
 		}
@@ -170,58 +184,41 @@ public class ModelCallLimitHook extends ModelHook {
 			return Boolean.TRUE.equals(checkpoint.get("ended"));
 		}
 
-		// Retry interceptors may wrap a terminal failure. Leave unrelated errors untouched.
-		public Map<String, Object> failed(RuntimeException error, RunnableConfig attempt) {
+		// Retry interceptors may wrap a terminal failure. Preserve other model errors.
+		public RuntimeException failed(RuntimeException error) {
+			RuntimeException failure = error;
 			for (Throwable cause = error; cause != null; cause = cause.getCause()) {
 				if (cause instanceof StructuredOutputException || cause instanceof ModelCallLimitExceededException) {
-					this.failure = (RuntimeException) cause;
+					failure = (RuntimeException) cause;
 					break;
 				}
 			}
-			if (failure == null) {
-				throw error;
+			if (runCalls == 0) {
+				return failure;
 			}
-			// Resume starts at afterModel without the invocation context. Keep the failure
-			// kind and counts in the checkpoint, never the exception or invalid response.
-			checkpoint.put("limitExceeded", failure instanceof ModelCallLimitExceededException);
-			checkpoint.put("runCalls", runCalls);
+			if (threadLimit != null && (failure instanceof StructuredOutputException
+					|| failure instanceof ModelCallLimitExceededException)) {
+				checkpoint.put("limitExceeded", failure instanceof ModelCallLimitExceededException);
+				checkpoint.put("runCalls", runCalls);
+			}
 			Map<String, Object> writes = threadLimit == null ? Map.of() : Map.of(counterKey(TURN_KEY), checkpoint);
-			if (attempt != null && attempt.taskAttempt().isPresent()) {
-				attempt.context().put(DeferredNodeFailure.KEY, new DeferredNodeFailure(failure,
-						Map.of(counterKey(RETRY_KEY), new Counts(threadCalls, runCalls)), writes));
-				throw failure;
-			}
-			if (threadLimit == null) {
-				throw failure;
-			}
-			return writes;
+			return new DeferredNodeFailure(failure, Map.of(counterKey(RETRY_KEY), new Counts(threadCalls, runCalls)), writes);
 		}
 	}
 
 	@Override
 	public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
 		var turn = (StructuredTurn) config.context().remove(counterKey(TURN_KEY));
-		if (turn != null && turn.failure != null) {
-			throw turn.failure;
-		}
 		var pending = state.<Map<String, Object>>value(counterKey(TURN_KEY)).orElse(null);
-		if (pending != null && pending.containsKey("limitExceeded")) {
-			if (Boolean.TRUE.equals(pending.get("limitExceeded"))) {
-				int run = ((Number) pending.get("runCalls")).intValue();
-				throw new ModelCallLimitExceededException(threadCount(state), run, threadLimit, runLimit);
-			}
-			throw new StructuredOutputException("Cannot resume a failed structured output turn");
-		}
 		if (turn != null || pending == null) {
 			config.context().put(counterKey(RUN_COUNT_KEY), turn == null ? runCount(config) + 1 : turn.runCalls);
 		}
 		Map<String, Object> updates = new HashMap<>();
 		if (pending != null) {
-			updates.put(counterKey(THREAD_COUNT_KEY), threadCount(state));
 			updates.put(counterKey(TURN_KEY), OverAllState.MARK_FOR_REMOVAL);
 		}
-		else if (threadLimit != null) {
-			updates.put(counterKey(THREAD_COUNT_KEY), threadCount(state) + 1);
+		if (threadLimit != null) {
+			updates.put(counterKey(THREAD_COUNT_KEY), pending == null ? threadCount(state) + 1 : threadCount(state));
 		}
 		if (turn != null ? turn.ended() : pending != null && Boolean.TRUE.equals(pending.get("ended"))) {
 			updates.put("jump_to", JumpTo.end);

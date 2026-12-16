@@ -18,12 +18,28 @@ package com.alibaba.cloud.ai.graph.internal.node;
 import java.util.Map;
 
 /**
- * A failed action may carry consumed resources into the next attempt. Terminal
- * writes, if any, are returned only once the node policy has finished retrying.
+ * Carries the cost of a failed action across retries. Only terminal writes are
+ * checkpointed, never the exception or the invocation-local retry context.
  */
-public record DeferredNodeFailure(RuntimeException cause, Map<String, Object> retryContext,
-		Map<String, Object> terminalWrites) {
+public final class DeferredNodeFailure extends RuntimeException {
 
-	public static final String KEY = DeferredNodeFailure.class.getName();
+	private final Map<String, Object> retryContext;
+
+	private final Map<String, Object> terminalWrites;
+
+	public DeferredNodeFailure(RuntimeException cause, Map<String, Object> retryContext,
+			Map<String, Object> terminalWrites) {
+		super(cause.getMessage(), cause, false, false);
+		this.retryContext = retryContext;
+		this.terminalWrites = terminalWrites;
+	}
+
+	public Map<String, Object> retryContext() {
+		return retryContext;
+	}
+
+	public Map<String, Object> terminalWrites() {
+		return terminalWrites;
+	}
 
 }

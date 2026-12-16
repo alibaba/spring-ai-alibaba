@@ -33,9 +33,11 @@ import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -55,6 +57,7 @@ import reactor.core.publisher.Flux;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -336,6 +339,95 @@ class AgentStructuredOutputTest {
 		assertThatThrownBy(() -> score(agent, false, "a"))
 				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("run limit (1/1)");
 		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void aFailedCorrectionStillConsumesBothRequestsAfterRestart(boolean stream, @TempDir Path directory) {
+		var calls = new AtomicInteger();
+		var failure = new IllegalStateException("provider unavailable");
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> switch (calls.incrementAndGet()) {
+			case 1 -> textReply("{}");
+			case 2 -> throw failure;
+			default -> textReply(ANSWER);
+		});
+		var agent = correctionAgent(model, directory);
+		assertThatThrownBy(() -> score(agent, stream, "a")).isSameAs(failure);
+		var restarted = correctionAgent(model, directory);
+		assertThatThrownBy(() -> score(restarted, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isEqualTo(2);
+	}
+
+	private ReactAgent correctionAgent(ChatModel model, Path directory) {
+		var hook = ModelCallLimitHook.builder().threadLimit(2)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		return ReactAgent.builder().name("correction").model(model).outputType(Result.class).hooks(hook)
+				.saver(FileSystemSaver.builder().targetFolder(directory).build()).build();
+	}
+
+	@Test
+	void resumingAfterToolSelectionStartsWithAFreshRunBudget() throws Exception {
+		var calls = new AtomicInteger();
+		var save = FunctionToolCallback.builder("save_review", (SaveReview input) -> "Saved")
+				.description("Persist a review").inputType(SaveReview.class).build();
+		var model = new StubModel(ToolCallingChatOptions.builder().build(), prompt -> calls.incrementAndGet() == 1
+				? toolReply(call("save", "save_review", "{\"title\":\"Review\"}"))
+				: toolReply(call("final", RESULT_TOOL_NAME, ANSWER)));
+		var hook = ModelCallLimitHook.builder().runLimit(1).exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.interruptAfter(AGENT_MODEL_NAME).build();
+		var agent = ReactAgent.builder().name("paused_tool").model(model).tools(save).outputType(Result.class)
+				.hooks(hook).compileConfig(compile).build();
+		var config = RunnableConfig.builder().threadId("a").build();
+
+		assertThat(agent.invokeAndGetOutput("score", config).orElseThrow()).isInstanceOf(InterruptionMetadata.class);
+		assertThat(calls.get()).isOne();
+		var pause = agent.invokeAndGetOutput("", config.withResume()).orElseThrow();
+		assertThat(pause).isInstanceOf(InterruptionMetadata.class);
+		var answer = agent.invokeAndGetOutput("", config.withResume()).orElseThrow();
+		assertThat(agent.structuredOutput(answer, Result.class)).contains(new Result(4));
+		assertThat(calls.get()).isEqualTo(2);
+	}
+
+	@Test
+	void retryingAProviderFailureCannotBypassRunLimit() {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			if (calls.incrementAndGet() == 1) {
+				throw new IllegalStateException("provider unavailable");
+			}
+			return textReply(ANSWER);
+		});
+		var hook = ModelCallLimitHook.builder().runLimit(1).exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var policy = new NodeExecutionPolicy(null, 2, Duration.ZERO, IllegalStateException.class::isInstance, false);
+		var agent = ReactAgent.builder().name("provider_retry").model(model).outputType(Result.class)
+				.hooks(hook).compileConfig(CompileConfig.builder().nodePolicy(AGENT_MODEL_NAME, policy).build()).build();
+
+		assertThatThrownBy(() -> score(agent, false, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void interruptAfterModelDoesNotTurnValidationFailureIntoAPause(boolean stream) {
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> textReply("{}"));
+		var hook = ModelCallLimitHook.builder().threadLimit(1)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.interruptAfter(AGENT_MODEL_NAME).build();
+		var agent = ReactAgent.builder().name("failure").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(0).hooks(hook).compileConfig(compile).build();
+		var config = RunnableConfig.builder().threadId("a").build();
+
+		assertThatThrownBy(() -> {
+			if (stream) {
+				agent.stream("score", config).blockLast(Duration.ofSeconds(10));
+			}
+			else {
+				agent.invokeAndGetOutput("score", config);
+			}
+		}).isInstanceOf(StructuredOutputException.class).hasMessageContaining("required");
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
 	}
 
 	private static class UnexpectedResponseHook extends ModelHook {

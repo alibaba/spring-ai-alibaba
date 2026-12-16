@@ -20,7 +20,6 @@ import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
-import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.agent.context.CheckpointContextCompaction;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
@@ -340,8 +339,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			if (output instanceof Flux<?> chunks) {
 				Flux<Object> marked = chunks.map(chunk -> chunk instanceof ChatResponse response
 						? markStreamedResponse(response, scope, config) : chunk);
-				output = budget == null ? marked : marked.onErrorResume(RuntimeException.class,
-						error -> Flux.just(GraphResponse.done(budget.failed(error, null))));
+				output = budget == null ? marked : marked.onErrorMap(RuntimeException.class, budget::failed);
 			}
 			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				output = scope.mark(assistant, config);
@@ -401,7 +399,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				if (budget == null) {
 					throw error;
 				}
-				return budget.failed(error, config);
+				throw budget.failed(error);
 			}
 			Usage tokenUsage = modelResponse.getChatResponse() != null ? modelResponse.getChatResponse().getMetadata()
 					.getUsage() : new EmptyUsage();

@@ -63,7 +63,8 @@ final class NodeExecution {
 			return configured(context, nodeId, taskId, action, state, config, policy.get(), trace);
 		}
 		var taskConfig = taskConfig(context, config, taskId, trace);
-		var result = Mono.defer(() -> Mono.fromFuture(action.apply(state, taskConfig)));
+		var result = Mono.defer(() -> Mono.fromFuture(action.apply(state, taskConfig)))
+				.onErrorMap(DeferredNodeFailure.class, failure -> checkpointFailure(context, failure));
 		if (taskConfig != config) {
 			result = result.doOnNext(update -> copyContext(taskConfig, config));
 		}
@@ -93,7 +94,7 @@ final class NodeExecution {
 		return Mono.defer(() -> {
 			var journal = new ParallelStepJournal(context);
 			var attempts = new AtomicInteger(journal.attempts(taskId));
-			var failed = new AtomicReference<FailedAttempt>();
+			var failed = new AtomicReference<DeferredNodeFailure>();
 			Mono<AttemptResult> execute = Mono.defer(() -> {
 				int attempt = attempts.incrementAndGet();
 				journal.saveAttempt(taskId, attempt);
@@ -107,7 +108,7 @@ final class NodeExecution {
 				var attemptConfig = builder.build();
 				var previous = failed.getAndSet(null);
 				if (previous != null) {
-					attemptConfig.context().putAll(previous.failure().retryContext());
+					attemptConfig.context().putAll(previous.retryContext());
 				}
 				long started = System.nanoTime();
 				var invocation = Mono.defer(() -> Mono.fromFuture(action.apply(state.snapShot().orElseThrow(),
@@ -118,11 +119,9 @@ final class NodeExecution {
 				if (policy.timeout() != null) {
 					invocation = invocation.timeout(policy.timeout());
 				}
-				invocation = invocation.doOnError(error -> {
-					var deferred = attemptConfig.context().remove(DeferredNodeFailure.KEY);
-					if (deferred instanceof DeferredNodeFailure failure && failure.cause() == error) {
-						failed.set(new FailedAttempt(failure, attemptConfig, started));
-					}
+				invocation = invocation.onErrorMap(DeferredNodeFailure.class, failure -> {
+					failed.set(failure);
+					return failure.getCause();
 				});
 				invocation = track(trace, attempt, attemptConfig, invocation);
 				if (policy.maxAttempts() > 1) {
@@ -135,17 +134,30 @@ final class NodeExecution {
 						.filter(ActionFailure.class::isInstance).onRetryExhaustedThrow((spec, signal) -> signal.failure()))
 						.onErrorMap(ActionFailure.class, Throwable::getCause);
 			}
-			return execute.onErrorResume(error -> {
+			return execute.onErrorMap(error -> {
 				var last = failed.get();
-				if (last == null || last.failure().cause() != error || last.failure().terminalWrites().isEmpty()) {
-					return Mono.error(error);
-				}
-				return Mono.just(new AttemptResult(last.failure().terminalWrites(), last.config(), last.started()));
+				return last != null && last.getCause() == error ? checkpointFailure(context, last) : error;
 			}).map(result -> {
 				copyContext(result.config(), config);
 				return prepareStreams(result.update(), nodeId, result.started(), policy);
 			});
 		});
+	}
+
+	static Throwable checkpointFailure(GraphRunnerContext context, DeferredNodeFailure failure) {
+		if (!failure.terminalWrites().isEmpty()
+				&& context.getCompiledGraph().compileConfig.checkpointSaver().isPresent()) {
+			try {
+				// The node failed. Keep the cursor here and do not run its outgoing edges or interruptAfter.
+				context.mergeIntoCurrentState(failure.terminalWrites());
+				context.checkpointPausedNode();
+			}
+			catch (Exception checkpointError) {
+				checkpointError.addSuppressed(failure.getCause());
+				return checkpointError;
+			}
+		}
+		return failure.getCause();
 	}
 
 	private static void copyContext(RunnableConfig source, RunnableConfig target) {
@@ -225,9 +237,6 @@ final class NodeExecution {
 	}
 
 	private record AttemptResult(Map<String, Object> update, RunnableConfig config, long started) {
-	}
-
-	private record FailedAttempt(DeferredNodeFailure failure, RunnableConfig config, long started) {
 	}
 
 	private static final class ActionFailure extends RuntimeException {

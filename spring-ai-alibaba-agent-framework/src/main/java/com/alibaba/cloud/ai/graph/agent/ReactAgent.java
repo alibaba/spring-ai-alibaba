@@ -419,8 +419,8 @@ public class ReactAgent extends BaseAgent {
 		List<Hook> beforeModelHooks = filterHooksByPosition(effectiveHooks, HookPosition.BEFORE_MODEL);
 		List<Hook> afterModelHooks = filterHooksByPosition(effectiveHooks, HookPosition.AFTER_MODEL);
 		if (llmNode.hasStructuredOutput()) {
-			// After-model hooks run in reverse. Surface a failed structured turn before
-			// other hooks process a response that was never validated.
+			// After-model hooks run in reverse. Handle an exhausted END budget
+			// before response hooks can process the limit message as a model answer.
 			for (Hook hook : effectiveHooks) {
 				if (hook instanceof ModelCallLimitHook limit) {
 					afterModelHooks.remove(limit);
