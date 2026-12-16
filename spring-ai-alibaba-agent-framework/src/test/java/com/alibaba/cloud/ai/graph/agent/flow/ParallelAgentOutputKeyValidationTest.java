@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -80,6 +81,27 @@ class ParallelAgentOutputKeyValidationTest {
 
 		assertNotNull(agent);
 		assertEquals("null_keys", agent.name());
+	}
+
+	@Test
+	void duplicateOutputKeysReportEveryCollidingSubAgent() {
+		List<com.alibaba.cloud.ai.graph.agent.Agent> subAgents = List.of(new StubAgent("stub-a", "output"),
+				new StubAgent("stub-c", "result_c"), new StubAgent("stub-b", "output"));
+
+		IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+				() -> ParallelAgent.builder()
+					.name("duplicate_agents_reported")
+					.description("duplicate keys name the colliding sub-agents")
+					.subAgents(subAgents)
+					.build());
+
+		String message = exception.getMessage();
+		assertTrue(message.contains("Duplicate output keys found among sub-agents: [output]"),
+				"expected the duplicate key to be reported, but got: " + message);
+		assertTrue(message.contains("shared by: output -> stub-a, stub-b"),
+				"expected the colliding sub-agents to be named in order, but got: " + message);
+		assertFalse(message.contains("stub-c"),
+				"expected non-colliding sub-agents to be left out, but got: " + message);
 	}
 
 	/**

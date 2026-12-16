@@ -20,7 +20,6 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
-import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowAgentBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.enums.FlowAgentEnum;
@@ -29,8 +28,10 @@ import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -273,26 +274,37 @@ public class ParallelAgent extends FlowAgent {
 		 * Validates that all sub-agents have unique output keys.
 		 */
 		private void validateUniqueOutputKeys() {
-			Set<String> outputKeys = new HashSet<>();
-			Set<String> duplicateKeys = new HashSet<>();
+			Map<String, List<String>> agentsByOutputKey = new LinkedHashMap<>();
+			Set<String> duplicateKeys = new LinkedHashSet<>();
 
 			for (Agent subAgent : subAgents) {
 				if (subAgent instanceof BaseAgent baseAgent) {
 					String outputKey = baseAgent.getOutputKey();
 					if (outputKey != null) {
-						if (!outputKeys.add(outputKey)) {
+						List<String> agentNames = agentsByOutputKey.computeIfAbsent(outputKey, key -> new ArrayList<>());
+						if (!agentNames.isEmpty()) {
 							// This key was already seen, it's a duplicate
 							duplicateKeys.add(outputKey);
 						}
+						agentNames.add(subAgent.name());
 					}
 				}
 			}
 
 			if (!duplicateKeys.isEmpty()) {
+				StringBuilder collidingAgents = new StringBuilder();
+				for (String duplicateKey : duplicateKeys) {
+					if (collidingAgents.length() > 0) {
+						collidingAgents.append("; ");
+					}
+					collidingAgents.append(duplicateKey)
+						.append(" -> ")
+						.append(String.join(", ", agentsByOutputKey.get(duplicateKey)));
+				}
 				throw new IllegalArgumentException(
 						"ParallelAgent validation failed: Duplicate output keys found among sub-agents: "
-								+ duplicateKeys
-								+ ". Each sub-agent must have a unique output key to avoid conflicts during result merging.");
+								+ duplicateKeys + " (shared by: " + collidingAgents
+								+ "). Each sub-agent must have a unique output key to avoid conflicts during result merging.");
 			}
 		}
 
@@ -316,10 +328,10 @@ public class ParallelAgent extends FlowAgent {
 			// Check if sub-agents have outputKeys defined (they will be used as input
 			// keys for downstream agents)
 			for (Agent subAgent : subAgents) {
-				if (!(subAgent instanceof ReactAgent)) {
+				if (!(subAgent instanceof BaseAgent baseAgent)) {
 					continue;
 				}
-				String subAgentOutputKey = ((ReactAgent)subAgent).getOutputKey();
+				String subAgentOutputKey = baseAgent.getOutputKey();
 				if (subAgentOutputKey == null) {
 					logger.warn("Sub-agent '{}' has no outputKey defined. This may cause data flow issues "
 							+ "as downstream agents won't receive data from this agent.", subAgent.name());
