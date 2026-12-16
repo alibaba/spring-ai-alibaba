@@ -246,7 +246,8 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		var initialOptions = this.chatOptions != null
 				? this.chatOptions.mutate().toolCallbacks(configuredCallbacks).build() : null;
 		var scope = new RequestToolScope(agentName, configuredCallbacks);
-		var budget = structuredCallLimit == null ? null : structuredCallLimit.startStructuredTurn(state, config);
+		var budget = structuredCallLimit == null ? null
+				: structuredCallLimit.startStructuredTurn(state, config, updatedState);
 		var structuredAdvisor = structuredOutput == null ? null
 				: new StructuredOutputAdvisor(structuredOutput, agentName,
 						state.value(GraphLifecycleListener.EXECUTION_ID_KEY, String.class).orElse(""),
@@ -340,7 +341,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				Flux<Object> marked = chunks.map(chunk -> chunk instanceof ChatResponse response
 						? markStreamedResponse(response, scope, config) : chunk);
 				output = budget == null ? marked : marked.onErrorResume(RuntimeException.class,
-						error -> Flux.just(GraphResponse.done(budget.failed(error))));
+						error -> Flux.just(GraphResponse.done(budget.failed(error, null))));
 			}
 			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				output = scope.mark(assistant, config);
@@ -400,7 +401,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				if (budget == null) {
 					throw error;
 				}
-				return budget.failed(error);
+				return budget.failed(error, config);
 			}
 			Usage tokenUsage = modelResponse.getChatResponse() != null ? modelResponse.getChatResponse().getMetadata()
 					.getUsage() : new EmptyUsage();

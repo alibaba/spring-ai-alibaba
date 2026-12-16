@@ -24,6 +24,7 @@ import com.alibaba.cloud.ai.graph.TaskAttemptEvent;
 import com.alibaba.cloud.ai.graph.TaskAttemptEvent.Phase;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.internal.ParallelBranchPath;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
 import com.alibaba.cloud.ai.graph.streaming.ParallelGraphFlux;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
@@ -45,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class NodeExecution {
 
@@ -91,6 +93,7 @@ final class NodeExecution {
 		return Mono.defer(() -> {
 			var journal = new ParallelStepJournal(context);
 			var attempts = new AtomicInteger(journal.attempts(taskId));
+			var failed = new AtomicReference<FailedAttempt>();
 			Mono<AttemptResult> execute = Mono.defer(() -> {
 				int attempt = attempts.incrementAndGet();
 				journal.saveAttempt(taskId, attempt);
@@ -102,6 +105,10 @@ final class NodeExecution {
 				}
 				config.eventContext().ifPresent(events -> builder.eventContext(events.attempt(attempt)));
 				var attemptConfig = builder.build();
+				var previous = failed.getAndSet(null);
+				if (previous != null) {
+					attemptConfig.context().putAll(previous.failure().retryContext());
+				}
 				long started = System.nanoTime();
 				var invocation = Mono.defer(() -> Mono.fromFuture(action.apply(state.snapShot().orElseThrow(),
 						attemptConfig)));
@@ -111,6 +118,12 @@ final class NodeExecution {
 				if (policy.timeout() != null) {
 					invocation = invocation.timeout(policy.timeout());
 				}
+				invocation = invocation.doOnError(error -> {
+					var deferred = attemptConfig.context().remove(DeferredNodeFailure.KEY);
+					if (deferred instanceof DeferredNodeFailure failure && failure.cause() == error) {
+						failed.set(new FailedAttempt(failure, attemptConfig, started));
+					}
+				});
 				invocation = track(trace, attempt, attemptConfig, invocation);
 				if (policy.maxAttempts() > 1) {
 					invocation = invocation.onErrorMap(policy.retryOn(), ActionFailure::new);
@@ -122,7 +135,13 @@ final class NodeExecution {
 						.filter(ActionFailure.class::isInstance).onRetryExhaustedThrow((spec, signal) -> signal.failure()))
 						.onErrorMap(ActionFailure.class, Throwable::getCause);
 			}
-			return execute.map(result -> {
+			return execute.onErrorResume(error -> {
+				var last = failed.get();
+				if (last == null || last.failure().cause() != error || last.failure().terminalWrites().isEmpty()) {
+					return Mono.error(error);
+				}
+				return Mono.just(new AttemptResult(last.failure().terminalWrites(), last.config(), last.started()));
+			}).map(result -> {
 				copyContext(result.config(), config);
 				return prepareStreams(result.update(), nodeId, result.started(), policy);
 			});
@@ -206,6 +225,9 @@ final class NodeExecution {
 	}
 
 	private record AttemptResult(Map<String, Object> update, RunnableConfig config, long started) {
+	}
+
+	private record FailedAttempt(DeferredNodeFailure failure, RunnableConfig config, long started) {
 	}
 
 	private static final class ActionFailure extends RuntimeException {

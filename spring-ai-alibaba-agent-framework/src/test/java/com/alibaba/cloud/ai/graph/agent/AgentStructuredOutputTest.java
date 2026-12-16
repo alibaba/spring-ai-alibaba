@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent;
 
+import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.NodeExecutionPolicy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
@@ -29,6 +31,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackI
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.sun.net.httpserver.HttpServer;
 
@@ -61,6 +64,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
+import static com.alibaba.cloud.ai.graph.RunnableConfig.AGENT_MODEL_NAME;
 import static com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat.RESULT_TOOL_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -242,6 +246,96 @@ class AgentStructuredOutputTest {
 		assertThat(score(agent, stream, "a")).isEqualTo(new Result(4));
 		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
 		assertThat(calls.get()).isEqualTo(2);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void interruptAfterCorrectedAnswerPreservesBothRequests(boolean stream) throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().threadLimit(2)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.interruptAfter(AGENT_MODEL_NAME).build();
+		var agent = ReactAgent.builder().name("paused").model(model).outputType(Result.class)
+				.hooks(hook).compileConfig(compile).build();
+		var config = RunnableConfig.builder().threadId("a").build();
+
+		var pause = stream ? agent.stream("score", config).blockLast(Duration.ofSeconds(10))
+				: agent.invokeAndGetOutput("score", config).orElseThrow();
+		assertThat(pause).isInstanceOf(InterruptionMetadata.class);
+		assertThat(calls.get()).isEqualTo(2);
+		var resumed = agent.invokeAndGetOutput("", config.withResume()).orElseThrow();
+		assertThat(resumed).isNotInstanceOf(InterruptionMetadata.class);
+		assertThat(calls.get()).isEqualTo(2);
+		assertThatThrownBy(() -> score(agent, stream, "a"))
+				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("thread limit (2/2)");
+		assertThat(calls.get()).isEqualTo(2);
+	}
+
+	@Test
+	void nodePolicyRetriesInvalidAnswerWithinTheThreadBudget() throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().threadLimit(2)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var decisions = new AtomicInteger();
+		var policy = new NodeExecutionPolicy(null, 2, Duration.ZERO, error -> {
+			decisions.incrementAndGet();
+			return error instanceof StructuredOutputException;
+		}, false);
+		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.nodePolicy(AGENT_MODEL_NAME, policy).build();
+		var agent = ReactAgent.builder().name("policy").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(0).hooks(hook).compileConfig(compile).build();
+
+		assertThat(score(agent, false, "a")).isEqualTo(new Result(4));
+		assertThat(decisions.get()).isOne();
+		assertThatThrownBy(() -> score(agent, false, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isEqualTo(2);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void terminalNodeFailureChargesOnlyTheAttemptsAllowedByPolicy(boolean retry) {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			calls.incrementAndGet();
+			return textReply("{}");
+		});
+		int expected = retry ? 2 : 1;
+		var hook = ModelCallLimitHook.builder().threadLimit(expected)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var policy = new NodeExecutionPolicy(null, 2, Duration.ZERO, error -> retry, true);
+		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.nodePolicy(AGENT_MODEL_NAME, policy).build();
+		var agent = ReactAgent.builder().name("exhausted").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(0).hooks(hook).compileConfig(compile).build();
+
+		assertThatThrownBy(() -> score(agent, false, "a")).isInstanceOf(StructuredOutputException.class);
+		assertThat(calls.get()).isEqualTo(expected);
+		assertThatThrownBy(() -> score(agent, false, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isEqualTo(expected);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void nodeRetriesCannotResetTheRunBudget(boolean withThreadLimit) {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().runLimit(1).threadLimit(withThreadLimit ? 2 : null)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var policy = new NodeExecutionPolicy(null, 2, Duration.ZERO, StructuredOutputException.class::isInstance, false);
+		var compile = CompileConfig.builder().nodePolicy(AGENT_MODEL_NAME, policy).build();
+		var agent = ReactAgent.builder().name("run").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(0).hooks(hook).compileConfig(compile).build();
+
+		assertThatThrownBy(() -> score(agent, false, "a"))
+				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("run limit (1/1)");
+		assertThat(calls.get()).isOne();
 	}
 
 	private static class UnexpectedResponseHook extends ModelHook {
