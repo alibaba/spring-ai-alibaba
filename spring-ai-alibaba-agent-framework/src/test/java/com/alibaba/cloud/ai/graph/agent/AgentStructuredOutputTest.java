@@ -15,17 +15,23 @@
  */
 package com.alibaba.cloud.ai.graph.agent;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback.FeedbackResult;
+import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -46,6 +52,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -57,6 +65,103 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AgentStructuredOutputTest {
 
 	private static final String ANSWER = "{\"score\":4}";
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void runLimitStopsCorrectionsBeforeCallingTheModel(boolean stream) throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().runLimit(1).build();
+		var agent = ReactAgent.builder().name("limited").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(2).hooks(hook, new UnexpectedResponseHook()).build();
+
+		var output = stream ? agent.stream("score").blockLast(Duration.ofSeconds(10))
+				: agent.invokeAndGetOutput("score").orElseThrow();
+		assertThat(calls.get()).isOne();
+		assertThat(agent.structuredOutput(output, Result.class)).isEmpty();
+		assertThat(output.state().<List<Message>>value("messages").orElseThrow())
+				.last().extracting(Message::getText).isEqualTo("Model call limits exceeded: run limit (1/1)");
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void correctionsConsumeTheThreadBudgetEvenWhenValidationFails(boolean stream) throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() <= 2 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().threadLimit(2)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("failed").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(1).hooks(hook).saver(new MemorySaver()).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(StructuredOutputException.class);
+		assertThat(calls.get()).isEqualTo(2);
+		assertThatThrownBy(() -> score(agent, stream, "a"))
+				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("thread limit (2/2)");
+		assertThat(calls.get()).isEqualTo(2);
+		assertThat(score(agent, stream, "b")).isEqualTo(new Result(4));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void aSuccessfulCorrectionChargesBothRequestsOnlyOnce(boolean stream) throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().runLimit(2).threadLimit(3)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("corrected").model(model).outputType(Result.class)
+				.hooks(hook).saver(new MemorySaver()).build();
+
+		assertThat(score(agent, stream, "a")).isEqualTo(new Result(4));
+		assertThat(score(agent, stream, "a")).isEqualTo(new Result(4));
+		assertThatThrownBy(() -> score(agent, stream, "a"))
+				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("thread limit (3/3)");
+		assertThat(calls.get()).isEqualTo(3);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void strategyFallbackChecksBothLimitsBeforeTheNextRequest(boolean stream) {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			calls.incrementAndGet();
+			throw new IllegalArgumentException("This model does not support JSON Schema");
+		});
+		var hook = ModelCallLimitHook.builder().runLimit(1).threadLimit(1)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("fallback").model(model).outputType(Result.class)
+				.hooks(hook, new UnexpectedResponseHook()).saver(new MemorySaver()).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class)
+				.hasMessageContaining("thread limit (1/1)").hasMessageContaining("run limit (1/1)");
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class)
+				.hasMessageContaining("thread limit (1/1)").hasMessageNotContaining("run limit");
+		assertThat(calls.get()).isOne();
+	}
+
+	private static class UnexpectedResponseHook extends ModelHook {
+
+		@Override
+		public String getName() {
+			return "unexpected_response";
+		}
+
+		@Override
+		public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
+			throw new AssertionError("No validated response should reach this hook");
+		}
+	}
+
+	private static Result score(ReactAgent agent, boolean stream, String thread) throws Exception {
+		var config = RunnableConfig.builder().threadId(thread).build();
+		if (stream) {
+			var output = agent.stream("score", config).blockLast(Duration.ofSeconds(10));
+			return agent.structuredOutput(output, Result.class).orElseThrow();
+		}
+		return agent.callStructured("score", Result.class, config);
+	}
 
 	@Test
 	void negotiatesRealOpenAiRequestOptionsAgainstAnHttpFixture() throws Exception {

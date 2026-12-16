@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.node;
 
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook.StructuredTurn;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
@@ -78,10 +79,13 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 
 	private final boolean mergeReasoning;
 
+	private final StructuredTurn budget;
+
 	private final ToolCallback resultTool;
 
 	StructuredOutputAdvisor(StructuredOutputFormat format, String agentName, String executionId,
-			BiConsumer<List<Message>, String> appendInstructions, boolean mergeReasoning) {
+			BiConsumer<List<Message>, String> appendInstructions, boolean mergeReasoning, StructuredTurn budget) {
+		this.budget = budget;
 		this.format = format;
 		this.agentName = agentName;
 		this.executionId = executionId;
@@ -124,9 +128,14 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 		var usage = new UsageAccumulator();
 		var attempt = initialAttempt(request);
 		while (true) {
+			var prepared = prepare(request, attempt);
+			var limit = beforeRequest(request);
+			if (limit != null) {
+				return usage.applyAccumulatedUsage(limit);
+			}
 			ChatClientResponse response;
 			try {
-				response = chain.copy(this).nextCall(prepare(request, attempt));
+				response = chain.copy(this).nextCall(prepared);
 			}
 			catch (RuntimeException ex) {
 				attempt = fallback(request, attempt, ex);
@@ -149,8 +158,13 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 
 	private Mono<ChatClientResponse> streamAttempt(ChatClientRequest request, StreamAdvisorChain chain,
 			Attempt attempt, UsageAccumulator usage) {
+		var prepared = prepare(request, attempt);
+		var limit = beforeRequest(request);
+		if (limit != null) {
+			return Mono.just(usage.applyAccumulatedUsage(limit));
+		}
 		return Mono.defer(() -> {
-			var chunks = chain.copy(this).nextStream(prepare(request, attempt));
+			var chunks = chain.copy(this).nextStream(prepared);
 			return ChatResponseStreamAggregator.aggregate(chunks.handle((chunk, sink) -> {
 				if (chunk.chatResponse() != null) {
 					sink.next(chunk.chatResponse());
@@ -175,6 +189,12 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 						return streamAttempt(request, chain, retry(attempt, response, ex), usage);
 					}
 				});
+	}
+
+	private ChatClientResponse beforeRequest(ChatClientRequest request) {
+		var limit = budget == null ? null : budget.beforeRequest();
+		return limit == null ? null : new ChatClientResponse(
+				new ChatResponse(List.of(new Generation(limit))), request.context());
 	}
 
 	private Attempt initialAttempt(ChatClientRequest request) {

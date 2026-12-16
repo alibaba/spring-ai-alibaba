@@ -20,9 +20,12 @@ import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
+import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.agent.context.CheckpointContextCompaction;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.utils.TypeRef;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
@@ -37,6 +40,7 @@ import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
 import com.alibaba.cloud.ai.graph.agent.model.ModelRoutingPolicy;
+import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
 
 import org.springframework.ai.chat.client.ChatClient;
@@ -100,6 +104,8 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 	private final StructuredOutputFormat structuredOutput;
 
+	private ModelCallLimitHook structuredCallLimit;
+
 	private ChatClient chatClient;
 
 	private String systemPrompt;
@@ -157,6 +163,14 @@ public class AgentLlmNode implements NodeActionWithConfig {
 
 	public void setModelInterceptors(List<ModelInterceptor> modelInterceptors) {
 		this.modelInterceptors = modelInterceptors;
+	}
+
+	public boolean hasStructuredOutput() {
+		return structuredOutput != null;
+	}
+
+	public void setStructuredCallLimit(ModelCallLimitHook hook) {
+		this.structuredCallLimit = hook;
 	}
 
 	public void setStreamingOutputFilters(List<UnaryOperator<AssistantMessage>> filters) {
@@ -234,10 +248,11 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		var initialOptions = this.chatOptions != null
 				? this.chatOptions.mutate().toolCallbacks(configuredCallbacks).build() : null;
 		var scope = new RequestToolScope(agentName, configuredCallbacks);
+		var budget = structuredCallLimit == null ? null : structuredCallLimit.startStructuredTurn(state, config);
 		var structuredAdvisor = structuredOutput == null ? null
 				: new StructuredOutputAdvisor(structuredOutput, agentName,
 						state.value(GraphLifecycleListener.EXECUTION_ID_KEY, String.class).orElse(""),
-						this::augmentUserMessage, config.mergeReasoningContent());
+						this::augmentUserMessage, config.mergeReasoningContent(), budget);
 		ModelRequest.Builder requestBuilder = ModelRequest.builder()
 				.messages(messages)
 				.options(initialOptions)
@@ -324,8 +339,11 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				}
 			}
 			if (output instanceof Flux<?> chunks) {
-				output = chunks.map(chunk -> chunk instanceof ChatResponse response
+				Flux<Object> marked = chunks.map(chunk -> chunk instanceof ChatResponse response
 						? markStreamedResponse(response, scope, config) : chunk);
+				output = budget == null ? marked : marked.onErrorResume(
+						error -> error instanceof StructuredOutputException || error instanceof ModelCallLimitExceededException,
+						error -> Flux.just(GraphResponse.done(budget.failed((RuntimeException) error))));
 			}
 			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				output = scope.mark(assistant, config);
@@ -377,7 +395,16 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			}
 
 			// Execute the chained handler
-			ModelResponse modelResponse = chainedHandler.call(modelRequest);
+			ModelResponse modelResponse;
+			try {
+				modelResponse = chainedHandler.call(modelRequest);
+			}
+			catch (StructuredOutputException | ModelCallLimitExceededException error) {
+				if (budget == null) {
+					throw error;
+				}
+				return budget.failed(error);
+			}
 			Usage tokenUsage = modelResponse.getChatResponse() != null ? modelResponse.getChatResponse().getMetadata()
 					.getUsage() : new EmptyUsage();
 
