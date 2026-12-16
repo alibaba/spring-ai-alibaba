@@ -4,11 +4,11 @@ for (const [module, targets] of [
   [
     "operations",
     [
-      "../sdk/typescript/src/operations.ts",
-      "../managed-agents/control-plane/console/src/api/durableOperations.ts",
+      "../sdk/agent/typescript/src/operations.ts",
+      "../cloud-agents/control-plane/console/src/api/durableOperations.ts",
     ],
   ],
-  ["state", ["../sdk/typescript/src/state.ts"]],
+  ["state", ["../sdk/agent/typescript/src/state.ts"]],
 ]) {
   const source = new URL(
     "../runtime/protocol/src/" + module + ".ts",

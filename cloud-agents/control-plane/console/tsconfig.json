@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "src/*"
+      ],
+      "@saa/runtime-sdk": ["../../../sdk/agent/runtime-ts/src/index.ts"],
+      "@saa/protocol": ["../../../runtime/protocol/src/index.ts"],
+      "@saa/agent-sdk": [
+        "../../../sdk/agent/typescript/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

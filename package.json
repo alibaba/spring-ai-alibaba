@@ -5,18 +5,21 @@
   "version": "0.1.0",
   "packageManager": "pnpm@11.22.0",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.19"
   },
   "scripts": {
-    "build": "tsc -b",
-    "build:console": "npm --prefix managed-agents/control-plane/console run build",
-    "format": "prettier --write \"sdk/typescript/src/**/*.ts\" \"clients/*/src/**/*.ts\"",
-    "test": "node tools/managed-contract.mjs --check && pnpm run build && node --test conformance/*.test.mjs",
-    "start": "tools/managed-native.sh up -d --wait"
+    "build": "tsc -b && node clients/web/build.mjs",
+    "build:console": "npm --prefix cloud-agents/control-plane/console run build",
+    "format": "prettier --write \"{clients,harnesses,runtime,sdk,workers,app-server}/**/src/**/*.ts\"",
+    "test": "pnpm run build && node tools/managed-contract.mjs --check && node tools/runtime/contract.mjs --check && node --test conformance/*.test.mjs conformance/runtime/*.test.mjs",
+    "start": "tools/managed-native.sh up -d --wait",
+    "start:local": "node clients/cli/dist/index.js serve"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "prettier": "^3.5.3",
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "@types/pg": "^8.15.2",
+    "esbuild": "0.28.2"
   }
 }

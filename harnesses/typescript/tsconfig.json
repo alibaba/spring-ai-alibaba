@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../../sdk/adapter/typescript"
+    },
+    {
+      "path": "../../runtime/protocol"
+    },
+    {
+      "path": "../../sdk/agent/runtime-ts"
+    }
+  ]
+}

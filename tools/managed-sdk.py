@@ -57,7 +57,7 @@ def check(live):
         if live:
             jar = live_jar(role)
         else:
-            folder = ROOT / "managed-agents" / role
+            folder = ROOT / "cloud-agents" / role
             jar, = (folder / "target").glob("managed-agents-*-exec.jar")
         with ZipFile(jar) as app:
             libs = [p for p in app.namelist()

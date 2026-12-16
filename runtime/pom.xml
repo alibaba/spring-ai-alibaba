@@ -1,0 +1,25 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>durable-java</artifactId><version>0.1.0</version>
+  <packaging>pom</packaging>
+  <properties>
+    <agentscope.version>2.1.0-beta2</agentscope.version>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <modules><module>../sdk/agent/runtime-java</module><module>../sdk/adapter/java</module><module>../harnesses/spring-ai</module><module>../workers/agent/spring-ai</module><module>../harnesses/spring-ai-starter</module><module>../workers/rocketmq-relay</module></modules>
+  <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.13.4</version><scope>test</scope></dependency></dependencies>
+  <profiles>
+    <profile><id>agentscope</id><modules><module>../harnesses/agentscope</module></modules></profile>
+    <profile>
+      <id>managed-worker</id>
+      <properties><agentscope.version>2.1.0-SNAPSHOT</agentscope.version></properties>
+      <modules><module>../workers/agent/agentscope</module></modules>
+    </profile>
+  </profiles>
+  <build><plugins>
+    <plugin><groupId>com.diffplug.spotless</groupId><artifactId>spotless-maven-plugin</artifactId><version>3.4.0</version></plugin>
+    <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin>
+    <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.4</version></plugin>
+  </plugins></build>
+</project>

@@ -56,8 +56,9 @@
     </properties>
 
     <modules>
-        <module>managed-agents</module>
-        <module>sdk/java</module>
+        <module>cloud-agents</module>
+        <module>runtime</module>
+        <module>sdk/agent/java</module>
     </modules>
 
     <description>Standalone Managed Agents implementation; AgentScope Java is consumed as binary dependencies.</description>

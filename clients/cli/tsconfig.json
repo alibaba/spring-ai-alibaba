@@ -10,7 +10,10 @@
   ],
   "references": [
     {
-      "path": "../../sdk/typescript"
+      "path": "../../sdk/agent/typescript"
+    },
+    {
+      "path": "../../sdk/agent/runtime-ts"
     }
   ]
 }

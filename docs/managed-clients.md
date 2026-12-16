@@ -1,10 +1,12 @@
 # Personal Agent 多端使用
 
+本指南介绍 Cloud Agents 的平台扩展。[通用 CLI、ACP、Web Chat 与 SDK](../README.md#客户端与-sdk) 也支持本地 App Server。`tools/managed-native.sh cli` 和 `acp` 固定使用平台模式。
+
 从[控制台的个人会话](http://127.0.0.1:18080/personal)、命令行、编辑器和服务端程序访问同一套 Managed Agents 平台。客户端通过 Gateway 的统一入口读写平台会话，每个端使用自己的凭据。会话和任务可以跨端继续，终端的本地文件和进程仍由该终端管理。
 
 ## 启动
 
-先按 [平台部署指南](../managed-agents/deploy/README.md) 初始化本地平台。在 `spring-ai-alibaba` 根目录使用 Node.js 22 和项目指定的 pnpm 版本安装工作区依赖。完整构建 `tools/managed-native.sh build` 会带上客户端。升级个人设备功能时需完整重建平台，随后运行 `tools/managed-native.sh up -d --wait`，确保控制面完成数据库迁移，并同步更新 Agent Service（含 Harness）和 Tool Worker。仅更新客户端及控制面时可执行下面的命令。
+先按 [平台部署指南](../cloud-agents/deploy/README.md) 初始化本地平台。在 `spring-ai-alibaba` 根目录使用 Node.js 22 和项目指定的 pnpm 版本安装工作区依赖。完整构建 `tools/managed-native.sh build` 会带上客户端。升级个人设备功能时需完整重建平台，随后运行 `tools/managed-native.sh up -d --wait`，确保控制面完成数据库迁移，并同步更新 Agent Service（含 Harness）和 Tool Worker。仅更新客户端及控制面时可执行下面的命令。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -12,7 +14,7 @@ tools/managed-native.sh clients
 tools/managed-native.sh up -d --no-deps --wait control-plane
 ```
 
-进入[控制台的个人会话](http://127.0.0.1:18080/personal) 后用平台账号登录。开发环境账号是 `admin`，本机密码保存在 `managed-agents/deploy/local/.env` 的 `CONTROL_PLANE_BOOTSTRAP_PASSWORD` 中。个人会话和管理控制台共用同一站点的登录状态，切换页面时无需重复登录。旧的 `/personal.html` 会话链接仍可使用。在个人空间点击“创建个人 Agent”，平台会准备个人 Agent、默认执行环境、独立记忆库和已发布的工作区。打开“Agent 设置”可以修改名称、专属指令、模型和默认环境。新建会话时可以指定已发布版本或执行环境。
+进入[控制台的个人会话](http://127.0.0.1:18080/personal) 后用平台账号登录。开发环境账号是 `admin`，本机密码保存在 `cloud-agents/deploy/local/.env` 的 `CONTROL_PLANE_BOOTSTRAP_PASSWORD` 中。个人会话和管理控制台共用同一站点的登录状态，切换页面时无需重复登录。旧的 `/personal.html` 会话链接仍可使用。在个人空间点击“创建个人 Agent”，平台会准备个人 Agent、默认执行环境、独立记忆库和已发布的工作区。打开“Agent 设置”可以修改名称、专属指令、模型和默认环境。新建会话时可以指定已发布版本或执行环境。
 
 更新 AgentScope Java 快照时，先从指定源码目录打包，再构建平台。`sdk` 会记录源码提交、工作区是否有改动和依赖的 SHA-256。`build` 会在构建镜像前校验服务包。运行中可随时用 `sdk-info` 核对两个 Java 服务真正使用的依赖。
 
@@ -28,7 +30,7 @@ tools/managed-native.sh sdk-info
 ```bash
 # 仅限本地开发环境。密码从标准输入传递。
 sed -n 's/^CONTROL_PLANE_BOOTSTRAP_PASSWORD=//p' \
-  managed-agents/deploy/local/.env |
+  cloud-agents/deploy/local/.env |
   tools/managed-native.sh cli login --user admin
 
 tools/managed-native.sh cli init
@@ -376,7 +378,7 @@ tools/managed-native.sh cli send '请读取 note.txt 并概括主要内容'
 
 ## Agent SDK
 
-Node.js 和浏览器使用 `@saa/agent-sdk` 导出的 `ManagedAgentClient`。也可从 `@saa/agent-sdk/managed` 引入。Java 使用平台的 [ManagedSessionClient](../sdk/java/README_zh.md)，见 [Java 跨端续聊示例](../examples/managed/PersonalChat.java)。
+Node.js 和浏览器使用 `@saa/agent-sdk` 导出的 `ManagedAgentClient`。也可从 `@saa/agent-sdk/managed` 引入。Java 使用平台的 [ManagedSessionClient](../sdk/agent/java/README_zh.md)，见 [Java 跨端续聊示例](../examples/managed/PersonalChat.java)。
 
 ```ts
 import { ManagedAgentClient } from "@saa/agent-sdk";
@@ -442,7 +444,7 @@ cd /绝对路径/新目录
 
 单独验证渠道交付时运行 `tools/managed-native.sh test-delivery`。可用 `SAA_TEST_SESSIONS=1000` 调整生成的历史会话数，用 `SAA_TEST_SUBSCRIBERS=64` 调整并发订阅数。测试会在本机平台创建用户、会话和业务单，使用本地模型及渠道替身。要同时运行飞书调度器与本地 Java 服务的联调，设置 `SAA_TEST_DM_LIVE=1`，并把 `CONTROL_PLANE_TEST_POSTGRES_DSN` 指向单独的、可丢弃的 PostgreSQL 测试数据库，避免使用平台自身或生产数据库。
 
-在专用开发环境执行 `tools/managed-native.sh test-clients`。首次执行前在平台的 `managed-agents/control-plane/console` 目录运行 `npx playwright install chromium`。验收使用真实 Control Plane、Durable SDK、PostgreSQL、RocketMQ 和本地 Hands，创建测试 Agent、环境、会话和产物，使用本地测试模型。它覆盖 CLI、桌面和移动视口、ACP、TypeScript 与 Java SDK 的交叉操作。用 `tools/managed-native.sh test-management` 单独验证个人身份、记忆和工作区管理。测试会创建普通账号，结束时停用该账号，数据保留在本地开发库中。
+在专用开发环境执行 `tools/managed-native.sh test-clients`。首次执行前在平台的 `cloud-agents/control-plane/console` 目录运行 `npx playwright install chromium`。验收使用真实 Control Plane、Durable SDK、PostgreSQL、RocketMQ 和本地 Hands，创建测试 Agent、环境、会话和产物，使用本地测试模型。它覆盖 CLI、桌面和移动视口、ACP、TypeScript 与 Java SDK 的交叉操作。用 `tools/managed-native.sh test-management` 单独验证个人身份、记忆和工作区管理。测试会创建普通账号，结束时停用该账号，数据保留在本地开发库中。
 
 `tools/managed-native.sh test-sharing` 单独验证四个账号的邀请、角色权限、渠道重投、审批竞争、撤权和过期。渠道消息在本地测试环境中模拟，无需配置外部机器人。独占测试环境可用 `SAA_TEST_RESTART=1 tools/managed-native.sh test-sharing` 在审批期间替换 Agent Service 容器，检查会话授权、渠道凭据、原任务和待办能否恢复。
 

@@ -2,13 +2,67 @@
   "files": [],
   "references": [
     {
-      "path": "sdk/typescript"
+      "path": "app-server"
+    },
+    {
+      "path": "clients/acp"
     },
     {
       "path": "clients/cli"
     },
     {
-      "path": "clients/acp"
+      "path": "clients/web"
+    },
+    {
+      "path": "harnesses/codex"
+    },
+    {
+      "path": "harnesses/delegation"
+    },
+    {
+      "path": "harnesses/pi"
+    },
+    {
+      "path": "harnesses/typescript"
+    },
+    {
+      "path": "harnesses/workspace"
+    },
+    {
+      "path": "runtime/connectors"
+    },
+    {
+      "path": "runtime/core"
+    },
+    {
+      "path": "runtime/protocol"
+    },
+    {
+      "path": "runtime/server"
+    },
+    {
+      "path": "runtime/storage"
+    },
+    {
+      "path": "sdk/adapter/typescript"
+    },
+    {
+      "path": "sdk/agent/runtime-ts"
+    },
+    {
+      "path": "sdk/agent/typescript"
+    },
+    {
+      "path": "sdk/hands/mcp"
+    },
+    {
+      "path": "sdk/hands/typescript"
+    },
+    {
+      "path": "workers/agent"
+    },
+    {
+      "path": "workers/hands"
     }
   ]
 }

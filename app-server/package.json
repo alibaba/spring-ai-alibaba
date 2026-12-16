@@ -1,0 +1,25 @@
+{
+  "name": "@saa/app-server",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.js"
+    }
+  },
+  "dependencies": {
+    "@saa/protocol": "workspace:*",
+    "@saa/server": "workspace:*",
+    "@saa/agent-worker": "workspace:*",
+    "@saa/workspace": "workspace:*"
+  },
+  "bin": {
+    "saa-app-server": "dist/main.js"
+  }
+}

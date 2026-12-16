@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { once } from "node:events";
-import { DeviceHandsClient } from "../../sdk/typescript/dist/index.js";
+import { DeviceHandsClient } from "../../sdk/agent/typescript/dist/index.js";
 
 export async function devices({
   c,

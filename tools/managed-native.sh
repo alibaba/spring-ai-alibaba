@@ -8,7 +8,7 @@ if [[ "${1:-}" == sdk && "${2:-}" != "" ]]; then
 fi
 cd "$base"
 build_clients() {
-    node_modules/.bin/tsc -b
+    pnpm run build
 }
 
 case "${1:-}" in
@@ -17,7 +17,7 @@ case "${1:-}" in
         shift
         entry="$PWD/clients/$client/dist/index.js"
         cd - >/dev/null
-        exec node "$entry" "$@" ;;
+        SAA_MODE=cloud exec node "$entry" "$@" ;;
     test-bundle)
         bundle=$(cd "${2:?Supply a running distribution directory}" && pwd)
         export SAA_TEST_BUNDLE="$bundle" SAA_TEST_JAVA_CP="$bundle/java/*"
@@ -35,14 +35,14 @@ case "${1:-}" in
         "$base/tools/managed-native.sh" bundle "$target"
         python3 "$target/run.py" verify ;;
     test-outage)
-        exec node --env-file=managed-agents/deploy/local/.env tests/e2e/control-outage.mjs ;;
+        exec node --env-file=cloud-agents/deploy/local/.env tests/e2e/control-outage.mjs ;;
     test-devices)
-        exec node --env-file=managed-agents/deploy/local/.env tests/e2e/personal-management.mjs --devices-only ;;
+        exec node --env-file=cloud-agents/deploy/local/.env tests/e2e/personal-management.mjs --devices-only ;;
     test-clients|test-management|test-sharing|test-tasks|test-team|test-delivery)
         mkdir -p .artifacts/ma-personal
-        mvn -B -ntp -T1 -pl sdk/java compile dependency:build-classpath \
+        mvn -B -ntp -T1 -pl sdk/agent/java -am package -DskipTests dependency:build-classpath \
             -DincludeScope=runtime -Dmdep.outputFile="$PWD/.artifacts/ma-personal/managed-classpath.txt"
-        env_file=managed-agents/deploy/local/.env
+        env_file=cloud-agents/deploy/local/.env
         if [[ "$1" == test-delivery ]]; then
             exec node --env-file="$env_file" tests/e2e/personal-management.mjs --delivery-only
         fi
@@ -66,7 +66,7 @@ case "${1:-}" in
         exec node --env-file="$env_file" tests/e2e/personal-management.mjs ;;
     clients)
         build_clients
-        exec managed-agents/scripts/build-local-images.sh control-plane ;;
+        exec cloud-agents/scripts/build-local-images.sh control-plane ;;
     bundle)
         exec python3 "$base/tools/managed-release.py" bundle "${2:?Specify a new distribution directory}" ;;
     sdk-info)
@@ -95,8 +95,8 @@ case "${1:-}" in
         if [[ -f "$base/.artifacts/managed-sdk.json" ]]; then
             python3 "$sdk_check" built
         fi
-        make -C runtime install
-        SAA_IMAGE_PREFIX=saa-independent runtime/tools/images.sh
-        exec managed-agents/scripts/build-local-images.sh ;;
-    *) exec managed-agents/scripts/native-local.sh "$@" ;;
+        pnpm install --frozen-lockfile
+        SAA_IMAGE_PREFIX=saa-independent tools/runtime/images.sh
+        exec cloud-agents/scripts/build-local-images.sh ;;
+    *) exec cloud-agents/scripts/native-local.sh "$@" ;;
 esac

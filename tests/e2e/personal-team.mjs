@@ -1,6 +1,6 @@
 // Copyright 2024-2026 the original author or authors. Apache-2.0.
 import assert from "node:assert/strict";
-import { ManagedAgentClient } from "../../sdk/typescript/dist/index.js";
+import { ManagedAgentClient } from "../../sdk/agent/typescript/dist/index.js";
 import { createInterface } from "node:readline";
 import { execFileSync, spawn } from "node:child_process";
 import { resolve } from "node:path";
@@ -50,7 +50,7 @@ export async function team({
           ...process.env,
           TEAM_RELAY: resolve("tests/e2e/team-faults.py"),
         },
-        cwd: "managed-agents/deploy",
+        cwd: "cloud-agents/deploy",
         encoding: "utf8",
         timeout: 155000,
         stdio: ["ignore", "pipe", "pipe"],
@@ -233,7 +233,7 @@ export async function team({
     assert.equal(completed.length, 1);
     const java =
       process.env.SAA_TEST_JAVA_CP ||
-      "sdk/java/target/classes:" +
+      "sdk/agent/java/target/classes:" +
         readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
     execFileSync(
       "java",

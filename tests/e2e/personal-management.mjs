@@ -12,7 +12,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
-import { ManagedAgentClient as Client } from "../../sdk/typescript/dist/index.js";
+import { ManagedAgentClient as Client } from "../../sdk/agent/typescript/dist/index.js";
 const launcher = process.env.SAA_TEST_BUNDLE
   ? resolve(process.env.SAA_TEST_BUNDLE, "run.py")
   : "tools/managed-native.sh";
@@ -22,7 +22,7 @@ const addr = compose("port", "gateway", "18080");
 assert.match(addr, /^127\.0\.0\.1:\d+$/);
 assert.ok(compose("ps", "-q", "model"));
 const { chromium, expect } = createRequire(
-  resolve("managed-agents/control-plane/console/package.json"),
+  resolve("cloud-agents/control-plane/console/package.json"),
 )("@playwright/test");
 const url = "http://" + addr;
 const connect = async (name, password) =>
@@ -327,7 +327,7 @@ async function verifyManagement(c, token) {
   assert.equal((await turn(b, "personal-memory-read")).output, "Memory read");
   assert.equal((await m.get("notes/probe.md")).headVersion, 1);
   const cp =
-    "sdk/java/target/classes:" +
+    "sdk/agent/java/target/classes:" +
     readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
   execFileSync(
     "java",

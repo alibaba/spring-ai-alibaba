@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ManagedAgentClient as Client } from "../../sdk/typescript/dist/index.js";
+import { ManagedAgentClient as Client } from "../../sdk/agent/typescript/dist/index.js";
 
 const sql = (query) =>
   compose(

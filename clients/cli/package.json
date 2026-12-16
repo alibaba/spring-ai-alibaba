@@ -14,7 +14,8 @@
     }
   },
   "dependencies": {
-    "@saa/agent-sdk": "workspace:*"
+    "@saa/agent-sdk": "workspace:*",
+    "@saa/runtime-sdk": "workspace:*"
   },
   "bin": {
     "saa": "dist/index.js"

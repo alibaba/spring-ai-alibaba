@@ -1,0 +1,27 @@
+{
+  "name": "@saa/agent-worker",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/harness.d.ts",
+      "default": "./dist/harness.js"
+    }
+  },
+  "dependencies": {
+    "@saa/protocol": "workspace:*",
+    "@saa/adapter-sdk": "workspace:*",
+    "@saa/ts-worker": "workspace:*",
+    "@saa/pi": "workspace:*",
+    "@saa/codex": "workspace:*",
+    "@saa/workspace": "workspace:*"
+  },
+  "bin": {
+    "saa-agent-worker": "dist/index.js"
+  }
+}

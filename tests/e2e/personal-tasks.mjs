@@ -190,7 +190,7 @@ export async function tasks({
     .find((m) => m.id === 2);
   assert.ok(response.result.items.some((n) => n.id === item.id && !n.unread));
   const cp =
-    "sdk/java/target/classes:" +
+    "sdk/agent/java/target/classes:" +
     readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
   execFileSync(
     "java",

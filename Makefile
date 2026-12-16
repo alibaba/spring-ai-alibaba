@@ -1,32 +1,29 @@
-# Managed Agents and Durable Runtime each have their own workspace.
+# One workspace for the Runtime, Cloud Agents and all clients.
 .PHONY: all build install clients console control-plane java test images up e2e runtime
 all: build
 build: clients control-plane java
-	$(MAKE) -C runtime all
 
 install:
 	pnpm install --frozen-lockfile
-	$(MAKE) -C runtime install
-	npm --prefix managed-agents/control-plane/console ci --no-audit --no-fund
+	npm --prefix cloud-agents/control-plane/console ci --no-audit --no-fund
 
 clients:
 	pnpm run build
 
 console:
-	npm --prefix managed-agents/control-plane/console run build
+	npm --prefix cloud-agents/control-plane/console run build
 
 control-plane: console
-	$(MAKE) -C managed-agents/control-plane build
+	$(MAKE) -C cloud-agents/control-plane build
 
 java:
 	mvn -B -ntp -T1 package -DskipTests
 
 test:
 	pnpm test
-	$(MAKE) -C runtime test
-	npm --prefix managed-agents/control-plane/console test
-	npm --prefix managed-agents/control-plane/console run lint
-	$(MAKE) -C managed-agents/control-plane test
+	npm --prefix cloud-agents/control-plane/console test
+	npm --prefix cloud-agents/control-plane/console run lint
+	$(MAKE) -C cloud-agents/control-plane test
 	mvn -B -ntp -T1 verify
 	mvn -B -ntp -T1 spotless:check
 
@@ -40,5 +37,6 @@ e2e:
 	tools/managed-native.sh test-clients
 
 runtime:
-	$(MAKE) -C runtime install
-	$(MAKE) -C runtime all
+	pnpm install --frozen-lockfile
+	pnpm run build
+	mvn -B -ntp -T1 -f runtime/pom.xml package -DskipTests

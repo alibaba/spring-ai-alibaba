@@ -14,12 +14,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeviceHandsClient } from "../sdk/typescript/dist/index.js";
+import { DeviceHandsClient } from "../sdk/agent/typescript/dist/index.js";
 import {
   pairDirectory,
   readDeviceText,
   runDevice,
-} from "../sdk/typescript/dist/node.js";
+} from "../sdk/agent/typescript/dist/node.js";
 
 async function fixture(t) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "saa-device-")));

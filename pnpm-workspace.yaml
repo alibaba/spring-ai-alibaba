@@ -1,3 +1,25 @@
 packages:
-  - sdk/typescript
-  - clients/*
+  - app-server
+  - clients/acp
+  - clients/cli
+  - clients/web
+  - harnesses/codex
+  - harnesses/delegation
+  - harnesses/pi
+  - harnesses/typescript
+  - harnesses/workspace
+  - runtime/connectors
+  - runtime/core
+  - runtime/protocol
+  - runtime/server
+  - runtime/storage
+  - sdk/adapter/typescript
+  - sdk/agent/runtime-ts
+  - sdk/agent/typescript
+  - sdk/hands/mcp
+  - sdk/hands/typescript
+  - workers/agent
+  - workers/hands
+allowBuilds:
+  esbuild: true
+  protobufjs: false

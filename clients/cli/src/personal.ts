@@ -1,3 +1,5 @@
+import { AgentSession } from "@saa/agent-sdk";
+import { runSession } from "./session.js";
 import { resources, resourceCommands, integer } from "./managed-resources.js";
 import {
   ManagedAgentClient,
@@ -8,8 +10,8 @@ import {
 } from "@saa/agent-sdk";
 import { managedProfile, pairDirectory, runDevice } from "@saa/agent-sdk/node";
 import { parseArgs } from "node:util";
-import { createInterface } from "node:readline/promises";
-import { stdin, stdout } from "node:process";
+
+import { stdin } from "node:process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 const help = `saa [--url URL] [--tenant TENANT] [--namespace NAME] [--json]
@@ -64,7 +66,7 @@ const required = (value: string | undefined, label: string) => {
   if (!value) throw Error("Missing " + label);
   return value;
 };
-export async function personalCli() {
+export async function personalCli(endpoint?: string) {
   const {
     values: v,
     positionals: [cmd, ...args],
@@ -194,7 +196,7 @@ export async function personalCli() {
     for await (const event of channel.watch()) print(event);
     return;
   }
-  const profile = managedProfile(v.url);
+  const profile = managedProfile(v.url ?? endpoint);
   if (cmd === "login") {
     const token = v.user
       ? (
@@ -470,92 +472,12 @@ export async function personalCli() {
     }
     return print({ id: binding.id, expiresAt: binding.expiresAt });
   }
-  const watch = async (target?: string) => {
-    for await (const u of s.watch({
-      cursor: v.cursor,
-      fromSnapshot: !v.cursor,
-      preview: !v.json,
-    })) {
-      if (u.type === "snapshot") {
-        display(u.snapshot);
-        if (
-          target &&
-          u.snapshot.turns.some(
-            (t) =>
-              t.turnId === target &&
-              ["succeeded", "failed", "canceled"].includes(t.status),
-          )
-        )
-          return;
-      } else if (u.type === "preview") {
-        stdout.write(u.preview.data?.text ?? "");
-      } else {
-        const e = u.event;
-        if (v.json) print(e);
-        else if (
-          [
-            "run.waiting",
-            "run.succeeded",
-            "run.failed",
-            "run.canceled",
-            "run.cancelled",
-            "tool.retry",
-            "tool.restarted",
-            "tool.started",
-            "tool.unknown",
-            "tool.deferred",
-            "tool.observation_failed",
-            "tool.observation_resumed",
-            "tool.succeeded",
-            "tool.failed",
-            "tool.canceled",
-          ].includes(e.type) ||
-          e.type.startsWith("interaction.") ||
-          e.type.startsWith("approval.")
-        ) {
-          const state = await s.snapshot();
-          display({
-            ...state,
-            turns: state.turns.filter(
-              (t) => t.turnId === (e.turnId ?? e.runId),
-            ),
-          });
-        }
-        if (
-          target &&
-          (e.turnId ?? e.runId) === target &&
-          [
-            "run.succeeded",
-            "run.failed",
-            "run.canceled",
-            "run.cancelled",
-          ].includes(e.type)
-        )
-          return;
-      }
-    }
-  };
-  const send = async (input: string, follow: boolean) => {
-    const key = v.request || crypto.randomUUID();
-    if (!v.json) console.error("Session", s.sessionId, "Request", key);
-    const receipt = await s.submit(input, { requestId: key });
-    print({ sessionId: s.sessionId, ...receipt });
-    if (follow) await watch(receipt.turnId);
-  };
-  if (cmd === "chat") {
-    if (v.request) throw Error("Use --request with a single send");
-    const rl = createInterface({ input: stdin, output: stdout });
-    try {
-      while (true) {
-        const line = (await rl.question("› ")).trim();
-        if (line === "/exit") break;
-        if (line) await send(line, true);
-      }
-    } finally {
-      rl.close();
-    }
+  if (
+    await runSession(new AgentSession(s), cmd, args, v, print, async () =>
+      display(await s.snapshot()),
+    )
+  )
     return;
-  }
   switch (cmd) {
     case "bootstrap":
       return print(await s.bootstrap());
@@ -746,12 +668,6 @@ export async function personalCli() {
       for await (const state of s.watchState(threadId)) print(state);
       return;
     }
-    case "status":
-      return display(await s.snapshot());
-    case "watch":
-      return watch();
-    case "send":
-      return send(args.join(" "), !!v.follow);
     case "turn":
       return print(await s.run(required(args[0], "turn")));
     case "usage":
@@ -760,26 +676,6 @@ export async function personalCli() {
       return print(await s.files(v.cursor));
     case "artifacts":
       return print(await s.artifacts(v.cursor));
-    case "approve":
-    case "deny":
-      return print(
-        await s.approve(
-          required(args[0], "turn"),
-          required(args[1], "interaction"),
-          cmd === "approve",
-          v.request,
-        ),
-      );
-    case "steer":
-      return print(
-        await s.steer(
-          required(args[0], "turn"),
-          required(args.slice(1).join(" "), "input"),
-          v.request,
-        ),
-      );
-    case "cancel":
-      return print(await s.cancel(required(args[0], "turn"), v.request));
     case "upload":
       return print(
         await s.upload(

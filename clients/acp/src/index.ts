@@ -2,26 +2,25 @@
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import {
-  type ManagedSession,
-  type ManagedSnapshot,
-  type ManagedTurn,
+  type AgentSession,
+  type ChatSnapshot,
   type ManagedTask,
   type Data,
   Fault,
 } from "@saa/agent-sdk";
 import { resolve } from "node:path";
-import { managedProfile } from "@saa/agent-sdk/node";
+import { connectProfile } from "@saa/agent-sdk/node";
 
-const { client } = await managedProfile().connect();
+const client = await connectProfile();
 const agent = process.env.SAA_AGENT ?? "default";
 type Active = {
-  session: ManagedSession;
+  session: AgentSession;
   turn?: string;
   stop: AbortController;
   pending: Set<string>;
   cancel: boolean;
 };
-const loaded = new Map<string, ManagedSession>();
+const loaded = new Map<string, AgentSession>();
 const active = new Map<string, Active>();
 const permissions = new Map<
   string,
@@ -29,14 +28,14 @@ const permissions = new Map<
 >();
 const send = (fields: Data) =>
   stdout.write(JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n");
-function update(session: ManagedSession, change: Data) {
+function update(session: AgentSession, change: Data) {
   send({
     method: "session/update",
     params: { sessionId: session.sessionId, update: change },
   });
 }
 const text = (value: string) => ({ type: "text", text: value });
-const chunk = (session: ManagedSession, type: string, value: string) =>
+const chunk = (session: AgentSession, type: string, value: string) =>
   update(session, { sessionUpdate: type, content: text(value) });
 const toolStatus = (status: string) =>
   status === "succeeded"
@@ -46,7 +45,7 @@ const toolStatus = (status: string) =>
       : status === "running"
         ? "in_progress"
         : "pending";
-function presentTool(call: ManagedSnapshot["tools"][number]) {
+function presentTool(call: Data) {
   const recovery = call.toolRecovery;
   const note =
     recovery?.state === "verification_required" || call.status === "unknown"
@@ -98,7 +97,7 @@ async function permission(
   if (task.cancel || task.stop.signal.aborted || !outcome) return;
   try {
     if (child) {
-      await task.session.respondTask(
+      await task.session.cloud!.respondTask(
         child,
         interaction.interactionId,
         outcome.optionId === "allow",
@@ -115,11 +114,11 @@ async function permission(
   }
 }
 // Subagents have their own event stream. Keep the editor's prompt scoped to its root.
-async function followChildren(task: Active, session: ManagedSession) {
+async function followChildren(task: Active, session: AgentSession) {
   const seen = new Map<string, string>();
   while (!task.stop.signal.aborted && !task.cancel) {
     try {
-      const tree = await session.taskTree(task.turn);
+      const tree = await session.cloud!.taskTree(task.turn);
       if (task.stop.signal.aborted || task.cancel) return;
       for (const child of tree.tasks.filter((t) => t.parentId && !t.detached)) {
         const previous = seen.get(child.sessionId);
@@ -175,16 +174,16 @@ function stop(task: Active) {
     }
   active.delete(task.session.sessionId);
 }
-function complete(session: ManagedSession, t: ManagedTurn) {
+function complete(session: AgentSession, t: ChatSnapshot["turns"][number]) {
   if (t.output) chunk(session, "agent_message_chunk", t.output);
   if (t.status === "failed")
-    throw Error("Turn failed: " + (t.output ?? "unknown"));
+    throw Error("Turn failed: " + (t.reason ?? t.output ?? "unknown"));
   return {
     stopReason: t.status === "canceled" ? "cancelled" : "end_turn",
     _meta: { turnId: t.turnId },
   };
 }
-async function prompt(session: ManagedSession, params: Data) {
+async function prompt(session: AgentSession, params: Data) {
   const sid = session.sessionId;
   checkInput(!active.has(sid), "a prompt is already active");
   checkInput(
@@ -208,6 +207,7 @@ async function prompt(session: ManagedSession, params: Data) {
     task.turn = (
       await session.submit(input, { requestId: params._meta?.requestId })
     ).turnId;
+    checkInput(task.turn, "Missing turn identifier");
     if (task.cancel) await session.cancel(task.turn);
     for await (const ev of session.watch({
       signal: task.stop.signal,
@@ -225,7 +225,11 @@ async function prompt(session: ManagedSession, params: Data) {
       const turn = state.turns.find((t) => t.turnId === task.turn);
       if (!turn) continue;
       for (const call of state.tools.filter((c) => c.turnId === task.turn)) {
-        if (!trackingChildren && call.name.startsWith("agent__")) {
+        if (
+          session.cloud &&
+          !trackingChildren &&
+          call.name.startsWith("agent__")
+        ) {
           trackingChildren = true;
           void followChildren(task, session);
         }
@@ -264,7 +268,11 @@ async function dispatch(method: string, params: Data) {
     initialized = true;
     return {
       protocolVersion: 1,
-      agentInfo: { name: "saa", title: "Spring AI Alibaba", version: "0.1.0" },
+      agentInfo: {
+        name: "saa",
+        title: "Agent Durable Runtime",
+        version: "0.1.0",
+      },
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: {
@@ -278,28 +286,36 @@ async function dispatch(method: string, params: Data) {
     };
   }
   checkInput(initialized, "initialize first");
-  if (method === "_managed/recent") return client.recent(params);
-  if (method === "_managed/unifiedInbox") return client.unifiedInbox(params);
-  if (method === "_managed/businessInbox") return client.businessInbox(params);
-  if (method === "_managed/readBusinessNotice")
-    return client.readBusinessNotice(params.id);
-  if (method === "_managed/inbox")
-    return client.inboxPage({
-      after: params.after,
-      limit: params.limit,
-      q: params.q,
-      filter: params.filter,
-      read: params.read,
-      notifications: params.notifications,
-    });
+  if (client.cloud) {
+    if (method === "_managed/recent") return client.cloud.recent(params);
+    if (method === "_managed/unifiedInbox")
+      return client.cloud.unifiedInbox(params);
+    if (method === "_managed/businessInbox")
+      return client.cloud.businessInbox(params);
+    if (method === "_managed/readBusinessNotice")
+      return client.cloud.readBusinessNotice(params.id);
+    if (method === "_managed/inbox")
+      return client.cloud.inboxPage({
+        after: params.after,
+        limit: params.limit,
+        q: params.q,
+        filter: params.filter,
+        read: params.read,
+        notifications: params.notifications,
+      });
+  }
   if (method === "session/list") {
-    const result = await client.recent({ after: params.cursor });
+    const result = client.cloud
+      ? await client.cloud.recent({ after: params.cursor })
+      : await client.list(params.cursor);
     return {
       sessions: result.items.map((s) => ({
         sessionId: s.sessionId,
         cwd: resolve(process.env.SAA_CWD ?? process.cwd()),
         title: s.title,
-        updatedAt: new Date(s.updatedAt || s.createdAt).toISOString(),
+        updatedAt: new Date(
+          ("updatedAt" in s && Number(s.updatedAt)) || s.createdAt,
+        ).toISOString(),
       })),
       nextCursor: result.nextCursor,
     };
@@ -310,8 +326,8 @@ async function dispatch(method: string, params: Data) {
       "Use registered tools instead of client-provided MCP servers",
     );
     let selectedAgent = agent;
-    if (method === "session/new" && !process.env.SAA_AGENT) {
-      selectedAgent = await client.resolveAgentId();
+    if (client.cloud && method === "session/new" && !process.env.SAA_AGENT) {
+      selectedAgent = await client.cloud.resolveAgentId();
     }
     const session =
       method === "session/new"
@@ -325,7 +341,7 @@ async function dispatch(method: string, params: Data) {
           })
         : client.open(params.sessionId);
     if (method === "session/load") {
-      const snap = (await session.bootstrap()).snapshot;
+      const snap = await session.snapshot();
       for (const t of snap.turns) {
         chunk(session, "user_message_chunk", t.input);
         for (const c of snap.tools.filter((c) => c.turnId === t.turnId))
@@ -341,81 +357,97 @@ async function dispatch(method: string, params: Data) {
   }
   const session = loaded.get(params.sessionId);
   checkInput(session, "unknown session");
-  if (method === "_managed/reauthorizeTask")
-    return session.reauthorizeTask(params.decision, params.requestId);
-  if (method === "_managed/reconcileTask")
-    return session.reconcileTask(params.decision, params.requestId);
-  if (method === "_managed/retryTask")
-    return session.retryTask(params.task, params.requestId);
-  if (method === "_managed/deliveries") return session.deliveries(params.after);
-  if (method === "_managed/retryDelivery")
-    return session.retryDelivery(params.delivery, params.requestId);
-  if (method === "_managed/teamAudit") return session.teamAudit();
-  if (method === "_managed/jobs")
-    return session.jobs(
-      params.parentId,
-      params.cursor,
-      params.limit,
-      params.jobId,
-    );
-  if (method === "_managed/controlJob")
-    return session.controlJob(params.job, params.command, params.requestId);
-  if (method === "_managed/state") {
-    const thread = (await session.snapshot()).threads.find(
-      (t) => t.threadId === (params.threadId ?? "main"),
-    );
-    checkInput(!!thread?.observable, "No public state for thread");
-    return thread.observable;
+  if (session.cloud) {
+    if (method === "_managed/reauthorizeTask")
+      return session.cloud.reauthorizeTask(params.decision, params.requestId);
+    if (method === "_managed/reconcileTask")
+      return session.cloud.reconcileTask(params.decision, params.requestId);
+    if (method === "_managed/retryTask")
+      return session.cloud.retryTask(params.task, params.requestId);
+    if (method === "_managed/deliveries")
+      return session.cloud.deliveries(params.after);
+    if (method === "_managed/retryDelivery")
+      return session.cloud.retryDelivery(params.delivery, params.requestId);
+    if (method === "_managed/teamAudit") return session.cloud.teamAudit();
+    if (method === "_managed/jobs")
+      return session.cloud.jobs(
+        params.parentId,
+        params.cursor,
+        params.limit,
+        params.jobId,
+      );
+    if (method === "_managed/controlJob")
+      return session.cloud.controlJob(
+        params.job,
+        params.command,
+        params.requestId,
+      );
+    if (method === "_managed/state") {
+      const thread = (await session.cloud.snapshot()).threads.find(
+        (t) => t.threadId === (params.threadId ?? "main"),
+      );
+      checkInput(!!thread?.observable, "No public state for thread");
+      return thread.observable;
+    }
+    if (method === "_managed/run") return session.cloud.run(params.runId);
+    if (method === "_managed/usage") return session.cloud.usage(params.runId);
+    if (method === "_managed/history")
+      return session.cloud.history(
+        params.cursor,
+        params.limit,
+        params.direction,
+      );
+    if (method === "_managed/editQueued")
+      return session.cloud.editQueued(
+        params.runId,
+        params.expectedInputRevision,
+        params.input,
+        params.requestId,
+      );
+    if (method === "_managed/withdrawQueued")
+      return session.cloud.withdrawQueued(
+        params.runId,
+        params.expectedInputRevision,
+        params.requestId,
+      );
+    if (method === "_managed/cancelBatch")
+      return session.cloud.cancelBatch(
+        params.runIds,
+        params.requestId,
+        params.threadId,
+      );
+    if (method === "_managed/taskTree")
+      return session.cloud.taskTree(params.runId);
+    if (method === "_managed/triggers") return session.cloud.triggers();
+    if (method === "_managed/trigger")
+      return session.cloud.createTrigger(params.spec, params.requestId);
+    if (method === "_managed/fireTrigger")
+      return session.cloud.fireTrigger(
+        params.id,
+        params.eventId,
+        params.text,
+        params.requestId,
+      );
+    if (method === "_managed/disableTrigger")
+      return session.cloud.disableTrigger(params.id, params.requestId);
+    if (method === "_managed/respondTask") {
+      checkInput(typeof params.approved === "boolean", "approval required");
+      return session.cloud.respondTask(
+        params.task,
+        params.interactionId,
+        params.approved,
+        params.requestId,
+      );
+    }
+    if (method === "_managed/cancelTask")
+      return session.cloud.cancelTask(params.task, params.requestId);
+    if (method === "_managed/steerTask")
+      return session.cloud.steerTask(
+        params.task,
+        params.input,
+        params.requestId,
+      );
   }
-  if (method === "_managed/run") return session.run(params.runId);
-  if (method === "_managed/usage") return session.usage(params.runId);
-  if (method === "_managed/history")
-    return session.history(params.cursor, params.limit, params.direction);
-  if (method === "_managed/editQueued")
-    return session.editQueued(
-      params.runId,
-      params.expectedInputRevision,
-      params.input,
-      params.requestId,
-    );
-  if (method === "_managed/withdrawQueued")
-    return session.withdrawQueued(
-      params.runId,
-      params.expectedInputRevision,
-      params.requestId,
-    );
-  if (method === "_managed/cancelBatch")
-    return session.cancelBatch(
-      params.runIds,
-      params.requestId,
-      params.threadId,
-    );
-  if (method === "_managed/taskTree") return session.taskTree(params.runId);
-  if (method === "_managed/triggers") return session.triggers();
-  if (method === "_managed/trigger")
-    return session.createTrigger(params.spec, params.requestId);
-  if (method === "_managed/fireTrigger")
-    return session.fireTrigger(
-      params.id,
-      params.eventId,
-      params.text,
-      params.requestId,
-    );
-  if (method === "_managed/disableTrigger")
-    return session.disableTrigger(params.id, params.requestId);
-  if (method === "_managed/respondTask") {
-    checkInput(typeof params.approved === "boolean", "approval required");
-    return session.respondTask(
-      params.task,
-      params.interactionId,
-      params.approved,
-      params.requestId,
-    );
-  }
-  if (method === "_managed/cancelTask")
-    return session.cancelTask(params.task, params.requestId);
-  if (method === "_managed/steerTask")
-    return session.steerTask(params.task, params.input, params.requestId);
   if (method === "session/prompt") return prompt(session, params);
   if (method === "session/cancel") {
     const task = active.get(session.sessionId);

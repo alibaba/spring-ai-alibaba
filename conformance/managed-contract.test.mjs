@@ -5,17 +5,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import {
   ManagedAgentClient,
   ManagedSession,
-} from "../sdk/typescript/dist/index.js";
+} from "../sdk/agent/typescript/dist/index.js";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const baseline = JSON.parse(read("./managed-contract.json"));
-const src = "../managed-agents/";
+const src = "../cloud-agents/";
 const folder =
   src +
   "agent-service/src/main/java/io/ma/managed/server/agentservice/platform/";
 const controller = read(folder + "ManagedSessionController.java");
 const service = read(folder + "ManagedSessions.java");
 const sdk = read(
-  "../sdk/java/src/main/java/io/ma/managed/client/ManagedSessionClient.java",
+  "../sdk/agent/java/src/main/java/io/ma/managed/client/ManagedSessionClient.java",
 );
 test("managed session routes and SDK entry points retain the published baseline", () => {
   const paths = [

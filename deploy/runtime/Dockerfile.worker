@@ -1,0 +1,12 @@
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /app
+COPY runtime/pom.xml runtime/pom.xml
+COPY harnesses harnesses
+COPY sdk sdk
+COPY workers workers
+RUN mvn -ntp -f runtime/pom.xml package -DskipTests
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=build /app/workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar worker.jar
+USER 10001
+ENTRYPOINT ["java","-jar","worker.jar"]

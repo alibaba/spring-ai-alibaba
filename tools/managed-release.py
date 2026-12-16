@@ -42,7 +42,7 @@ def revision(repo, paths):
 
 def package(root, bundle):
     required(not bundle.exists(), 'Choose a new output directory')
-    managed = root / 'managed-agents'
+    managed = root / 'cloud-agents'
     deploy = managed / 'deploy'
     launch = root / 'tools/managed-native.sh'
     sp.run([sys.executable, root / 'tools/managed-sdk.py', 'built'], check=True)
@@ -60,22 +60,24 @@ def package(root, bundle):
         (bundle / name).parent.mkdir(exist_ok=True)
         shutil.copy(deploy / name, bundle / name)
     for script in ('managed-config.mjs', 'model-routes.mjs'):
-        shutil.copy(root / 'runtime' / 'tools' / script, bundle / script)
+        shutil.copy(root / 'tools' / 'runtime' / script, bundle / script)
     for name in ('lib', 'conf'):
         shutil.copytree(mq / name, bundle / 'rocketmq' / name)
     for name in ('NOTICE', 'LICENSE'):
         if (mq / name).is_file():
             shutil.copy(mq / name, bundle / 'rocketmq' / name)
-    for folder, target in [('sdk/typescript', 'node_modules/@saa/agent-sdk'),
+    for folder, target in [('sdk/agent/typescript', 'node_modules/@saa/agent-sdk'),
+                           ('sdk/agent/runtime-ts', 'node_modules/@saa/runtime-sdk'),
+                           ('runtime/protocol', 'node_modules/@saa/protocol'),
                            ('clients/cli', 'cli'), ('clients/acp', 'acp')]:
         shutil.copytree(root / folder / 'dist', bundle / target / 'dist',
                         ignore=shutil.ignore_patterns('*.map', '*.tsbuildinfo'))
         shutil.copy(root / folder / 'package.json', bundle / target)
-    client = root / 'sdk/java'
+    client = root / 'sdk/agent/java'
     (bundle / 'java').mkdir()
     with TemporaryDirectory(dir=bundle) as tmp:
         path = Path(tmp) / 'classpath'
-        sp.run(['mvn', '-B', '-ntp', '-T1', '-pl', 'sdk/java',
+        sp.run(['mvn', '-B', '-ntp', '-T1', '-pl', 'sdk/agent/java', '-am', 'package', '-DskipTests',
                 'dependency:build-classpath', '-DincludeScope=runtime',
                 '-Dmdep.outputFile=' + str(path)], cwd=root, check=True)
         for file in path.read_text().strip().split(os.pathsep):
@@ -92,9 +94,9 @@ def package(root, bundle):
         tags[role] = tag
     sp.run(['docker', 'save', '--platform', docker_platform, '-o', bundle / 'images.tar', *tags.values()], check=True)
     manifest = dict(arch=arch, tags=tags,
-                    clients=revision(root, ['tools', 'clients', 'sdk/typescript', 'sdk/java',
+                    clients=revision(root, ['tools', 'clients', 'sdk/agent', 'runtime/protocol',
                                             'pnpm-lock.yaml', 'conformance']),
-                    platform=revision(root, ['managed-agents', 'pom.xml']),
+                    platform=revision(root, ['cloud-agents', 'pom.xml']),
                     sdk=json.loads((root / '.artifacts/managed-sdk.json').read_text()),
                     images=images,
                     files={str(f.relative_to(bundle)): digest(f) for f in sorted(bundle.rglob('*'))

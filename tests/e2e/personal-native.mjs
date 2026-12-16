@@ -11,9 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
-import { ManagedAgentClient } from "../../sdk/typescript/dist/index.js";
+import { ManagedAgentClient } from "../../sdk/agent/typescript/dist/index.js";
 
-const platform = "managed-agents";
+const platform = "cloud-agents";
 const { chromium, expect } = createRequire(
   resolve(platform, "control-plane/console/package.json"),
 )("@playwright/test");
@@ -231,7 +231,7 @@ try {
     "ACP list, load, prompt and Web Chat cross-client update verified",
   );
   const javaClassPath =
-    "sdk/java/target/classes:" +
+    "sdk/agent/java/target/classes:" +
     readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
   const java = JSON.parse(
     execFileSync(

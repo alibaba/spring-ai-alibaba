@@ -7,7 +7,7 @@ import { writeFileSync } from "node:fs";
 import {
   ManagedAgentClient,
   ManagedChannel,
-} from "../../sdk/typescript/dist/index.js";
+} from "../../sdk/agent/typescript/dist/index.js";
 export async function delivery({
   c,
   admin,
@@ -322,7 +322,7 @@ export async function delivery({
           "90s",
         ],
         {
-          cwd: "managed-agents/control-plane",
+          cwd: "cloud-agents/control-plane",
           env: {
             ...process.env,
             SAA_TEST_DM_SESSION: live.sessionId,

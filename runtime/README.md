@@ -2,31 +2,21 @@
 
 Managed Agents 的私有会话、协作会话和子任务共用独立的 TypeScript Runtime。Runtime 与 Harness Adapter 也可独立接入其他应用。
 
-查看[架构与恢复语义](docs/architecture.md)、[当前适配范围](docs/compatibility.md)和[目标架构与能力路线](docs/architecture.md#目标架构与能力路线)。
+查看[架构与恢复语义](../docs/runtime/architecture.md)、[当前适配范围](../docs/runtime/compatibility.md)和[部署与能力边界](../docs/runtime/architecture.md#部署与能力边界)。
 
-在仓库根目录执行 `runtime/tools/test-managed.sh` 可验证平台接入，以及 Spring AI、TypeScript 和 AgentScope 两种接入方式在 Worker 替换后回填并行工具结果的行为。构建本地平台镜像并初始化环境后，`node runtime/tests/managed-gateway.mjs` 在隔离的 Compose 项目中验证共享会话、子任务审批、Worker 替换和服务中断。
-
-| 目录 | 职责 |
-| --- | --- |
-| `protocol/`、`conformance/` | `saa.v1` 接口、事件与契约验证 |
-| `server/`、`core/`、`storage/`、`connectors/` | 服务入口、执行和恢复、状态存储、外部工具接入 |
-| `app-server/` | 单进程服务、Worker 进程管理、Pi 和 Codex 推理适配 |
-| `java/` | Java SDK、Spring AI / AgentScope 适配、Worker、RocketMQ 接入 |
-| `sdk/`、`workers/`、`adapters/` | TypeScript SDK、Harness 与 Hands 执行器、第三方工具适配 |
-| `clients/`、`examples/` | 使用独立协议的 CLI、ACP 和示例 |
-| `tools/`、`deploy/`、`tests/` | 构建、启动、分发、Compose、Helm 和验证 |
+内核由 `protocol/`（服务契约）、`core/`（会话与执行）、`server/`（服务入口）、`storage/`（持久化）与 `connectors/`（工具对接）组成。客户端和 Worker 的位置见[项目目录](../README.md#目录导航)。
 
 ## 本地运行
 
-从源码构建 App Server 需要 Node.js 22.19+ 和 pnpm 11.22。在 `runtime/` 目录执行下列命令即可运行本地演示。首次启动会在 `.saa/local.env` 生成各角色的凭据，请妥善保管。默认会话保存在 `.saa/runtime.db`。
+从源码构建 App Server 需要 Node.js 22.19+ 和 pnpm 11.22。在仓库根目录执行下列命令即可运行本地演示。首次启动会在 `.saa/local.env` 生成各角色的凭据，请妥善保管。默认会话保存在 `.saa/runtime.db`。
 
 ```sh
-make install
-make ts
+pnpm install --frozen-lockfile
+pnpm run build
 node clients/cli/dist/index.js serve
 ```
 
-`serve` 在一个 Node.js 进程内启动 HTTP/SSE 接口、Session、Execution、TypeScript Worker、SQLite 和本地模拟模型及工具服务。API 默认监听 `127.0.0.1:8100`。源码的 `tools/local.sh` 和解压后的 `./start.sh` 启动同样的演示。使用 `tools/release.sh --app-only` 可生成无需 JDK、Maven 或外部数据库的发行包，位置为 `.artifacts/release-saa-app/`。
+`serve` 在一个 Node.js 进程内启动 HTTP/SSE 接口、Session、Execution、TypeScript Worker、SQLite 和本地模拟模型及工具服务。API 默认监听 `127.0.0.1:8100`。源码的 `tools/runtime/local.sh` 和解压后的 `./start.sh` 启动同样的演示。使用 `tools/runtime/release.sh --app-only` 可生成无需 JDK、Maven 或外部数据库的发行包，位置为 `.artifacts/release-saa-app/`。
 
 要使用真实模型，将 `OPENAI_API_KEY` 通过环境变量注入，再启动 `server`。关闭终端客户端不影响服务执行。重新启动时使用相同的 `SAA_APP_HOME`、数据库及兼容的 Harness，即可继续处理原会话。外部服务、工具和 MCP 进程有各自的生命周期。
 
@@ -36,19 +26,20 @@ export SAA_MODEL=qwen4-max
 node clients/cli/dist/index.js server --harness typescript --mode embedded
 ```
 
-独立客户端包提供 `saa-runtime` 和 `saa-runtime-acp` 两个命令。主线客户端继续使用 `saa` 和 `saa-acp`。从第二个终端进入同一目录。源码模式把下方 `node bin/saa.mjs` 换成 `node clients/cli/dist/index.js`。
+两种服务共用 `saa` 和 `saa-acp`。从第二个终端进入同一目录。源码模式把下方 `node bin/saa.mjs` 换成 `node clients/cli/dist/index.js`。
 
 ```sh
 . .saa/local.env
 export SAA_TOKEN
 export SAA_HOME="$PWD/.saa/client"
+node bin/saa.mjs connect local
 node bin/saa.mjs new "我的工作"
 node bin/saa.mjs send "处理任务" --request task-001
 node bin/saa.mjs status
 node bin/saa.mjs watch
 ```
 
-`watch` 退出后任务仍会继续。使用 `open <sessionId>` 可以重新打开原会话。相同请求号可用于查询重复提交的结果。`node bin/exercise.mjs`（源码中为 `node tools/exercise.mjs`）可在隔离的临时数据库上演练工具回执丢失和 JVM 更换。该 JVM 演练需完整发行包及 JDK。
+`watch` 退出后任务仍会继续。使用 `open <sessionId>` 可以重新打开原会话。相同请求号可用于查询重复提交的结果。`node bin/exercise.mjs`（源码中为 `node tools/runtime/exercise.mjs`）可在隔离的临时数据库上演练工具回执丢失和 JVM 更换。该 JVM 演练需完整发行包及 JDK。
 
 ### 本地工作区与 Web Chat
 
@@ -124,7 +115,7 @@ await session.submit("审阅这份材料", { handler: "review" });
 
 ### 用函数组织多个可恢复步骤
 
-通过 [Java 和 TypeScript 直接编排](docs/programs.md)，可以把 Activity、并行工具、信号、定时器和模型推理写在同一个处理中。接管时 SDK 复用已完成操作的结果，并校验步骤名称、顺序和输入。多 Agent 应用按 Agent 标识与版本认领任务。
+通过 [Java 和 TypeScript 直接编排](../docs/runtime/programs.md)，可以把 Activity、并行工具、信号、定时器和模型推理写在同一个处理中。接管时 SDK 复用已完成操作的结果，并校验步骤名称、顺序和输入。多 Agent 应用按 Agent 标识与版本认领任务。
 
 ## 查回未确认的请求
 
@@ -169,7 +160,7 @@ if (items.length > 1) {
 客户端继续使用 Gateway 和平台 SDK。Agent Service 通过签名请求创建独立会话。Runtime 从 `SAA_CONFIG` 指向的 JSON 文件加载 Worker 身份。平台签名密钥、Agent Worker 令牌和 Tool Worker 令牌分别配置。下面的命令从仓库根目录执行，输出每个模型连接的路由摘要。
 
 ```sh
-node --env-file=managed-agents/deploy/local/.env runtime/tools/model-routes.mjs
+node --env-file=cloud-agents/deploy/local/.env tools/runtime/model-routes.mjs
 ```
 
 将示例中的令牌键替换为各自生成的随机值，将路由替换为上面输出的摘要。生产环境使用对应部署的 `MANAGED_DURABLE_MODEL_BINDINGS`。同一租户需要多个模型连接时，按连接分别配置 Worker 和凭据。
@@ -191,8 +182,8 @@ node --env-file=managed-agents/deploy/local/.env runtime/tools/model-routes.mjs
 ```
 
 - Agent Worker 进程使用 `SAA_URL`、`SAA_TOKEN`、`SAA_MODEL`、`OPENAI_BASE_URL`（含 `/v1`）及 `OPENAI_API_KEY`。按平台冻结的连接配置部署。TypeScript 和 Pi 使用 OpenAI Chat Completions，Codex 使用 Responses API。Spring AI 的本地流式测试模型需设置 `SAA_STREAM=true`。未设置 `modelRoutes` 的 Worker 只认领无模型路由的任务。
-- 使用 AgentScope 时，先准备平台所需的 AgentScope Java 快照，在仓库根目录执行 `mvn -B -ntp -f runtime/java/pom.xml -Pagentscope,managed-worker -pl agentscope-worker -am package`。将令牌的 `harnesses` 和平台的 `MANAGED_AGENTS_RUNTIME_HARNESS` 对应设置为 `["agentscope"]` 和 `agentscope`，用 `java -jar runtime/java/agentscope-worker/target/agentscope-worker-0.1.0.jar` 启动。该 Worker 使用非流式模型接口。
-- 如需 MCP 或 Sandbox，按[部署指南](../managed-agents/deploy/README.md)启用平台 Tool Worker。它使用专用的 `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN`。记忆和发布文件读取直接由 Agent Service 回调处理。
+- 使用 AgentScope 时，先准备平台所需的 AgentScope Java 快照，在仓库根目录执行 `mvn -B -ntp -f runtime/pom.xml -Pagentscope,managed-worker -pl :agentscope-worker -am package`。将令牌的 `harnesses` 和平台的 `MANAGED_AGENTS_RUNTIME_HARNESS` 对应设置为 `["agentscope"]` 和 `agentscope`，用 `java -jar workers/agent/agentscope/target/agentscope-worker-0.1.0.jar` 启动。该 Worker 使用非流式模型接口。
+- 如需 MCP 或 Sandbox，按[部署指南](../cloud-agents/deploy/README.md)启用平台 Tool Worker。它使用专用的 `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN`。记忆和发布文件读取直接由 Agent Service 回调处理。
 
 ## 多端协作与诊断
 
@@ -211,11 +202,11 @@ const latest = await session.history(undefined, 50, "backward");
 
 使用 CLI 时，在已打开的会话中执行 `turn TURN`、`jobs PARENT`、`edit-queued TURN REVISION TEXT` 或 `history backward`。ACP 的 `_managed/run`、`_managed/jobs`、`_managed/usage` 读取同一组记录。私有会话的登录所有者可通过 `evaluation TURN` 导出成功任务的输入、期望输出及操作元数据。导出文件含业务文本，分享前应检查内容并按需脱敏。
 
-独立 Runtime SDK 直接调用 `session.consume` 与 `session.ack` 确认可靠订阅，控制台及普通客户端用 `watch` 观察任务。更详细的调度、阶段回执、等待与恢复规则见[架构说明](docs/architecture.md)。
+独立 Runtime SDK 直接调用 `session.consume` 与 `session.ack` 确认可靠订阅，控制台及普通客户端用 `watch` 观察任务。更详细的调度、阶段回执、等待与恢复规则见[架构说明](../docs/runtime/architecture.md)。
 
 ## 验证与部署
 
-在源码目录构建后运行 `node --test --test-concurrency=1 tests/deploy/app-server.mjs tests/deploy/workspace.mjs tests/deploy/codex.mjs`。Codex 测试需要本机二进制，可通过 `SAA_CODEX_BIN` 指定。安装 Managed Agents Console 的开发依赖和 Playwright Chromium 后，运行 `node --test tests/deploy/chat.mjs` 验证两个独立浏览器的协作。
+在源码目录构建后运行 `node --test --test-concurrency=1 tests/runtime/deploy/app-server.mjs tests/runtime/deploy/workspace.mjs tests/runtime/deploy/codex.mjs`。Codex 测试需要本机二进制，可通过 `SAA_CODEX_BIN` 指定。安装 Managed Agents Console 的开发依赖和 Playwright Chromium 后，运行 `node --test tests/runtime/deploy/chat.mjs` 验证两个独立浏览器的协作。
 
 Runtime 在接收请求前初始化存储。若 PostgreSQL 仍在启动、入口指向备库或网络暂时不可用，进程按 0.5、1、2、4 秒的间隔最多重试四次。密码或表结构错误会直接导致启动失败。Helm Chart 的启动探针为存储初始化预留 90 秒。
 
@@ -223,4 +214,4 @@ Runtime 在接收请求前初始化存储。若 PostgreSQL 仍在启动、入口
 
 切换完成后，客户端用原请求号查询回执。已受理的请求继续观察原 Turn。确认未受理后再以原请求号提交。Runtime 不会自动重放业务事务。若要求切换后保留所有已确认的写入，需配置能提供这一保证的复制和故障切换策略。异步复制发生数据丢失时，需要额外核对工具执行记录。
 
-`tools/acceptance.sh` 运行构建、协议验证、恢复探测和端到端测试，需要 Docker Compose 和 Helm。`tools/release.sh` 生成本地发行包。设置 `MANAGED_AGENTSCOPE_WORKER=true` 可将基于平台快照的 AgentScope Worker 一同打包。发行包内可运行 `node bin/model-routes.mjs` 计算路由，使用 `lib/` 下的 Worker JAR 启动实例。`tools/images.sh` 构建 Runtime 和 Worker 镜像。Compose 和 Helm 配置位于 `deploy/`。协议及适配边界见 [兼容性说明](docs/compatibility.md)。
+`tools/runtime/acceptance.sh` 运行构建、协议验证、恢复探测和端到端测试，需要 Docker Compose 和 Helm。`tools/runtime/release.sh` 生成本地发行包。设置 `MANAGED_AGENTSCOPE_WORKER=true` 可将基于平台快照的 AgentScope Worker 一同打包。发行包内可运行 `node bin/model-routes.mjs` 计算路由，使用 `lib/` 下的 Worker JAR 启动实例。`tools/runtime/images.sh` 构建 Runtime 和 Worker 镜像。Compose 和 Helm 配置位于 `deploy/`。协议及适配边界见 [兼容性说明](../docs/runtime/compatibility.md)。

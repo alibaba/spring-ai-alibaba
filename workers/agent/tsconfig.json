@@ -1,0 +1,31 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../../runtime/protocol"
+    },
+    {
+      "path": "../../sdk/adapter/typescript"
+    },
+    {
+      "path": "../../harnesses/typescript"
+    },
+    {
+      "path": "../../harnesses/pi"
+    },
+    {
+      "path": "../../harnesses/codex"
+    },
+    {
+      "path": "../../harnesses/workspace"
+    }
+  ]
+}

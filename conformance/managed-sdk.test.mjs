@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ManagedAgentClient } from "../sdk/typescript/dist/index.js";
+import {
+  AgentClient,
+  ManagedAgentClient,
+} from "../sdk/agent/typescript/dist/index.js";
 const base = "https://managed.test";
 const space = { tenant: "a", name: "personal", kind: "personal" };
 const client = new ManagedAgentClient(base, "access", space);
@@ -492,4 +495,21 @@ test("shared observers and read-only credentials cannot answer or inspect approv
   const [read] = (await session.snapshot()).interactions;
   assert.equal(read.canRespond, false);
   assert.deepEqual(read.args, {});
+});
+
+test("shared SDK keeps private cloud sessions private and maps contributor permissions", async (t) => {
+  const data = view();
+  const common = new AgentClient(client).open(data.id);
+  t.mock.method(globalThis, "fetch", async () => Response.json(data));
+  const localView = await common.snapshot();
+  assert.equal(localView.collaborative, false);
+  assert.equal(localView.closed, false);
+  assert.equal(localView.role, "owner");
+  assert.equal(localView.turns[0].turnId, "turn");
+  data.collaborative = true;
+  data.role = "contributor";
+  const shared = await common.snapshot();
+  assert.equal(shared.collaborative, true);
+  assert.equal(shared.role, "editor");
+  assert.equal(shared.interactions[0].canRespond, false);
 });

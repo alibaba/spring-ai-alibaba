@@ -1,12 +1,9 @@
 name: Standalone Durable Runtime
 on:
   push:
-    paths: ["runtime/**", ".github/workflows/durable.yml"]
+    paths: ["runtime/**", "workers/**", "harnesses/**", "app-server/**", "clients/**", "sdk/**", "deploy/runtime/**", "tools/runtime/**", "tests/runtime/**", "conformance/runtime/**", "pnpm*", "package.json", ".github/workflows/durable.yml"]
   pull_request:
-    paths: ["runtime/**", ".github/workflows/durable.yml"]
-defaults:
-  run:
-    working-directory: runtime
+    paths: ["runtime/**", "workers/**", "harnesses/**", "app-server/**", "clients/**", "sdk/**", "deploy/runtime/**", "tools/runtime/**", "tests/runtime/**", "conformance/runtime/**", "pnpm*", "package.json", ".github/workflows/durable.yml"]
 permissions:
   contents: read
 jobs:
@@ -21,4 +18,4 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: npm install -g pnpm@11.22.0
       - run: pnpm install --frozen-lockfile
-      - run: tools/acceptance.sh
+      - run: tools/runtime/acceptance.sh

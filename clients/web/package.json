@@ -1,0 +1,19 @@
+{
+  "name": "@saa/web",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "!dist/*.map"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/chat.d.ts",
+      "default": "./dist/chat.js"
+    }
+  },
+  "dependencies": {
+    "@saa/agent-sdk": "workspace:*"
+  }
+}

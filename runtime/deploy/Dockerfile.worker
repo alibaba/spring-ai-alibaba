@@ -1,9 +1,0 @@
-FROM maven:3.9-eclipse-temurin-21 AS build
-WORKDIR /app
-COPY java java
-RUN mvn -ntp -f java/pom.xml package -DskipTests
-FROM eclipse-temurin:21-jre
-WORKDIR /app
-COPY --from=build /app/java/spring-ai-worker/target/spring-ai-worker-0.1.0.jar worker.jar
-USER 10001
-ENTRYPOINT ["java","-jar","worker.jar"]

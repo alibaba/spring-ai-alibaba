@@ -12,29 +12,28 @@ Runtime 把每次已受理的请求保存为可查询、可控制的任务（Tur
 
 | 你的目标 | 项目模块 | 使用指南 |
 | --- | --- | --- |
-| 让已有 Agent 支持持久执行 | **[Runtime](runtime/README.md)** 是 TypeScript 实现的内核。App Server 将它与 Worker、Web Chat 组合成单机服务 | [本地运行](#快速体验) · [Harness 适配](runtime/docs/compatibility.md) |
-| 为团队托管多个 Agent | **[Cloud Agents](managed-agents/README_zh.md)** 在 Runtime 之上提供版本发布、资源管理和权限控制 | [平台部署](managed-agents/deploy/README.md) · [会话 API](managed-agents/docs/api-quickstart.md) |
+| 让已有 Agent 支持持久执行 | **[Runtime](runtime/README.md)** 是 TypeScript 实现的内核。App Server 将它与 Worker、Web Chat 组合成单机服务 | [本地运行](#快速体验) · [Harness 适配](docs/runtime/compatibility.md) |
+| 为团队托管多个 Agent | **[Cloud Agents](cloud-agents/README_zh.md)** 在 Runtime 之上提供版本发布、资源管理和权限控制 | [平台部署](cloud-agents/deploy/README.md) · [会话 API](cloud-agents/docs/api-quickstart.md) |
 | 使用 Agent 或集成到自己的应用 | **客户端与 SDK** 让用户从终端、浏览器、编辑器和业务应用参与同一会话 | [客户端选型](#客户端与-sdk) · [多端协作](docs/managed-clients.md) |
 
 ## 快速体验
 
-用两个终端和一个浏览器，验证任务能否跨进程重启继续执行。App Server 内置模拟模型和工具，体验时无需模型密钥。请准备 Node.js 22.19+、pnpm 11.22 和 Make。
+用两个终端和一个浏览器，验证任务能否跨进程重启继续执行。App Server 内置模拟模型和工具，体验时无需模型密钥。请准备 Node.js 22.19+、pnpm 11.22。
 
-**1. 启动本地 App Server。** 在仓库根目录执行以下命令。默认在一个 Node.js 进程中运行，SQLite 数据保存在 `runtime/.saa/runtime.db`。
+**1. 启动本地 App Server。** 在仓库根目录执行以下命令。默认在一个 Node.js 进程中运行，SQLite 数据保存在 `.saa/runtime.db`。
 
 ```sh
-cd runtime
-make install
-make ts
+pnpm install --frozen-lockfile
+pnpm run build
 node clients/cli/dist/index.js serve
 ```
 
-**2. 提交需要审批的任务。** 打开第二个终端，从仓库根目录进入同一个 `runtime/`。内置的 `review` Agent 会在调用 `build` 工具前等待批准。
+**2. 提交需要审批的任务。** 打开第二个终端，同样在仓库根目录操作。内置的 `review` Agent 会在调用 `build` 工具前等待批准。
 
 ```sh
-cd runtime
-export SAA_TOKEN="$(sed -n 's/^SAA_TOKEN=//p' .saa/local.env)"
 export SAA_HOME="$PWD/.saa/client"
+node clients/cli/dist/index.js connect local
+sed -n 's/^SAA_TOKEN=//p' .saa/local.env | node clients/cli/dist/index.js login
 node clients/cli/dist/index.js --agent review new "重启验证"
 node clients/cli/dist/index.js --agent review send "build" --request demo-1
 node clients/cli/dist/index.js --agent review status
@@ -42,7 +41,7 @@ node clients/cli/dist/index.js --agent review status
 
 **3. 重启后从 Web Chat 接手。** 记下 `send` 返回的 `turnId`。如果任务还在运行，稍后再执行一次 `status`。看到 `[waiting]` 和 `build approval` 后，在第一个终端按 Ctrl+C，重新执行 `node clients/cli/dist/index.js serve`。
 
-打开 [Web Chat](http://127.0.0.1:8100/)，用 `runtime/.saa/local.env` 中的 `SAA_TOKEN` 登录，选择「重启验证」并点击「批准」。
+打开 [Web Chat](http://127.0.0.1:8100/)，用 `.saa/local.env` 中的 `SAA_TOKEN` 登录，选择「重启验证」并点击「批准」。
 
 回到第二个终端，重新运行最后一条 `status` 命令。任务完成后，**同一个 `turnId` 的状态会从 `waiting` 变为 `succeeded`**。在同一会话里原样重跑 `send` 命令，也只会返回原任务的回执。
 
@@ -54,8 +53,11 @@ node clients/cli/dist/index.js --agent review status
 
 ```mermaid
 flowchart TB
-    direct["本地客户端 · 自建应用"] -->|直连| session
-    cloud["Cloud Agents"] -->|授权后提交| session
+    clients["CLI · ACP · Web Chat · 业务应用"] --> sdk["Agent SDK"]
+    sdk -->|local| app["App Server"]
+    sdk -->|cloud| cloud["Cloud Agents · Gateway"]
+    app -->|进程内托管| session
+    cloud -->|Agent Service 授权后提交| session
     subgraph runtime["Durable Runtime"]
         session["Durable Session"] -->|提交与控制| execution["Durable Execution"]
     end
@@ -67,7 +69,7 @@ flowchart TB
     classDef core fill:#d9f3ec,stroke:#20816f,color:#124e46
     classDef product fill:#e6effb,stroke:#658db9,color:#183e67
     class session,execution core
-    class cloud,agent,hands product
+    class app,cloud,agent,hands product
 ```
 
 ### Runtime 如何保存会话和执行进度
@@ -77,7 +79,7 @@ flowchart TB
 
 **Harness Adapter** 在 Agent Worker 内运行。它把不同框架的模型输入、决策和工具调用转换成 Runtime 能记录的步骤。接管时，Adapter 读取检查点，重建 Harness 的原生消息和工具结果，让推理循环从上次提交的位置继续。
 
-Session 和 Execution 共享持久状态。单机 App Server 默认使用 SQLite。部署为共享服务时，会话和执行接口可以分别扩容，连接同一个 PostgreSQL 数据库。详见[组件与部署边界](runtime/docs/architecture.md#组件与部署边界)。
+Session 和 Execution 共享持久状态。单机 App Server 默认使用 SQLite。部署为共享服务时，会话和执行接口可以分别扩容，连接同一个 PostgreSQL 数据库。详见[组件与部署边界](docs/runtime/architecture.md#组件与部署边界)。
 
 ### 工具在哪里执行
 
@@ -99,7 +101,7 @@ Session 和 Execution 共享持久状态。单机 App Server 默认使用 SQLite
 | 想从之前的决策点尝试另一条路径 | 可以从[已有检查点](runtime/README.md#读取历史与选择恢复位置)创建新分支，保留原来的进度。已经发生的外部操作仍然有效 |
 | 应用还有自己的业务进度 | 通过 SDK 显式保存业务状态和具名步骤的结果。接管时恢复业务字段，跳过已经完成的操作 |
 
-**恢复以已提交的状态为准。** 生成中的预览可能丢失，进程内变量需要应用显式保存，工作区文件由存储或 Sandbox 保留。对于有外部副作用的工具，业务服务还需提供幂等键或结果查询接口，才能在回执丢失后安全处理。详见[中断与恢复边界](runtime/docs/compatibility.md#哪些动作可以自动续接)和[可恢复的应用步骤](runtime/docs/programs.md)。
+**恢复以已提交的状态为准。** 生成中的预览可能丢失，进程内变量需要应用显式保存，工作区文件由存储或 Sandbox 保留。对于有外部副作用的工具，业务服务还需提供幂等键或结果查询接口，才能在回执丢失后安全处理。详见[中断与恢复边界](docs/runtime/compatibility.md#哪些动作可以自动续接)和[可恢复的应用步骤](docs/runtime/programs.md)。
 
 ## 接入已有 Agent
 
@@ -107,15 +109,15 @@ Session 和 Execution 共享持久状态。单机 App Server 默认使用 SQLite
 
 | 接入方式 | 适合的场景 | 可以接续的范围 |
 | --- | --- | --- |
-| **委派任务** | 通过 [Pi 扩展或 MCP 工具](runtime/adapters/harness-tools/) 从已有助手调用 Runtime | 查回、追问或取消委派给 Runtime 的任务。外层助手仍管理自己的对话 |
+| **委派任务** | 通过 [Pi 扩展或 MCP 工具](harnesses/delegation/) 从已有助手调用 Runtime | 查回、追问或取消委派给 Runtime 的任务。外层助手仍管理自己的对话 |
 | **适配 Harness** | 通过 Agent Worker 运行 TypeScript、Pi、Codex、Spring AI 或 AgentScope Java | 保存模型步骤和工具调用，重建原生上下文。Pi 恢复会话消息和工具结果，Codex 通过 `thread/resume` 重开原生 Thread |
-| **编写可恢复的处理函数** | 用 [TypeScript](runtime/sdk/adapter-ts/) 或 [Java](runtime/java/adapter-sdk/) 把推理、业务操作和等待组合起来 | 通过 `defineProgram` 或 `DurableProgram` 登记步骤，在重放时复用已完成的结果和应用状态 |
+| **编写可恢复的处理函数** | 用 [TypeScript](sdk/adapter/typescript/) 或 [Java](sdk/adapter/java/) 把推理、业务操作和等待组合起来 | 通过 `defineProgram` 或 `DurableProgram` 登记步骤，在重放时复用已完成的结果和应用状态 |
 
-**选择 Worker 在哪里运行。** App Server 可以在进程内加载 TypeScript 或 Pi（`embedded`），也可以管理本机子进程（`subprocess`），包括 Codex 和 Java Worker。独立部署的 Worker 通过 `remote` 模式接入，可按负载扩容。接管已有任务需要匹配的 Harness、状态格式和模型路由。参见 [Worker 配置](runtime/README.md#worker-部署与-harness)和[适配范围](runtime/docs/compatibility.md)。
+**选择 Worker 在哪里运行。** App Server 可以在进程内加载 TypeScript 或 Pi（`embedded`），也可以管理本机子进程（`subprocess`），包括 Codex 和 Java Worker。独立部署的 Worker 通过 `remote` 模式接入，可按负载扩容。接管已有任务需要匹配的 Harness、状态格式和模型路由。参见 [Worker 配置](runtime/README.md#worker-部署与-harness)和[适配范围](docs/runtime/compatibility.md)。
 
 ## Cloud Agents
 
-[Cloud Agents](managed-agents/README_zh.md) 是 Runtime 的托管模式，仓库中的实现名为 **Managed Agents**。团队可以在自己的环境里发布 Agent，管理成员权限、模型连接、Skill、MCP、记忆和工作区。用户通过同一个 Gateway 地址访问平台。
+[Cloud Agents](cloud-agents/README_zh.md) 是 Runtime 的托管模式，仓库中的实现名为 **Managed Agents**。团队可以在自己的环境里发布 Agent，管理成员权限、模型连接、Skill、MCP、记忆和工作区。用户通过同一个 Gateway 地址访问平台。
 
 ```mermaid
 flowchart LR
@@ -131,40 +133,79 @@ flowchart LR
 - **会话与执行。** Gateway 把 `/v1/sessions` 及其子路径直接转给 Agent Service。它校验用户权限，向 Runtime 提交任务并转发事件。只要授权有效、配置齐备，控制面暂时离线时已有会话仍可继续执行。
 - **个人与团队协作。** Personal Agent 使用平台提供的身份、跨会话记忆和工具。团队成员可在同一会话分工、审批或追踪子任务。个人可以让云端 Agent 继续推理，只把读取指定文件的操作交给已配对的本地设备。
 
-[自部署指南](managed-agents/deploy/README.md) · [平台 API](managed-agents/docs/api-reference.md) · [授权与故障边界](managed-agents/docs/durable-reconstruction.md) · [个人与团队协作](docs/managed-clients.md)
+[自部署指南](cloud-agents/deploy/README.md) · [平台 API](cloud-agents/docs/api-reference.md) · [授权与故障边界](cloud-agents/docs/durable-reconstruction.md) · [个人与团队协作](docs/managed-clients.md)
 
 ## 客户端与 SDK
 
-在终端发起任务，在浏览器跟进或审批，在编辑器中继续对话，也可以把 Agent 嵌入自己的产品。连接同一服务、拥有相应权限的客户端可以接续同一会话。**先选服务端，再选对应的客户端和凭据。**
+**一套客户端，两种连接方式。** 同一服务上的会话可以从 CLI、浏览器、编辑器和业务应用接续。切换连接只改变后续访问的服务，已有会话、凭据和工作区仍保存在原来的环境。
 
-| 入口 | 直连 Runtime / App Server | 通过 Cloud Agents |
+| 入口 | 本地 App Server | Cloud Agents |
 | --- | --- | --- |
-| 本地默认地址 | [App Server · 8100](http://127.0.0.1:8100/) | [Gateway · 18080](http://127.0.0.1:18080/) |
-| Web Chat | [App Server 内置页面](runtime/app-server/) | [管理控制台与个人会话](managed-agents/control-plane/console/)，个人入口为 `/personal` |
-| CLI | [`saa-runtime`](runtime/clients/cli/) | [`saa`](clients/cli/) |
-| 编辑器接入（ACP） | [`saa-runtime-acp`](runtime/clients/acp/) | [`saa-acp`](clients/acp/) |
-| TypeScript SDK | [`@saa/runtime-sdk`](runtime/sdk/typescript/) · [示例](runtime/examples/client.mjs) | [`@saa/agent-sdk`](sdk/typescript/) · [示例](docs/managed-clients.md#agent-sdk) |
-| Java SDK | [Runtime SDK](runtime/java/agent-sdk/) · [示例](runtime/examples/Chat.java) | [平台 SDK](sdk/java/README_zh.md) · [示例](examples/managed/PersonalChat.java) |
+| [CLI](clients/cli/) | `saa connect local`，默认端口 8100 | `saa connect cloud --url https://gateway.example.com` |
+| [ACP](clients/acp/) | `saa-acp` 读取 CLI 选中的连接 | 同一命令，使用选中的平台账号与空间 |
+| [Web Chat](clients/web/) | [本地聊天](http://127.0.0.1:8100/) | [托管聊天](http://127.0.0.1:18080/chat.html)，[个人工作台](http://127.0.0.1:18080/personal) 另提供记忆、设备和团队管理 |
+| [TypeScript](sdk/agent/typescript/) | `AgentClient.connect({mode: "local", endpoint, token})` | `mode: "cloud"`，可指定 `tenant` 和 `namespace` |
+| [Java](sdk/agent/java/) | `AgentConnection.local(endpoint, () -> token)` | `AgentConnection.cloud(serviceClient)` |
 
-例如，直连 Runtime 的 TypeScript 应用可以查回快速体验中由 CLI 提交、在浏览器批准的任务。用 `SAA_TOKEN` 作为 `token`，将 `sessionId` 设为 `send` 返回的会话 ID。
+### 选择服务并登录
+
+从源码运行时，将 `saa` 和 `saa-acp` 分别替换为 `node clients/cli/dist/index.js` 和 `node clients/acp/dist/index.js`。本地演示见[快速体验](#快速体验)。已有平台账号和已发布 Agent 时，按以下方式访问 Gateway。
+
+```sh
+saa connect cloud --url http://127.0.0.1:18080
+# 用自己的凭据文件通过标准输入登录
+saa login --user "$USER_NAME" < "$PASSWORD_FILE"
+saa new "团队会话" --agent "$AGENT_ID"
+saa send "整理当前进度" --request task-001
+saa watch
+```
+
+`connect` 保存模式和地址，CLI 与 ACP 在相同的 `SAA_HOME` 下共享配置。修改配置后重启编辑器里的 ACP 进程。脚本可设置 `SAA_MODE=local|cloud`、`SAA_URL` 和 `SAA_TOKEN_FILE`。显式设置的地址和凭据会覆盖已保存的值，跨环境切换前请清除这些变量及 `SAA_TOKEN`。浏览器随当前站点选择服务，使用各自的令牌登录。
+
+两种模式都支持 `new`、`open`、`list`、`send`、`status`、`watch`、`steer`、`approve`、`deny` 和 `cancel`。用 `saa --help` 查看所选模式的其他命令。运行 `saa serve` 始终启动本地演示服务。
+
+### 在应用中接续会话
 
 ```ts
-import { AgentClient } from "@saa/runtime-sdk";
+import { AgentClient } from "@saa/agent-sdk";
 
-const client = new AgentClient("http://127.0.0.1:8100", token);
+const client = await AgentClient.connect({ mode, endpoint, token });
 const session = client.open(sessionId);
-const receipt = await session.receipt("demo-1");
-
-if (receipt.found) {
-  const turn = await session.turn(receipt.result.turnId);
-  console.log(turn.turnId, turn.status, turn.output);
+const { turnId } = await session.submit(input, { requestId });
+for await (const change of session.watch({ fromSnapshot: true })) {
+  if (change.type === "snapshot") render(change.snapshot);
+  if (change.type === "committed") append(change.event);
 }
 ```
 
-接入 Cloud Agents 时，可以从[创建会话和订阅事件](managed-agents/docs/api-quickstart.md)开始。构建个人助手时，参见[跨会话记忆](docs/managed-clients.md#个人身份与跨会话记忆)和[设备接入](docs/managed-clients.md#个人设备-hands)。构建团队应用时，参见[共享会话与多渠道协作](docs/managed-clients.md#共享会话与多渠道协作)和[任务中心](docs/managed-clients.md#super-agent-与任务中心)。
+SDK 将平台的 Run ID 映射为 `turnId`。如果提交时丢失回执，可以用 `session.receipt(requestId)` 查询。客户端断线后可用 `session.watch({cursor})` 从上一次提交的游标续读。Java 的 `Session.submit(requestId, input)` 同样返回 Turn ID，`findTurn(requestId)` 可查回该 ID，快照和事件保留服务原生字段。
+
+平台扩展通过 `client.cloud` 和 `session.cloud` 访问。详见[会话 API](cloud-agents/docs/api-quickstart.md)、[个人与团队协作](docs/managed-clients.md)及 [Java 平台 API](sdk/agent/java/README_zh.md)。
+
+## 目录导航
+
+| 目录 | 负责什么 |
+| --- | --- |
+| [runtime/](runtime/) | `core` 执行与恢复、`protocol` 契约、`storage` 持久化、`server` 服务接口、`connectors` 外部工具对接 |
+| [app-server/](app-server/) | 在本机组装 Runtime、Agent Worker 与 Web Chat，可按配置管理子进程或连接外部 Worker |
+| [cloud-agents/](cloud-agents/) | Gateway、Control Plane 与 Console、Agent Service、平台 Tool Worker |
+| [clients/](clients/) | CLI、ACP、Web Chat 的唯一源码入口 |
+| [sdk/agent/](sdk/agent/) | 业务应用使用 `typescript` 或 `java`。底层 `runtime-ts` 与 `runtime-java` 封装直接访问 Runtime 的协议，供统一 SDK 和需要底层控制的程序使用 |
+| [sdk/adapter/](sdk/adapter/) · [sdk/hands/](sdk/hands/) | 开发 Harness 适配器或接入独立工具执行环境 |
+| [harnesses/](harnesses/) | TypeScript、Pi、Codex、Spring AI、AgentScope 及委派和工作区适配 |
+| [workers/](workers/) | Agent 任务认领与推理、Hands 工具执行、RocketMQ 中继 |
+| [examples/](examples/) · [docs/](docs/) | 示例和使用指南 |
+| [deploy/](deploy/) · [tools/](tools/) · [tests/](tests/) · [conformance/](conformance/) | Runtime 部署、构建与发布、集成测试、协议一致性测试。平台部署配置在 [cloud-agents/deploy/](cloud-agents/deploy/) |
 
 ## 构建与验证
 
-只开发 Runtime 时，进入 `runtime/` 执行 `make install`、`make ts` 和 `pnpm test`。完整验证使用 [`tools/acceptance.sh`](runtime/tools/acceptance.sh)，还需 Java、Maven、Docker Compose 和 Helm。部署配置见 [Compose 与 Helm](runtime/deploy/)。
+所有命令都从仓库根目录执行。开发 Runtime 与客户端时，使用 `pnpm install --frozen-lockfile` 和 `pnpm test`。运行 [Runtime 验证脚本](tools/runtime/acceptance.sh) 还需要 Java、Maven、Docker Compose 和 Helm。
 
-构建完整平台时，先按[部署指南](managed-agents/deploy/README.md)准备 AgentScope Java 依赖和 RocketMQ。在仓库根目录执行 `make install`、`make build` 和 `make test`。`make e2e` 需要已启动的独立测试环境，会创建测试账号和任务，部分场景会重启服务。
+完整平台按[部署指南](cloud-agents/deploy/README.md)准备 AgentScope Java 依赖和 RocketMQ，再执行 `make install`、`make build` 和 `make test`。安装 Console 的 Playwright Chromium、构建平台及 Runtime 镜像并初始化本地环境后，可以分别验证两种连接。
+
+```sh
+node --test tests/runtime/deploy/unified.mjs
+SAA_TEST_WEB=true node tests/runtime/managed-gateway.mjs
+```
+
+两条验证都会从 CLI 提交任务，通过 SDK 查回同一个 Turn，在浏览器检查结果，再由 ACP 加载会话。平台验证在隔离的 Compose 项目中执行，结束后回收该项目的测试资源。

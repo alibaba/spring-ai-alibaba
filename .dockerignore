@@ -24,10 +24,10 @@
 !**/.env.example
 **/test-results
 **/playwright-report
-managed-agents/docs/test-reports
-managed-agents/release/dist
-managed-agents/control-plane/bin
-managed-agents/control-plane/ui
+cloud-agents/docs/test-reports
+cloud-agents/release/dist
+cloud-agents/control-plane/bin
+cloud-agents/control-plane/ui
 docs/_build
 **/*.ppt
 **/*.pptx
@@ -46,11 +46,12 @@ docs/_build
 **/*.db
 **/*.tsbuildinfo
 
-managed-agents/agent-harness-runtime/typescript/**/dist
+**/.artifacts
+**/node_modules
+**/dist
 
 .artifacts
 **/.saa
-runtime
 .github
 **/.DS_Store
 **/dist

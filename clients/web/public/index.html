@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="local">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>Agent App Server · 协作会话</title>
+  <link rel="stylesheet" href="/chat.css" />
+  <script type="module" src="/chat.js"></script>
+  <body>
+    <section id="login">
+      <form id="auth">
+        <strong><b>✳</b> Agent App Server</strong>
+        <h1>连接到工作区</h1>
+        <p>使用服务器分配的个人令牌。令牌仅保存在当前页面内存中。</p>
+        <input
+          type="password"
+          autocomplete="off"
+          placeholder="访问令牌"
+          aria-label="访问令牌"
+          id="token"
+          required
+        />
+        <button>连接</button>
+      </form>
+    </section>
+    <div id="app" hidden>
+      <aside>
+        <strong><b>✳</b> Agent App Server</strong>
+        <form id="create">
+          <input
+            id="agent"
+            value="default"
+            aria-label="Agent ID"
+            required
+          /><input
+            id="title"
+            placeholder="会话标题"
+            aria-label="会话标题"
+            maxlength="256"
+            required
+          /><label id="collaboration" hidden><input type="checkbox" id="shared" />共享会话</label><button>＋ 新建会话</button>
+        </form>
+        <header>我的会话<button class="quiet" id="reload">刷新</button></header>
+        <nav id="list"></nav>
+        <button class="quiet" id="exit">断开连接</button>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h2 id="heading">选择或新建会话</h2>
+            <small id="meta">可从其他终端加入同一会话</small>
+          </div>
+          <button id="copy" class="quiet" hidden>复制链接</button>
+        </header>
+        <form id="share" hidden>
+          <input id="member" aria-label="成员" value="reviewer" required />
+          <select id="role" aria-label="成员权限">
+            <option value="viewer">旁观</option>
+            <option value="editor">协作</option>
+            <option value="approver">审批</option>
+            <option value="revoke">移除</option></select
+          ><button>更新权限</button><small id="members"></small>
+        </form>
+        <section id="timeline" aria-live="polite"></section>
+        <form id="compose" hidden>
+          <textarea
+            id="input"
+            placeholder="给 Agent 发送消息…"
+            aria-label="消息"
+            required
+          ></textarea>
+          <footer>
+            <select id="thread" aria-label="Thread"></select
+            ><span></span
+            ><button class="quiet" id="steer" type="button">补充指令</button
+            ><button>发送</button>
+          </footer>
+        </form>
+      </main>
+    </div>
+    <output id="error" role="alert"></output>
+  </body>
+</html>

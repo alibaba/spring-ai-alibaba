@@ -1,0 +1,19 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../runtime/pom.xml</relativePath></parent>
+  <artifactId>rocketmq-relay</artifactId>
+  <dependencies>
+    <dependency><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>agent-sdk</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-client-java</artifactId><version>5.2.2</version></dependency>
+  </dependencies>
+  <build><plugins><plugin><artifactId>maven-shade-plugin</artifactId><version>3.6.2</version>
+    <executions><execution><phase>package</phase><goals><goal>shade</goal></goals>
+      <configuration><createDependencyReducedPom>false</createDependencyReducedPom>
+        <filters><filter><artifact>*:*</artifact><excludes><exclude>META-INF/*.SF</exclude><exclude>META-INF/*.RSA</exclude><exclude>META-INF/*.DSA</exclude></excludes></filter></filters>
+        <transformers><transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+          <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer"><mainClass>com.alibaba.cloud.ai.durable.RocketRelay</mainClass></transformer>
+        </transformers>
+      </configuration>
+    </execution></executions>
+  </plugin></plugins></build>
+</project>

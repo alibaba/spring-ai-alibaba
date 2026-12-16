@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   ManagedAgentClient,
   ManagedChannel,
-} from "../../sdk/typescript/dist/index.js";
+} from "../../sdk/agent/typescript/dist/index.js";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { readFileSync, statSync } from "node:fs";
@@ -83,7 +83,7 @@ export async function sharing({
     cli("invite", a.name, "viewer", "--session", sid);
     await owner.invite(b.name, "contributor");
     const cp =
-      "sdk/java/target/classes:" +
+      "sdk/agent/java/target/classes:" +
       readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
     execFileSync(
       "java",
