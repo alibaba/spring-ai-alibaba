@@ -26,7 +26,6 @@ import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
-import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -318,10 +317,9 @@ public class AgentTool {
 		}
 
 		private Map<String, Object> childInputs(String actualInput, String stateJson) {
+			// The sub-agent injects its own instruction through InstructionAgentHook before every run, so adding
+			// it here as well sends two instruction messages and leaves the first one unrendered.
 			List<Message> messages = new ArrayList<>();
-			if (StringUtils.hasLength(agent.instruction())) {
-				messages.add(AgentInstructionMessage.builder().text(agent.instruction()).build());
-			}
 			if (!stateJson.isEmpty()) {
 				messages.add(new UserMessage("Delegated reference data (JSON):\n" + stateJson));
 			}
