@@ -24,7 +24,6 @@ import com.alibaba.cloud.ai.graph.GraphResponse;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.agent.context.CheckpointContextCompaction;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
-import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.utils.TypeRef;
@@ -40,7 +39,6 @@ import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
 import com.alibaba.cloud.ai.graph.agent.model.ModelRoutingPolicy;
-import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
 
 import org.springframework.ai.chat.client.ChatClient;
@@ -341,9 +339,8 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			if (output instanceof Flux<?> chunks) {
 				Flux<Object> marked = chunks.map(chunk -> chunk instanceof ChatResponse response
 						? markStreamedResponse(response, scope, config) : chunk);
-				output = budget == null ? marked : marked.onErrorResume(
-						error -> error instanceof StructuredOutputException || error instanceof ModelCallLimitExceededException,
-						error -> Flux.just(GraphResponse.done(budget.failed((RuntimeException) error))));
+				output = budget == null ? marked : marked.onErrorResume(RuntimeException.class,
+						error -> Flux.just(GraphResponse.done(budget.failed(error))));
 			}
 			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				output = scope.mark(assistant, config);
@@ -399,7 +396,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			try {
 				modelResponse = chainedHandler.call(modelRequest);
 			}
-			catch (StructuredOutputException | ModelCallLimitExceededException error) {
+			catch (RuntimeException error) {
 				if (budget == null) {
 					throw error;
 				}
@@ -594,8 +591,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				.advisors(this.advisors);
 		var prepare = scope.prepareAdvisor(requestCallbacks, request.getDynamicToolCallbacks(), replaceDefaults,
 				selection, targetOptions);
-		var capture = scope.captureAdvisor(selection, policy, targetModel,
-				structuredAdvisor == null ? null : structuredAdvisor.resultTool());
+		var capture = scope.captureAdvisor(selection, policy, targetModel, structuredAdvisor);
 		if (structuredAdvisor != null) {
 			promptSpec.advisors(structuredAdvisor);
 		}

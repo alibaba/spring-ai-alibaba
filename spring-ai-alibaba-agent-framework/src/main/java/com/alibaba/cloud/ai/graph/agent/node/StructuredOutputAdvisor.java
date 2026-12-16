@@ -112,6 +112,10 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 		return resultTool;
 	}
 
+	StructuredTurn budget() {
+		return budget;
+	}
+
 	@Override
 	public String getName() {
 		return "ReactAgentStructuredOutput";
@@ -128,14 +132,9 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 		var usage = new UsageAccumulator();
 		var attempt = initialAttempt(request);
 		while (true) {
-			var prepared = prepare(request, attempt);
-			var limit = beforeRequest(request);
-			if (limit != null) {
-				return usage.applyAccumulatedUsage(limit);
-			}
 			ChatClientResponse response;
 			try {
-				response = chain.copy(this).nextCall(prepared);
+				response = chain.copy(this).nextCall(prepare(request, attempt));
 			}
 			catch (RuntimeException ex) {
 				attempt = fallback(request, attempt, ex);
@@ -158,13 +157,8 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 
 	private Mono<ChatClientResponse> streamAttempt(ChatClientRequest request, StreamAdvisorChain chain,
 			Attempt attempt, UsageAccumulator usage) {
-		var prepared = prepare(request, attempt);
-		var limit = beforeRequest(request);
-		if (limit != null) {
-			return Mono.just(usage.applyAccumulatedUsage(limit));
-		}
 		return Mono.defer(() -> {
-			var chunks = chain.copy(this).nextStream(prepared);
+			var chunks = chain.copy(this).nextStream(prepare(request, attempt));
 			return ChatResponseStreamAggregator.aggregate(chunks.handle((chunk, sink) -> {
 				if (chunk.chatResponse() != null) {
 					sink.next(chunk.chatResponse());
@@ -189,12 +183,6 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 						return streamAttempt(request, chain, retry(attempt, response, ex), usage);
 					}
 				});
-	}
-
-	private ChatClientResponse beforeRequest(ChatClientRequest request) {
-		var limit = budget == null ? null : budget.beforeRequest();
-		return limit == null ? null : new ChatClientResponse(
-				new ChatResponse(List.of(new Generation(limit))), request.context());
 	}
 
 	private Attempt initialAttempt(ChatClientRequest request) {
@@ -245,6 +233,9 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 	}
 
 	private ChatClientResponse accept(ChatClientResponse clientResponse, Attempt attempt) {
+		if (budget != null && budget.ended()) {
+			return clientResponse;
+		}
 		var response = clientResponse.chatResponse();
 		var generation = response == null ? null : response.getResult();
 		if (generation == null || generation.getOutput() == null) {

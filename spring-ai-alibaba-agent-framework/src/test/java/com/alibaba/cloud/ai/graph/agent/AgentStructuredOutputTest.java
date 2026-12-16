@@ -20,10 +20,13 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback.FeedbackResult;
+import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
+import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -139,6 +142,106 @@ class AgentStructuredOutputTest {
 		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class)
 				.hasMessageContaining("thread limit (1/1)").hasMessageNotContaining("run limit");
 		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void retryInterceptorPreservesExhaustedThreadBudget(boolean stream) {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().threadLimit(1)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("retry").model(model).outputType(Result.class)
+				.interceptors(ModelRetryInterceptor.builder().initialDelay(0).build())
+				.hooks(hook).saver(new MemorySaver()).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		var resume = RunnableConfig.builder().threadId("a").build().withResume();
+		assertThatThrownBy(() -> agent.invokeAndGetOutput("", resume))
+				.isInstanceOfSatisfying(ModelCallLimitExceededException.class, error -> {
+					assertThat(error.getThreadCount()).isOne();
+					assertThat(error.getRunCount()).isOne();
+				});
+		assertThatThrownBy(() -> score(agent, stream, "a"))
+				.isInstanceOf(ModelCallLimitExceededException.class).hasMessageContaining("thread limit (1/1)");
+		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void localWindowRejectionLeavesBudgetForLargerModel(boolean stream) throws Exception {
+		var primary = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			throw new AssertionError("The prompt exceeds the primary model's context window");
+		});
+		var calls = new AtomicInteger();
+		var larger = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			calls.incrementAndGet();
+			return textReply(ANSWER);
+		});
+		var fallback = ModelFallbackInterceptor.builder()
+				.addFallbackModel(larger, ContextWindowPolicy.builder(10_000).build()).build();
+		var agent = ReactAgent.builder().name("window").model(primary).outputType(Result.class)
+				.contextWindowPolicy(ContextWindowPolicy.builder(1).build()).interceptors(fallback)
+				.hooks(ModelCallLimitHook.builder().runLimit(1).build()).build();
+
+		assertThat(score(agent, stream, "a")).isEqualTo(new Result(4));
+		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void providerWindowRejectionConsumesTheRequestBeforeFallback(boolean stream) {
+		var calls = new AtomicInteger();
+		var primary = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			calls.incrementAndGet();
+			throw new IllegalStateException("input limit");
+		});
+		var larger = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			throw new AssertionError("The primary model already consumed the request");
+		});
+		var policy = ContextWindowPolicy.builder(10_000)
+				.inputOverflowDetector(error -> "input limit".equals(error.getMessage())).build();
+		var fallback = ModelFallbackInterceptor.builder().addFallbackModel(larger, policy).build();
+		var hook = ModelCallLimitHook.builder().runLimit(1).exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("provider").model(primary).outputType(Result.class)
+				.contextWindowPolicy(policy).interceptors(fallback).hooks(hook).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isOne();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void unrelatedModelErrorsPropagateWithTheirCause(boolean stream) {
+		var failure = new IllegalStateException("model unavailable", new IllegalArgumentException("bad endpoint"));
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> {
+			throw failure;
+		});
+		var agent = ReactAgent.builder().name("unavailable").model(model).outputType(Result.class)
+				.hooks(ModelCallLimitHook.builder().threadLimit(1).build()).saver(new MemorySaver()).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isSameAs(failure);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void resumingFailedValidationDoesNotCompleteOrChargeAnotherCall(boolean stream) throws Exception {
+		var calls = new AtomicInteger();
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt ->
+				textReply(calls.incrementAndGet() == 1 ? "{}" : ANSWER));
+		var hook = ModelCallLimitHook.builder().threadLimit(2)
+				.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("resume").model(model).outputType(Result.class)
+				.structuredOutputMaxRetries(0).hooks(hook).saver(new MemorySaver()).build();
+
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(StructuredOutputException.class);
+		var resume = RunnableConfig.builder().threadId("a").build().withResume();
+		assertThatThrownBy(() -> agent.invokeAndGetOutput("", resume)).isInstanceOf(StructuredOutputException.class);
+		assertThat(calls.get()).isOne();
+		assertThat(score(agent, stream, "a")).isEqualTo(new Result(4));
+		assertThatThrownBy(() -> score(agent, stream, "a")).isInstanceOf(ModelCallLimitExceededException.class);
+		assertThat(calls.get()).isEqualTo(2);
 	}
 
 	private static class UnexpectedResponseHook extends ModelHook {
