@@ -184,6 +184,28 @@ class RunEventTest {
 	}
 
 	@Test
+	void nodePausePublishesItsWritesAsStateUpdate() throws Exception {
+		var graph = new StateGraph(() -> Map.of("log", new AppendStrategy()))
+			.addNode("pause", (state, run) -> completedFuture(new NodePause(
+					InterruptionMetadata.builder("pause", state).build()).withUpdates(Map.of("log", "paused"))))
+			.addEdge(START, "pause").addEdge("pause", END).compile(checkpoint(false));
+		var options = new StreamOptions(Set.of(RunEvent.Channel.LIFECYCLE, RunEvent.Channel.UPDATES,
+				RunEvent.Channel.VALUES), false, false, false, 16, 4096);
+		var events = graph.streamEvents(Map.of(), runConfig(), options).collectList().block(TIMEOUT);
+		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_PAUSED);
+		var updates = events.stream().filter(event -> event.type() == Type.STATE_UPDATE).toList();
+		assertThat(updates).isNotEmpty();
+		var writes = updates.stream().flatMap(event -> ((RunEvent.StateUpdate) event.data()).writes().stream()).toList();
+		assertThat(writes).anySatisfy(write -> assertThat(write).containsEntry("log", "paused").doesNotContainKey(NodePause.RESULT_KEY));
+		var values = events.stream()
+			.filter(event -> event.type() == Type.STATE_VALUE && "pause".equals(event.scope().nodeId()))
+			.map(event -> ((RunEvent.State) event.data()).values())
+			.toList();
+		assertThat(values).isNotEmpty();
+		assertThat(values.get(values.size() - 1)).containsEntry("log", List.of("paused"));
+	}
+
+	@Test
 	void durableDispatchKeepsTheOriginalResolvedTarget() throws Exception {
 		var calls = new AtomicInteger();
 		var graph = new StateGraph()
