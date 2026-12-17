@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -308,6 +309,49 @@ class RunEventTest {
 		assertThat(events).extracting(RunEvent::type).contains(Type.TRUNCATED, Type.MODEL_COMPLETED);
 		assertThat(events.stream().filter(event -> event.type() == Type.MODEL_DELTA || event.type() == Type.MODEL_COMPLETED))
 				.allSatisfy(event -> assertThat(event.scope().nodeId()).isEqualTo("winner"));
+		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void anyOfCancelsLosingBranchesWhenTheWinnerIsSelected() throws Exception {
+		var readyToWin = new CompletableFuture<ChatResponse>();
+		var loserReady = new CompletableFuture<Void>();
+		var loserCancelledAt = new AtomicLong();
+		var afterCompletedAt = new AtomicLong();
+		var graph = new StateGraph()
+			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose"))
+						.concatWith(Flux.<ChatResponse>never()
+							.doOnSubscribe(subscription -> loserReady.complete(null))
+							.doOnCancel(() -> loserCancelledAt.compareAndSet(0, System.nanoTime()))))))
+			.addNode("after", (state, run) -> {
+				try {
+					Thread.sleep(300);
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				afterCompletedAt.set(System.nanoTime());
+				return completedFuture(Map.of("after", "done"));
+			})
+			.addEdge(START, "winner").addEdge(START, "loser")
+			.addEdge("winner", "after").addEdge("loser", "after")
+			.addEdge("after", END).compile();
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		var options = new StreamOptions(Set.of(RunEvent.Channel.MESSAGES, RunEvent.Channel.LIFECYCLE),
+				true, false, false, 8, 8192).withCandidateLifecycle(true);
+		var future = graph.streamEvents(Map.of(), config, options).collectList().toFuture();
+		loserReady.get(5, TimeUnit.SECONDS);
+		readyToWin.complete(reply("done"));
+		var events = future.get(5, TimeUnit.SECONDS);
+		assertThat(loserCancelledAt.get()).isPositive().isLessThan(afterCompletedAt.get());
+		assertThat(events).filteredOn(event -> event.type() == Type.CANDIDATE)
+				.extracting(event -> ((RunEvent.CandidateStatus) event.data()).phase())
+				.containsExactly(RunEvent.CandidateStatus.Phase.STARTED, RunEvent.CandidateStatus.Phase.STARTED,
+						RunEvent.CandidateStatus.Phase.SELECTED, RunEvent.CandidateStatus.Phase.CANCELLED);
 		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
 	}
 
