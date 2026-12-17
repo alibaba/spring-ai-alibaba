@@ -413,7 +413,11 @@ public class GraphRunnerContext {
 
 	/** Runtime hints that can be omitted while upgraded writers still emit published bare state. */
 	public static boolean canWriteBareCheckpoint(Map<String, Object> runtime) {
-		return runtime.keySet().stream().allMatch(key -> key.equals(BRANCH_WRITES) || key.equals(SUBGRAPH_PAUSED)
+		// A child request is a mirror of a separately checkpointed pause. Only
+		// that mirror may be omitted by a legacy parent, never a local approval.
+		boolean childPause = Boolean.TRUE.equals(runtime.get(SUBGRAPH_PAUSED)) && runtime.containsKey(ChildCheckpoint.KEY);
+		return runtime.keySet().stream().allMatch(key -> (childPause && key.equals(PENDING_INTERRUPTION))
+				|| key.equals(BRANCH_WRITES) || key.equals(SUBGRAPH_PAUSED)
 				|| key.equals(SUBGRAPH_TASK_ID) || key.equals(SUBGRAPH_PARENT_EDIT) || key.equals(ChildCheckpoint.KEY));
 	}
 
@@ -493,9 +497,16 @@ public class GraphRunnerContext {
 	}
 
 	public void checkpointPausedSubgraph(ChildCheckpoint child) throws Exception {
+		checkpointPausedSubgraph(child, null);
+	}
+
+	public void checkpointPausedSubgraph(ChildCheckpoint child, GraphResponse<?> response) throws Exception {
 		if (compiledGraph.isCompiledSubgraph(currentNodeId)) {
 			var runtime = new HashMap<String, Object>();
 			runtime.put(SUBGRAPH_PAUSED, true);
+			if (response != null && response.getMetadata(PENDING_INTERRUPTION) instanceof Map<?, ?> request) {
+				runtime.put(PENDING_INTERRUPTION, request);
+			}
 			if (child != null) {
 				runtime.put(ChildCheckpoint.KEY, child.encode());
 			}
@@ -518,6 +529,17 @@ public class GraphRunnerContext {
 				currentCheckpoint.getId(), false);
 		var response = GraphResponse.<NodeOutput>done(pause, Map.of(ChildCheckpoint.KEY, child.encode(), ChildCheckpoint.SAVER_KEY,
 				compiledGraph.compileConfig.checkpointSaver().orElseThrow()));
+		// Forward only the request already projected by the child's persistence policy.
+		// The parent owns a separate state snapshot and must not copy the child's state.
+		if (pause.interruptionId().isPresent() || !pause.pendingInterruptions().isEmpty()) {
+			savedInterruption(currentCheckpoint, pause::state).ifPresent(request -> {
+				var encoded = InterruptionCheckpointCodec.encodeRequest(request, this::checkpointValues);
+				// A parallel request also carries branch snapshots. Retain the request
+				// tree and IDs but leave every branch snapshot in the child journal.
+				response.addMetadata(PENDING_INTERRUPTION, InterruptionCheckpointCodec.mapStateWrites(encoded,
+						ignored -> CheckpointWrite.encode(Map.of())));
+			});
+		}
 		var storage = compiledGraph.checkpointStorage();
 		if (storage != null) {
 			response.addMetadata(CHILD_CHECKPOINT_STORAGE, storage);
@@ -553,6 +575,8 @@ public class GraphRunnerContext {
 		runtime.putAll(branchCompletionMetadata());
 		if (Boolean.TRUE.equals(runtimeUpdate.get(SUBGRAPH_PAUSED))) {
 			runtime.remove(SUBGRAPH_PARENT_EDIT);
+			// A later anonymous breakpoint may reuse the same parent checkpoint.
+			runtime.remove(PENDING_INTERRUPTION);
 		}
 		runtime.putAll(runtimeUpdate);
 		var checkpoint = Checkpoint.builder().id(currentCheckpoint.getId()).nodeId(currentCheckpoint.getNodeId())
