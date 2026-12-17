@@ -411,7 +411,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 							failures.add(error);
 							return Mono.empty();
 						})
-						.doOnSubscribe(subscription -> candidates.put(index, subscription));
+						.doOnSubscribe(subscription -> candidates.put(index, subscription))
+						.doOnTerminate(() -> candidates.remove(index));
 				}, concurrency)
 				.next()
 				.flatMapMany(winner -> {
@@ -554,6 +555,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
+			var afterNotified = new AtomicBoolean();
+			Runnable notifyAfter = () -> {
+				if (afterNotified.compareAndSet(false, true)) {
+					notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
+				}
+			};
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
 				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
 				.doOnNext(event -> {
@@ -561,8 +568,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
-				.doOnTerminate(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER))
-				.doOnCancel(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER));
+				.doOnTerminate(notifyAfter)
+				.doOnCancel(notifyAfter);
 			return observeNode(invocation, nodeEvents, branchPause::get);
 		});
 	}

@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -353,6 +354,44 @@ class RunEventTest {
 				.containsExactly(RunEvent.CandidateStatus.Phase.STARTED, RunEvent.CandidateStatus.Phase.STARTED,
 						RunEvent.CandidateStatus.Phase.SELECTED, RunEvent.CandidateStatus.Phase.CANCELLED);
 		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void cancellingLosingBranchesDoesNotNotifyAFinishedPauseBranchAgain() throws Exception {
+		var afterCounts = new ConcurrentHashMap<String, AtomicInteger>();
+		var pauseFinished = new CountDownLatch(1);
+		var graph = new StateGraph(() -> Map.of())
+			.addNode("pause", (state, run) -> completedFuture(new NodePause(
+					InterruptionMetadata.builder("pause", state).build()).withUpdates(Map.of())))
+			.addNode("winner", (state, run) -> {
+				try {
+					if (!pauseFinished.await(5, TimeUnit.SECONDS)) {
+						throw new IllegalStateException("pause branch did not finish");
+					}
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				return completedFuture(Map.of("result", "winner"));
+			})
+			.addEdge(START, "pause").addEdge(START, "winner")
+			.addEdge("pause", END).addEdge("winner", END)
+			.compile(CompileConfig.builder()
+				.saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.withLifecycleListener(new GraphLifecycleListener() {
+					@Override
+					public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long curTime) {
+						afterCounts.computeIfAbsent(nodeId, key -> new AtomicInteger()).incrementAndGet();
+						if ("pause".equals(nodeId)) {
+							pauseFinished.countDown();
+						}
+					}
+				})
+				.build());
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		graph.stream(Map.of(), config).blockLast(TIMEOUT);
+		assertThat(afterCounts.get("pause")).hasValue(1);
 	}
 
 	private static RunnableConfig runConfig() {
