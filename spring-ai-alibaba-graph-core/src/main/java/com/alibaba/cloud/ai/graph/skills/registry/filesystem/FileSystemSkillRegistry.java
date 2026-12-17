@@ -140,7 +140,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 			this.userSkillsDirectory = System.getProperty("user.home") + "/saa/skills";
 		}
 		else {
-			this.userSkillsDirectory = builder.userSkillsDirectory;
+			this.userSkillsDirectory = expandUserHome(builder.userSkillsDirectory);
 		}
 
 		// Set default projectSkillsDirectory to current working directory if not provided
@@ -148,7 +148,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 			this.projectSkillsDirectory = Path.of("").toAbsolutePath().resolve("skills").toString();
 		}
 		else {
-			this.projectSkillsDirectory = builder.projectSkillsDirectory;
+			this.projectSkillsDirectory = expandUserHome(builder.projectSkillsDirectory);
 		}
 
 		// Set system prompt template - use provided or default
@@ -169,6 +169,21 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 
 	public static Builder builder() {
 		return new Builder();
+	}
+
+	/**
+	 * Expands a leading {@code ~} to the current user's home directory. The builder
+	 * documentation and the examples use {@code ~/saa/skills}, but {@link Path#of(String)}
+	 * treats {@code ~} as a literal directory name, so the directory was never found.
+	 */
+	private static String expandUserHome(String directory) {
+		if (directory.equals("~")) {
+			return System.getProperty("user.home");
+		}
+		if (directory.startsWith("~/") || directory.startsWith("~\\")) {
+			return Path.of(System.getProperty("user.home"), directory.substring(2)).toString();
+		}
+		return directory;
 	}
 
 	/**
