@@ -49,42 +49,50 @@ public interface TokenCounter {
 	 * Creates a token counter with a custom character-to-token ratio.
 	 * Handles ToolResponseMessage (processing ToolResponse) and AssistantMessage (processing ToolCall).
 	 *
-	 * @param charsPerToken The average number of characters per token
-	 * @return A token counter using the specified ratio
+	 * @param charsPerToken The positive average number of characters per token
+	 * @return A token counter that rounds each non-empty text or tool payload up to whole tokens
+	 * @throws IllegalArgumentException if charsPerToken is not positive
 	 */
 	static TokenCounter approximateMsgCounter(int charsPerToken) {
+		if (charsPerToken <= 0) {
+			throw new IllegalArgumentException("charsPerToken must be positive");
+		}
 		return messages -> {
-			int total = 0;
+			long total = 0;
 			for (Message msg : messages) {
 				// Handle ToolResponseMessage - count tokens in tool responses
 				if (msg instanceof ToolResponseMessage toolResponseMessage) {
 					for (var result : toolResponseMessage.getResults()) {
-						int textLength = result.content().stream().filter(TextPart.class::isInstance)
-								.map(TextPart.class::cast).mapToInt(part -> part.text().length()).sum();
-						total += textLength / charsPerToken;
+						long textLength = result.content().stream().filter(TextPart.class::isInstance)
+								.map(TextPart.class::cast).mapToLong(part -> part.text().length()).sum();
+						total += estimateTokens(textLength, charsPerToken);
 					}
 				}
 				// Handle AssistantMessage - count tokens in tool calls
 				else if (msg instanceof AssistantMessage assistantMessage) {
 					// Count tokens in regular text content
 					if (msg.getText() != null) {
-						total += msg.getText().length() / charsPerToken;
+						total += estimateTokens(msg.getText().length(), charsPerToken);
 					}
 					// Count tokens in tool calls
 					for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
 						// Count tokens in tool arguments (JSON string)
 						if (toolCall.arguments() != null) {
-							total += toolCall.arguments().length() / charsPerToken;
+							total += estimateTokens(toolCall.arguments().length(), charsPerToken);
 						}
 					}
 				}
 				// Handle other message types
 				else if (msg.getText() != null) {
-					total += msg.getText().length() / charsPerToken;
+					total += estimateTokens(msg.getText().length(), charsPerToken);
 				}
 			}
-			return total;
+			return (int) Math.min(total, Integer.MAX_VALUE);
 		};
+	}
+
+	private static long estimateTokens(long length, int charsPerToken) {
+		return (length + charsPerToken - 1) / charsPerToken;
 	}
 
 	/**
