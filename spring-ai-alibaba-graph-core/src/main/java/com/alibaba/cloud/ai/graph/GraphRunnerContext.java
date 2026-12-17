@@ -168,7 +168,7 @@ public class GraphRunnerContext {
 		config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
 				.filter(RunnableConfig.ResumeIfPending.class::isInstance)
 				.map(RunnableConfig.ResumeIfPending.class::cast).ifPresent(expected -> {
-					if (END.equals(checkpoint.getNextNodeId()) || savedInterruption(checkpoint,
+					if (END.equals(checkpoint.getNextNodeId()) || compiledGraph.resolveInterruption(checkpoint, config,
 							() -> new OverAllState(checkpoint.getState()))
 							.filter(pause -> matchesInterruption(pause, expected.interruptionId())).isEmpty()) {
 						throw new IllegalArgumentException("No pending interruption with ID '" + expected.interruptionId() + "'");
@@ -183,7 +183,7 @@ public class GraphRunnerContext {
 				&& compiledGraph.loadCheckpoint(saver, config.withCheckPointId(null))
 						.map(latest -> !latest.getId().equals(checkpoint.getId())).orElse(false);
 		if (feedbackId.isPresent()) {
-			var request = savedInterruption(checkpoint, () -> new OverAllState(checkpoint.getState()));
+			var request = compiledGraph.resolveInterruption(checkpoint, config, () -> new OverAllState(checkpoint.getState()));
 			if (historical || END.equals(checkpoint.getNextNodeId()) || (taskProgress && request.isEmpty())
 					|| request.filter(pause -> !matchesInterruption(pause, feedbackId.get())).isPresent()) {
 				throw new IllegalArgumentException("No pending interruption with ID '" + feedbackId.get() + "'");

@@ -27,6 +27,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage.ReadLease;
+import com.alibaba.cloud.ai.graph.checkpoint.InterruptionCheckpointCodec;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 import com.alibaba.cloud.ai.graph.exception.Errors;
@@ -41,6 +42,7 @@ import com.alibaba.cloud.ai.graph.internal.node.ConditionalParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.Node;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode;
+import com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNodeAction;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduleConfig;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduledAgentTask;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
@@ -63,6 +65,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -356,8 +359,42 @@ public class CompiledGraph {
 		var latest = config.withCheckPointId(null);
 		return compileConfig.checkpointSaver().flatMap(saver -> readCheckpoint(saver, latest, null))
 				.map(this::restoreCheckpoint)
-				.flatMap(checkpoint -> GraphRunnerContext.savedInterruption(checkpoint,
+				.flatMap(checkpoint -> resolveInterruption(checkpoint, latest,
 						() -> StateSnapshot.of(keyStrategyMap, checkpoint, latest, stateGraph.getStateFactory()).state()));
+	}
+
+	private boolean hasPendingApproval(Checkpoint checkpoint, RunnableConfig config) {
+		if (Boolean.TRUE.equals(checkpoint.runtimeData().get(GraphRunnerContext.SUBGRAPH_PAUSED))) {
+			return resolveInterruption(checkpoint, config, OverAllState::new).isPresent();
+		}
+		return GraphRunnerContext.hasPendingApproval(checkpoint);
+	}
+
+	Optional<InterruptionMetadata> resolveInterruption(Checkpoint checkpoint, RunnableConfig config,
+			Supplier<OverAllState> state) {
+		if (!Boolean.TRUE.equals(checkpoint.runtimeData().get(GraphRunnerContext.SUBGRAPH_PAUSED))
+				|| !(getNodeAction(checkpoint.getNextNodeId()) instanceof SubCompiledGraphNodeAction action)) {
+			return GraphRunnerContext.savedInterruption(checkpoint, state);
+		}
+		// A second pause can replace the child request under the same ID before
+		// the parent write succeeds. Read the exact checkpoint used by resume,
+		// never the latest checkpoint of a possibly reused child thread.
+		var reference = ChildCheckpoint.decode(checkpoint.runtimeData().get(ChildCheckpoint.KEY));
+		if (reference.isEmpty()) {
+			return Optional.empty();
+		}
+		var child = action.subGraph();
+		var selected = reference.get().select(config);
+		Optional<Checkpoint> source = child.compileConfig.checkpointSaver()
+				.flatMap(saver -> child.loadCheckpoint(saver, selected));
+		return source.map(child::restoreCheckpoint)
+			.flatMap(saved -> child.resolveInterruption(saved, selected, () -> new OverAllState(saved.getState())))
+			.map(request -> {
+				// Keep request IDs and decisions but do not publish child or branch state.
+				var encoded = InterruptionCheckpointCodec.encodeRequest(request, this::checkpointValues);
+				var projected = InterruptionCheckpointCodec.mapStateWrites(encoded, ignored -> CheckpointWrite.encode(Map.of()));
+				return InterruptionCheckpointCodec.decodeRequest(projected, state.get());
+			});
 	}
 
 	/**
@@ -867,7 +904,7 @@ public class CompiledGraph {
 		return compileConfig.checkpointSaver()
 				.flatMap(saver -> loadCheckpoint(saver, config))
 				.map(cp -> {
-					if (checkPendingApproval && GraphRunnerContext.hasPendingApproval(cp)) {
+					if (checkPendingApproval && hasPendingApproval(cp, config)) {
 						throw new IllegalStateException("The thread has a pending approval. Resume it before starting a new turn.");
 					}
 						return OverAllState.updateState(liveCheckpointValues(restoreCheckpoint(cp).getState()), inputs,
