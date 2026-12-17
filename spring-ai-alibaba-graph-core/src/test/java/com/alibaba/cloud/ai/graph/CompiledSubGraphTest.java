@@ -36,6 +36,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
+import org.mockito.Mockito;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -138,7 +140,7 @@ public class CompiledSubGraphTest {
 	}
 
 	@Test
-	void legacyParentStillStoresThePauseWhenTheChildUsesAnIndependentSaver(@TempDir Path folder) throws Exception {
+	void legacyParentStillResumesWhenTheChildUsesAnIndependentSaver(@TempDir Path folder) throws Exception {
 		var parentSaver = FileSystemSaver.builder().targetFolder(folder).managedCheckpoints(false).build();
 		var compile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(parentSaver).build()).build();
 		var childCompile = CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build()).build();
@@ -154,6 +156,36 @@ public class CompiledSubGraphTest {
 		var pause = graph.invokeAndGetResponse(Map.of(), run).resultValue().orElseThrow();
 		assertInstanceOf(InterruptionMetadata.class, pause);
 		assertEquals(true, graph.invoke(Map.of(), run.withResume()).orElseThrow().value("done").orElseThrow());
+	}
+
+	@Test
+	void recoversUpdatedChildRequestWhenParentWriteFails(@TempDir Path folder) throws Exception {
+		var run = RunnableConfig.builder().threadId("reapprove").build();
+		var files = FileSystemSaver.builder().targetFolder(folder).maxCachedThreads(0).build();
+		var parent = Mockito.mock(BaseCheckpointSaver.class, AdditionalAnswers.delegatesTo(files));
+		var child = new StateGraph().addNode("ask", node_async(state -> {
+			int step = state.<Integer>value("step").orElse(0);
+			if (step == 2) {
+				return Map.of("answer", "done");
+			}
+			var request = InterruptionMetadata.builder("ask", state).interruptionId(step == 0 ? "A" : "B").build();
+			return new NodePause(request).withUpdates(Map.of("step", step + 1));
+		})).addEdge(START, "ask").addEdge("ask", END)
+			.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().register(new MemorySaver()).build()).build());
+		var definition = new StateGraph().addNode("child", child).addEdge(START, "child").addEdge("child", END);
+		var graph = definition.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().register(parent).build()).build());
+		graph.invokeAndGetResponse(Map.of(), run);
+		assertEquals("A", graph.getPendingInterruption(run).orElseThrow().interruptionId().orElseThrow());
+		Mockito.doThrow(new IllegalStateException("parent write failed")).when(parent).put(Mockito.any(), Mockito.any());
+		var error = assertThrows(IllegalStateException.class, () -> graph.invoke(Map.of(), run.withResumeIfPending("A")));
+		assertEquals("parent write failed", error.getMessage());
+
+		var reopened = FileSystemSaver.builder().targetFolder(folder).maxCachedThreads(0).build();
+		var recovered = definition.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().register(reopened).build()).build());
+		assertEquals("B", recovered.getPendingInterruption(run).orElseThrow().interruptionId().orElseThrow());
+		assertThrows(IllegalStateException.class, () -> recovered.invoke(Map.of("new", true), run));
+		assertThrows(IllegalArgumentException.class, () -> recovered.invoke(Map.of(), run.withResumeIfPending("A")));
+		assertEquals("done", recovered.invoke(Map.of(), run.withResumeIfPending("B")).orElseThrow().value("answer").orElseThrow());
 	}
 
 	private CompiledGraph parentWithPausedChild(Path folder, AtomicInteger starts) throws Exception {

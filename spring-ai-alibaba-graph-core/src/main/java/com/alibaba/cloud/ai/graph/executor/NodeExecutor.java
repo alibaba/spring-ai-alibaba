@@ -885,7 +885,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 			if (nodeResultValue.orElse(null) instanceof InterruptionMetadata interruption) {
 				return Mono.fromCallable(() -> {
-					context.checkpointPausedSubgraph(context.childCheckpoint(data).orElse(null), data);
+					context.checkpointPausedSubgraph(context.childCheckpoint(data).orElse(null));
 					context.setReturnFromEmbedWithValue(interruption);
 					return null;
 				});
