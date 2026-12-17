@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
 import com.alibaba.cloud.ai.graph.agent.context.ToolResultArchive;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook.StructuredTurn;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
 
 import org.springframework.ai.chat.client.ChatClientRequest;
@@ -40,6 +41,8 @@ import org.springframework.ai.chat.messages.part.MessagePart;
 import org.springframework.ai.chat.messages.part.TextPart;
 import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallDecisions;
 
@@ -57,7 +60,11 @@ final class ContextWindowAdvisor implements CallAdvisor, StreamAdvisor {
 
 	private final StreamAdvisor targetStream;
 
-	ContextWindowAdvisor(ContextWindowPolicy policy, RequestToolScope.ToolsAdvisor capture, ChatModel target) {
+	private final StructuredTurn budget;
+
+	ContextWindowAdvisor(ContextWindowPolicy policy, RequestToolScope.ToolsAdvisor capture, ChatModel target,
+			StructuredTurn budget) {
+		this.budget = budget;
 		this.policy = policy;
 		this.capture = capture;
 		this.targetCall = target == null ? null : ChatModelCallAdvisor.builder().chatModel(target).build();
@@ -122,6 +129,10 @@ final class ContextWindowAdvisor implements CallAdvisor, StreamAdvisor {
 	}
 
 	private ChatClientResponse call(ChatClientRequest request, CallAdvisorChain chain, boolean retry) {
+		var limit = beforeRequest(request);
+		if (limit != null) {
+			return limit;
+		}
 		if (this.targetCall != null) {
 			return this.targetCall.adviseCall(request, chain);
 		}
@@ -129,10 +140,21 @@ final class ContextWindowAdvisor implements CallAdvisor, StreamAdvisor {
 	}
 
 	private Flux<ChatClientResponse> stream(ChatClientRequest request, StreamAdvisorChain chain, boolean retry) {
+		var limit = beforeRequest(request);
+		if (limit != null) {
+			return Flux.just(limit);
+		}
 		if (this.targetStream != null) {
 			return this.targetStream.adviseStream(request, chain);
 		}
 		return (retry ? chain.copy((StreamAdvisor) this) : chain).nextStream(request);
+	}
+
+	// Only a request that passes local preflight consumes a slot, including a compacted retry.
+	private ChatClientResponse beforeRequest(ChatClientRequest request) {
+		var limit = budget == null ? null : budget.beforeRequest();
+		return limit == null ? null : new ChatClientResponse(
+				new ChatResponse(List.of(new Generation(limit))), request.context());
 	}
 
 	private Attempt prepare(ChatClientRequest request) {

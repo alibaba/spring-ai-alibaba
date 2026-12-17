@@ -82,7 +82,9 @@ final class RequestToolScope {
 		});
 	}
 
-	Advisor captureAdvisor(List<String> selection, ContextWindowPolicy policy, ChatModel target, ToolCallback resultTool) {
+	Advisor captureAdvisor(List<String> selection, ContextWindowPolicy policy, ChatModel target,
+			StructuredOutputAdvisor structured) {
+		var resultTool = structured == null ? null : structured.resultTool();
 		var capture = new ToolsAdvisor("CaptureRequestTools", Ordered.LOWEST_PRECEDENCE - 1, request -> {
 			var options = request.prompt().getOptions();
 			var outbound = options instanceof ToolCallingChatOptions toolOptions
@@ -108,7 +110,9 @@ final class RequestToolScope {
 			}
 			return withCallbacks(request, callbacks);
 		});
-		return policy == null && target == null ? capture : new ContextWindowAdvisor(policy, capture, target);
+		var budget = structured == null ? null : structured.budget();
+		return policy == null && target == null && budget == null ? capture
+				: new ContextWindowAdvisor(policy, capture, target, budget);
 	}
 
 	private static List<ToolCallback> select(List<ToolCallback> callbacks, List<String> selection) {

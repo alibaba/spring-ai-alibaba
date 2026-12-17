@@ -32,6 +32,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
@@ -722,7 +723,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 		var upstreamAlreadyEmittedCompletion = new AtomicBoolean(false);
 
 		var model = scope != null && scope.enabled(RunEvent.Channel.MESSAGES) ? new ModelEvents(scope) : null;
-		return rawFlux.publish(shared -> {
+		var source = rawFlux.onErrorMap(DeferredNodeFailure.class,
+				failure -> NodeExecution.checkpointFailure(context, failure));
+		return source.publish(shared -> {
 			Flux<GraphResponse<NodeOutput>> events = streamEvents(context, shared, key, nodeId,
 					lastGraphResponseRef, upstreamAlreadyEmittedCompletion, scope, model);
 			var sourceError = new AtomicReference<Throwable>();
