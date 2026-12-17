@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.action.InterruptableAction;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.EdgeMappings;
 
@@ -87,6 +88,30 @@ public class InterruptionTest {
 		assertEquals(END, output.node());
 		assertEquals("finish", output.state().value("messages").orElseThrow());
 		assertEquals(3, calls.get());
+	}
+
+	@Test
+	void failedStreamKeepsItsCheckpointWithoutTriggeringInterruptAfter() throws Exception {
+		var saver = new MemorySaver();
+		var failure = new DeferredNodeFailure(new IllegalStateException("invalid output"), Map.of(),
+				Map.of("calls", 1));
+		var workflow = new StateGraph()
+			.addNode("work", node_async((state, config) -> Map.of("stream", Flux.error(failure))))
+			.addNode("finish", _nodeAction("finish"))
+			.addEdge(START, "work")
+			.addEdge("work", "finish")
+			.addEdge("finish", END)
+			.compile(CompileConfig.builder()
+				.saverConfig(SaverConfig.builder().register(saver).build())
+				.interruptAfter("work")
+				.build());
+
+		var config = RunnableConfig.builder().build();
+		var last = workflow.graphResponseStream(Map.of(), config).blockLast();
+		assertTrue(last.isError());
+		var checkpoint = saver.get(config).orElseThrow();
+		assertEquals("work", checkpoint.getNextNodeId());
+		assertEquals(1, checkpoint.getState().get("calls"));
 	}
 
 	@Test
