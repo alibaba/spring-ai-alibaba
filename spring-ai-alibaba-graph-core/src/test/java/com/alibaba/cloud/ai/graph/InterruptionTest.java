@@ -29,9 +29,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -48,6 +51,42 @@ public class InterruptionTest {
 
 	private AsyncNodeActionWithConfig _nodeAction(String id) {
 		return node_async((state, config) -> Map.of("messages", id));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void interruptAfterEachSelfLoopIteration(boolean interruptBeforeEdge) throws Exception {
+		var calls = new AtomicInteger();
+		var saver = new MemorySaver();
+		var workflow = new StateGraph()
+			.addNode("work", node_async((state, config) -> Map.of("step", calls.incrementAndGet())))
+			.addNode("finish", _nodeAction("finish"))
+			.addEdge(START, "work")
+			.addConditionalEdges("work",
+					edge_async(state -> state.<Integer>value("step").orElseThrow() < 3 ? "work" : "finish"),
+					EdgeMappings.builder().to("work").to("finish").build())
+			.addEdge("finish", END)
+			.compile(CompileConfig.builder()
+				.saverConfig(SaverConfig.builder().register(saver).build())
+				.interruptAfter("work")
+				.interruptBeforeEdge(interruptBeforeEdge)
+				.build());
+
+		var config = RunnableConfig.builder().build();
+		var output = workflow.stream(Map.of(), config).blockLast();
+		for (int step = 1; step <= 3; step++) {
+			assertInstanceOf(InterruptionMetadata.class, output);
+			assertEquals("work", output.node());
+			assertEquals(step, calls.get());
+			var checkpoint = saver.get(config).orElseThrow();
+			assertEquals(step, checkpoint.getState().get("step"));
+			String next = step < 3 ? "work" : "finish";
+			assertEquals(interruptBeforeEdge ? GraphRunnerContext.INTERRUPT_AFTER : next, checkpoint.getNextNodeId());
+			output = workflow.stream(null, config.withResume()).blockLast();
+		}
+		assertEquals(END, output.node());
+		assertEquals("finish", output.state().value("messages").orElseThrow());
+		assertEquals(3, calls.get());
 	}
 
 	@Test
