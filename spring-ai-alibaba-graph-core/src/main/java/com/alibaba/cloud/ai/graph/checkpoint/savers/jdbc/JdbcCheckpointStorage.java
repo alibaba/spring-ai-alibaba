@@ -518,11 +518,21 @@ record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlo
 	}
 
 	void deleteRetained(String thread, Collection<String> ids) throws Exception {
-		try (var connection = saver.openLeaseConnection()) {
-			saver.beginBoundWrite(connection, thread);
-			deleteRetained(connection, thread, ids);
-			connection.commit();
-		}
+		// Direct puts have already committed the checkpoint. Retry only the cleanup.
+		inTransaction(() -> {
+			try (var connection = saver.openLeaseConnection()) {
+				saver.beginBoundWrite(connection, thread);
+				try {
+					deleteRetained(connection, thread, ids);
+					connection.commit();
+				}
+				catch (Exception ex) {
+					JdbcCheckpointDialect.rollback(connection, ex);
+					throw ex;
+				}
+			}
+			return null;
+		});
 	}
 
 	private void deleteRetained(Connection connection, String thread, Collection<String> ids) throws SQLException {

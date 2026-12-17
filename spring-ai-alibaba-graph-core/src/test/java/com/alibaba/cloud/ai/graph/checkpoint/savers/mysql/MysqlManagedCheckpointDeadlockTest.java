@@ -71,6 +71,7 @@ class MysqlManagedCheckpointDeadlockTest {
 			if (urlFromEnv == null) {
 				@SuppressWarnings("resource")
 				MySQLContainer<?> container = new MySQLContainer<>(MYSQL_IMAGE_NAME)
+					.withCommand("--log-bin-trust-function-creators=1")
 					.withDatabaseName("testdb")
 					.withUsername("testuser")
 					.withPassword("testpwd");
