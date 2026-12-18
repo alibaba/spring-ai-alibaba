@@ -961,9 +961,11 @@ public class NodeExecutor extends BaseGraphExecutor {
 			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
+		// Errors are emitted as data. Stop before committing a failed node.
 		return processedFlux
-			.concatWith(updateContextMono.thenMany(Flux
-				.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	/**
