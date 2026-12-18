@@ -45,6 +45,7 @@ import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
 import com.alibaba.cloud.ai.graph.utils.LifeListenerUtil;
+import org.reactivestreams.Subscription;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,6 +70,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
@@ -367,6 +369,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		if (execution.strategy() == NodeAggregationStrategy.ANY_OF) {
 			var failures = new ConcurrentLinkedQueue<Throwable>();
 			var interruptions = new ConcurrentSkipListMap<Integer, BranchCandidate>();
+			var candidates = new ConcurrentHashMap<Integer, Subscription>();
 			return Flux.range(0, branches.size())
 				.flatMap(index -> {
 					var branch = branches.get(index);
@@ -374,7 +377,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					var previousPause = interruptionsByTask.get(taskId);
 					if (previousPause != null && !taskId.equals(selectedTask)) {
 						interruptions.put(index,
-								new BranchCandidate(new BranchResult(List.of(), previousPause, false), List.of()));
+								new BranchCandidate(index, new BranchResult(List.of(), previousPause, false), List.of()));
 						return Mono.empty();
 					}
 					var branchFeedback = taskId.equals(selectedTask) ? feedback : null;
@@ -392,7 +395,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					return (candidateEvents == null ? branchStream.collectList()
 							: branchStream.then(Mono.just(List.<GraphResponse<NodeOutput>>of())))
 						.flatMap(branchOutputs -> {
-							var candidate = new BranchCandidate(result.get(), branchOutputs, candidateEvents);
+							var candidate = new BranchCandidate(index, result.get(), branchOutputs, candidateEvents);
 							if (candidate.result().interruption() != null) {
 								if (candidateEvents != null) {
 									candidateEvents.candidateStatus(Phase.PAUSED);
@@ -407,7 +410,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 						.onErrorResume(error -> !(error instanceof ParallelStepJournal.UntrackedSendInputException), error -> {
 							failures.add(error);
 							return Mono.empty();
-						});
+						})
+						.doOnSubscribe(subscription -> candidates.put(index, subscription))
+						.doOnTerminate(() -> candidates.remove(index));
 				}, concurrency)
 				.next()
 				.flatMapMany(winner -> {
@@ -415,6 +420,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					if (winner.scope() != null) {
 						winner.scope().candidateStatus(Phase.SELECTED);
 					}
+					cancelLosingCandidates(candidates, winner.index());
 					return winner.publish().thenMany(Flux.fromIterable(winner.events()))
 					.concatWith(Flux.defer(() -> finishParallel(context, execution.routingUpdate(),
 							List.of(winner.result()), resultValue)));
@@ -549,6 +555,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
+			var afterNotified = new AtomicBoolean();
+			Runnable notifyAfter = () -> {
+				if (afterNotified.compareAndSet(false, true)) {
+					notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
+				}
+			};
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
 				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
 				.doOnNext(event -> {
@@ -556,8 +568,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
-				.doOnTerminate(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER))
-				.doOnCancel(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER));
+				.doOnTerminate(notifyAfter)
+				.doOnCancel(notifyAfter);
 			return observeNode(invocation, nodeEvents, branchPause::get);
 		});
 	}
@@ -688,15 +700,33 @@ public class NodeExecutor extends BaseGraphExecutor {
 		}
 	}
 
-	private record BranchCandidate(BranchResult result, List<GraphResponse<NodeOutput>> events, RunEventContext scope) {
+	private record BranchCandidate(int index, BranchResult result, List<GraphResponse<NodeOutput>> events,
+			RunEventContext scope) {
 
-		private BranchCandidate(BranchResult result, List<GraphResponse<NodeOutput>> events) {
-			this(result, events, null);
+		private BranchCandidate(int index, BranchResult result, List<GraphResponse<NodeOutput>> events) {
+			this(index, result, events, null);
 		}
 
 		private Mono<Void> publish() {
 			return scope == null ? Mono.empty() : scope.publishCandidate();
 		}
+	}
+
+	/**
+	 * Cancels the branches that lost the {@code ANY_OF} selection. The {@code next()}
+	 * operator only cancels the surrounding {@code flatMap} once its drain loop regains
+	 * control, which happens after the selected candidate's continuation has run; pushing
+	 * cancellation to the losing subscriptions releases them as soon as the winner is
+	 * picked.
+	 * @param candidates the subscription of each started branch keyed by branch index
+	 * @param winner the index of the selected branch
+	 */
+	private static void cancelLosingCandidates(Map<Integer, Subscription> candidates, int winner) {
+		candidates.forEach((index, subscription) -> {
+			if (index != winner) {
+				subscription.cancel();
+			}
+		});
 	}
 
 	/**
