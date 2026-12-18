@@ -206,7 +206,8 @@ public abstract class BaseStore implements Store {
 			Map<String, Object> itemValue = item.getValue();
 			for (Map.Entry<String, Object> filter : filters.entrySet()) {
 				Object itemVal = itemValue.get(filter.getKey());
-				if (!matchesFilterValue(itemVal, filter.getValue())) {
+				if (!matchesFilterValue(itemVal, filter.getValue())
+						|| (itemVal == null && !itemValue.containsKey(filter.getKey()))) {
 					return false;
 				}
 			}
