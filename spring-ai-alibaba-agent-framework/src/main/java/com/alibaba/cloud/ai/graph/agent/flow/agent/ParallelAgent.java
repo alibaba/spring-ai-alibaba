@@ -28,11 +28,15 @@ import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.Message;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -365,7 +369,12 @@ public class ParallelAgent extends FlowAgent {
 	}
 
 	/**
-	 * Concatenation merge strategy for string results.
+	 * Concatenation merge strategy: joins the texts of the sub-agents' results with a
+	 * separator, in the order the sub-agents were declared. A message contributes its
+	 * text, a collection the texts of all its elements, any other value its string form.
+	 * A result without text adds nothing, not even a separator: null, an empty Optional,
+	 * an empty string, a message with empty text (e.g. one that only calls tools) or a
+	 * collection without any text. Whitespace-only text is kept as it is.
 	 */
 	public static class ConcatenationMergeStrategy implements MergeStrategy {
 
@@ -381,10 +390,36 @@ public class ParallelAgent extends FlowAgent {
 
 		@Override
 		public Object merge(Map<String, Object> subAgentResults, OverAllState overallState) {
-			return subAgentResults.values()
-				.stream()
-				.map(Object::toString)
-				.reduce("", (a, b) -> a.isEmpty() ? b : a + separator + b);
+			String text = textOf(subAgentResults.values());
+			return text != null ? text : "";
+		}
+
+		/**
+		 * Returns the text of one sub-agent result, or null if it has none: the result
+		 * is null (the sub-agent finished without a value for its output key), an empty
+		 * Optional, or its text is empty.
+		 */
+		private String textOf(Object result) {
+			Object value = result instanceof Optional<?> optional ? optional.orElse(null) : result;
+			String text;
+			if (value instanceof Collection<?> elements) {
+				// An output key with an AppendStrategy holds the list of the AssistantMessages
+				// the sub-agent wrote to it: join every element that has text.
+				text = elements.stream()
+					.map(this::textOf)
+					.filter(Objects::nonNull)
+					.reduce((a, b) -> a + separator + b)
+					.orElse(null);
+			}
+			else if (value instanceof Message message) {
+				// A ReactAgent's output is an AssistantMessage: use its text, not its toString()
+				// dump. A message that only calls tools has an empty text.
+				text = message.getText();
+			}
+			else {
+				text = value != null ? String.valueOf(value) : null;
+			}
+			return text == null || text.isEmpty() ? null : text;
 		}
 
 	}
