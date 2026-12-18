@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 public class PIIDetectors {
 
 	private static final Pattern EMAIL_PATTERN =
-			Pattern.compile("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}\\b");
+			Pattern.compile("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b");
 
 	private static final Pattern CREDIT_CARD_PATTERN =
 			Pattern.compile("\\b\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}\\b");
