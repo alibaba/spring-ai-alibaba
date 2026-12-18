@@ -97,6 +97,11 @@ public class StoreIntegrationTest {
 			assertThat(retrieved.get().getKey()).isEqualTo(key);
 			assertThat(retrieved.get().getValue()).isEqualTo(value);
 
+			var firstPage = NamespaceListRequest.builder().namespace(namespace).limit(1).build();
+			assertThat(store.listNamespaces(firstPage)).containsExactly("test/consistency");
+			var tooShallow = NamespaceListRequest.builder().namespace(namespace).maxDepth(1).build();
+			assertThat(store.listNamespaces(tooShallow)).isEmpty();
+
 			// Test size
 			assertThat(store.size()).isEqualTo(1);
 			assertThat(store.isEmpty()).isFalse();
@@ -189,9 +194,10 @@ public class StoreIntegrationTest {
 			.namespace(List.of("company", "engineering"))
 			.build();
 		List<String> engineeringNs = store.listNamespaces(engineeringNamespaces);
-		assertThat(engineeringNs).contains("company/engineering", "company/engineering/backend",
+		assertThat(engineeringNs).containsExactly("company/engineering", "company/engineering/backend",
 				"company/engineering/frontend");
-		assertThat(engineeringNs).doesNotContain("company/marketing", "company/hr");
+		var secondPage = NamespaceListRequest.builder().namespace("company", "engineering").offset(1).limit(1).build();
+		assertThat(store.listNamespaces(secondPage)).containsExactly("company/engineering/backend");
 
 		// Test list with max depth
 		NamespaceListRequest limitedDepth = NamespaceListRequest.builder().maxDepth(2).build();
