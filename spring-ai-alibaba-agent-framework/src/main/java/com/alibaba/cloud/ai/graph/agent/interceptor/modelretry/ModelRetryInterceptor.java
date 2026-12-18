@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.interceptor.modelretry;
 
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
@@ -126,10 +127,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				}
 				return modelResponse;
 
+			} catch (ContextWindowExceededException | ModelCallLimitExceededException exceeded) {
+				throw exceeded;
 			} catch (Exception e) {
-				if (e instanceof ContextWindowExceededException exceeded) {
-					throw exceeded;
-				}
 				lastException = e;
 				log.warn("Model call failed (attempted {}/{}): {}", attempt, maxAttempts, e.getMessage());
 
@@ -180,6 +180,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
+		if (error instanceof ModelCallLimitExceededException) {
+			return Flux.error(error);
+		}
 		Exception exception = toException(error);
 		log.warn("Streaming model call failed (attempted {}/{}): {}", failedAttempt, maxAttempts, exception.getMessage());
 

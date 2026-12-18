@@ -418,16 +418,14 @@ public class ReactAgent extends BaseAgent {
 		List<Hook> afterAgentHooks = filterHooksByPosition(effectiveHooks, HookPosition.AFTER_AGENT);
 		List<Hook> beforeModelHooks = filterHooksByPosition(effectiveHooks, HookPosition.BEFORE_MODEL);
 		List<Hook> afterModelHooks = filterHooksByPosition(effectiveHooks, HookPosition.AFTER_MODEL);
-		if (llmNode.hasStructuredOutput()) {
-			// After-model hooks run in reverse. Handle an exhausted END budget
-			// before response hooks can process the limit message as a model answer.
-			for (Hook hook : effectiveHooks) {
-				if (hook instanceof ModelCallLimitHook limit) {
-					afterModelHooks.remove(limit);
-					afterModelHooks.add(limit);
-					llmNode.setStructuredCallLimit(limit);
-					break;
-				}
+		// After-model hooks run in reverse. Handle an exhausted END budget
+		// before response hooks can process the limit message as a model answer.
+		for (Hook hook : effectiveHooks) {
+			if (hook instanceof ModelCallLimitHook limit) {
+				afterModelHooks.remove(limit);
+				afterModelHooks.add(limit);
+				llmNode.setModelCallLimit(limit);
+				break;
 			}
 		}
 

@@ -41,9 +41,10 @@ import java.util.concurrent.CompletableFuture;
  * both thread-level and run-level call counting with configurable exit behaviors.
  * A thread budget spans invocations when a checkpoint saver restores the same
  * thread. A run budget belongs to the current invocation only.
- * Structured output corrections and strategy fallbacks consume the same
- * budgets as the initial request, even if the provider fails or the final
- * answer fails validation.
+ * Each request dispatched by the agent consumes one slot, including retries,
+ * structured output corrections and fallbacks, even if the provider fails
+ * or the final answer fails validation. Retries within a provider SDK are
+ * outside the agent's control.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {

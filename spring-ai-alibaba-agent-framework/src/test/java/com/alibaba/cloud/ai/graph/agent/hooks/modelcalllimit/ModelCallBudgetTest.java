@@ -19,32 +19,149 @@ import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
+import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ModelCallBudgetTest {
 
 	private final AtomicInteger calls = new AtomicInteger();
 
-	private final ChatModel model = prompt -> {
-		calls.incrementAndGet();
-		return new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
-	};
+	private final ChatModel model = failFirst(0);
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void runLimitStopsRetriesAndResetsOnTheNextInvocation(boolean stream) throws Exception {
+		var hook = ModelCallLimitHook.builder().runLimit(1).exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = retryingAgent(hook, 1);
+
+		var failure = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(1, failure.getRunCount());
+		assertEquals(1, calls.get());
+		assertEquals("ok", invoke(agent, stream, "a"));
+		assertEquals(2, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void exhaustedBudgetBypassesEvenAnUnconditionalRetryPolicy(boolean stream) {
+		var decisions = new AtomicInteger();
+		var retry = ModelRetryInterceptor.builder().initialDelay(0).retryableExceptionPredicate(error -> {
+			if (error instanceof ModelCallLimitExceededException) {
+				decisions.incrementAndGet();
+			}
+			return true;
+		}).build();
+		var hook = ModelCallLimitHook.builder().runLimit(1).threadLimit(1)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("retry").model(failFirst(1)).interceptors(retry)
+			.hooks(hook).saver(new MemorySaver()).build();
+
+		var error = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(1, error.getRunCount());
+		assertEquals(1, error.getThreadCount());
+		assertEquals(0, decisions.get());
+		var next = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(0, next.getRunCount());
+		assertEquals(1, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void localWindowRejectionLeavesTheSlotForTheFallback(boolean stream) throws Exception {
+		var fallback = ModelFallbackInterceptor.builder()
+			.addFallbackModel(model, ContextWindowPolicy.builder(10_000).build()).build();
+		var agent = ReactAgent.builder().name("window").model(failFirst(1)).interceptors(fallback)
+			.contextWindowPolicy(ContextWindowPolicy.builder(1).build())
+			.hooks(ModelCallLimitHook.builder().runLimit(1).build()).build();
+
+		assertEquals("ok", invoke(agent, stream, "a"));
+		assertEquals(1, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void endReturnsTheLimitMessageInsteadOfRetrying(boolean stream) throws Exception {
+		var agent = retryingAgent(ModelCallLimitHook.builder().threadLimit(1).build(), 1);
+
+		assertEquals("Model call limits exceeded: thread limit (1/1)", invoke(agent, stream, "a"));
+		assertEquals("Model call limits exceeded: thread limit (1/1)", invoke(agent, stream, "a"));
+		assertEquals(1, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void successfulRetryConsumesExactlyTwoThreadSlots(boolean stream) throws Exception {
+		var hook = ModelCallLimitHook.builder().runLimit(2).threadLimit(3)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = retryingAgent(hook, 1);
+
+		assertEquals("ok", invoke(agent, stream, "a"));
+		assertEquals(2, calls.get());
+		assertEquals("ok", invoke(agent, stream, "a"));
+		var failure = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(3, failure.getThreadCount());
+		assertEquals(0, failure.getRunCount());
+		assertEquals(3, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void exhaustedRetriesRemainChargedOnlyToTheFailingThread(boolean stream) throws Exception {
+		var hook = ModelCallLimitHook.builder().threadLimit(3)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = retryingAgent(hook, 3);
+
+		var error = assertThrows(RuntimeException.class, () -> invoke(agent, stream, "a"));
+		assertTrue(error.getMessage().contains("maximum number of retries reached"));
+		assertEquals(3, calls.get());
+		var failure = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(3, failure.getThreadCount());
+		assertEquals("ok", invoke(agent, stream, "b"));
+		assertEquals(4, calls.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void failedRequestWithoutRetryKeepsItsErrorBehaviorAndConsumesOneSlot(boolean stream) throws Exception {
+		var hook = ModelCallLimitHook.builder().threadLimit(1)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("plain").model(failFirst(1)).hooks(hook).saver(new MemorySaver()).build();
+
+		if (stream) {
+			var error = assertThrows(IllegalStateException.class, () -> invoke(agent, true, "a"));
+			assertEquals("network timeout", error.getMessage());
+		}
+		else {
+			assertEquals("Exception: network timeout", invoke(agent, false, "a"));
+		}
+		assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
+		assertEquals(1, calls.get());
+	}
 
 	@Test
 	void onlyThreadBudgetSurvivesANewInvocation() throws Exception {
@@ -110,6 +227,38 @@ class ModelCallBudgetTest {
 		var flow = SequentialAgent.builder().name("flow").subAgents(List.of(child)).hooks(List.of(hook)).build();
 		flow.getGraph();
 		assertEquals("flow", hook.getAgentName());
+	}
+
+	private ReactAgent retryingAgent(ModelCallLimitHook hook, int failures) {
+		return ReactAgent.builder().name("retry").model(failFirst(failures)).hooks(hook).saver(new MemorySaver())
+			.interceptors(ModelRetryInterceptor.builder().maxAttempts(3).initialDelay(0).build()).build();
+	}
+
+	private ChatModel failFirst(int failures) {
+		return new ChatModel() {
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				if (calls.incrementAndGet() <= failures) {
+					throw new IllegalStateException("network timeout");
+				}
+				return new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
+			}
+
+			@Override
+			public Flux<ChatResponse> stream(Prompt prompt) {
+				return Flux.defer(() -> Flux.just(call(prompt)));
+			}
+		};
+	}
+
+	private static String invoke(ReactAgent agent, boolean stream, String thread) throws Exception {
+		if (!stream) {
+			return agent.call("hello", config(thread)).getText();
+		}
+		var config = RunnableConfig.builder().threadId(thread).addMetadata("_stream_", true).build();
+		var output = agent.stream("hello", config).blockLast(Duration.ofSeconds(10));
+		var messages = output.state().<List<Message>>value("messages").orElseThrow();
+		return messages.get(messages.size() - 1).getText();
 	}
 
 	private static RunnableConfig config(String thread) {

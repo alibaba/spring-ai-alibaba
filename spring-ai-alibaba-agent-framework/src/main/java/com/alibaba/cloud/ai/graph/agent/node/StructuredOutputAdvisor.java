@@ -112,10 +112,6 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 		return resultTool;
 	}
 
-	StructuredTurn budget() {
-		return budget;
-	}
-
 	@Override
 	public String getName() {
 		return "ReactAgentStructuredOutput";
