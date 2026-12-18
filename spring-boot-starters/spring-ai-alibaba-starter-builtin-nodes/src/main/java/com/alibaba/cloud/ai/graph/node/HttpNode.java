@@ -58,6 +58,7 @@ import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 
 import static java.lang.String.format;
 
@@ -131,9 +132,7 @@ public class HttpNode implements NodeAction {
 			Map<String, String> finalHeaders = replaceVariables(headers, state);
 			Map<String, String> finalQueryParams = replaceVariables(queryParams, state);
 
-			UriComponentsBuilder uriBuilder = UriComponentsBuilder.fromUriString(finalUrl);
-			finalQueryParams.forEach(uriBuilder::queryParam);
-			URI finalUri = uriBuilder.build().toUri();
+			URI finalUri = buildUri(finalUrl, finalQueryParams);
 
 			WebClient.RequestBodySpec requestSpec = webClient.method(method)
 				.uri(finalUri)
@@ -167,6 +166,35 @@ public class HttpNode implements NodeAction {
 			throw RunnableErrors.nodeInterrupt
 				.exception(format("%s HTTP request failed: %s", this.outputKey, e.getMessage()));
 		}
+	}
+
+	/**
+	 * Appends the configured query parameters to the URL. Each name and value is encoded
+	 * as a single query component, so characters such as {@code &}, {@code =} and
+	 * {@code +} in a value stay part of that value. The URL itself is handled as before:
+	 * the encoded parameters are inserted into its text in front of the fragment, so a
+	 * query the URL already has is kept verbatim and is not parsed or validated again.
+	 */
+	static URI buildUri(String url, Map<String, String> queryParams) {
+		URI base = UriComponentsBuilder.fromUriString(url).build().toUri();
+		if (queryParams.isEmpty()) {
+			return base;
+		}
+		String baseText = base.toString();
+		// A literal '#' can only start the fragment; anywhere else it is percent-encoded.
+		int fragmentStart = baseText.indexOf('#');
+		int queryEnd = fragmentStart < 0 ? baseText.length() : fragmentStart;
+		StringBuilder uri = new StringBuilder(baseText.substring(0, queryEnd));
+		char separator = base.getRawQuery() == null ? '?' : '&';
+		for (Map.Entry<String, String> queryParam : queryParams.entrySet()) {
+			uri.append(separator)
+				.append(UriUtils.encode(queryParam.getKey(), StandardCharsets.UTF_8))
+				.append('=')
+				.append(UriUtils.encode(queryParam.getValue(), StandardCharsets.UTF_8));
+			separator = '&';
+		}
+		uri.append(baseText, queryEnd, baseText.length());
+		return URI.create(uri.toString());
 	}
 
 	private String replaceVariables(String template, OverAllState state) {
