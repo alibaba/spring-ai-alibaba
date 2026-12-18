@@ -205,6 +205,9 @@ public class PIIDetectionHook extends MessagesModelHook {
 
 		List<PIIMatch> matches = detector.detect(text).stream()
 				.sorted(Comparator.comparingInt(match -> match.start)).toList();
+		if (piiType == PIIType.URL) {
+			matches = mergeWithMatchesOfEachPart(parts, text, matches);
+		}
 		if (matches.isEmpty()) {
 			return parts;
 		}
@@ -243,6 +246,43 @@ public class PIIDetectionHook extends MessagesModelHook {
 			offset = end;
 		}
 		return redacted.equals(parts) ? parts : redacted;
+	}
+
+	/**
+	 * The text parts are joined without a separator, so that a URL split across them is
+	 * redacted in full. In the joined text, a URL at the start of a part is missed when
+	 * the previous part ends in an ASCII letter or digit, so each part is also scanned on
+	 * its own. The matches of both scans are redacted, and matches that overlap or touch
+	 * become one. A URL at the end of a part takes the following text of the next part up
+	 * to the next whitespace or URL-ending character.
+	 */
+	private List<PIIMatch> mergeWithMatchesOfEachPart(List<MessagePart> parts, String text, List<PIIMatch> joined) {
+		if (parts.stream().filter(TextPart.class::isInstance).count() < 2) {
+			return joined;
+		}
+		List<PIIMatch> all = new ArrayList<>(joined);
+		int offset = 0;
+		for (MessagePart part : parts) {
+			if (part instanceof TextPart textPart) {
+				for (PIIMatch match : detector.detect(textPart.text())) {
+					all.add(new PIIMatch(match.type, match.value, match.start + offset, match.end + offset));
+				}
+				offset += textPart.text().length();
+			}
+		}
+		all.sort(Comparator.comparingInt(match -> match.start));
+		List<PIIMatch> merged = new ArrayList<>(all.size());
+		int next = 0;
+		while (next < all.size()) {
+			PIIMatch first = all.get(next++);
+			int end = first.end;
+			while (next < all.size() && all.get(next).start <= end) {
+				end = Math.max(end, all.get(next++).end);
+			}
+			merged.add(end == first.end ? first
+					: new PIIMatch(first.type, text.substring(first.start, end), first.start, end));
+		}
+		return merged;
 	}
 
 	private String replacementFor(PIIMatch match) {
