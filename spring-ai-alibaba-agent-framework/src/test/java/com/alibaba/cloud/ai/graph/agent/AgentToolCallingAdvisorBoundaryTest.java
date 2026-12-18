@@ -678,15 +678,70 @@ class AgentToolCallingAdvisorBoundaryTest {
 				.toolFeedbacks(List.of(decisions)).build()).build();
 	}
 
-	@Test
-	void reportsAnOverBudgetBatchWithErrorBehavior() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void reportsAnOverBudgetBatchWithErrorBehavior(boolean resume) throws Exception {
 		var tools = new BoundaryTools();
+		var model = new BatchToolChatModel();
 		var hook = ToolCallLimitHook.builder().threadLimit(1)
 				.exitBehavior(ToolCallLimitHook.ExitBehavior.ERROR).build();
-		var agent = ReactAgent.builder().name("limit-error").model(new BatchToolChatModel())
+		var agent = ReactAgent.builder().name("limit-error").model(model)
 				.tools(ToolCallbacks.from(tools)).hooks(List.of(hook)).saver(new MemorySaver()).build();
 		var config = RunnableConfig.builder().threadId("limit-error").addMetadata("_stream_", false).build();
 		assertThrows(ToolCallLimitExceededException.class, () -> agent.call("request two calls", config));
+		assertEquals(0, tools.agentToolNodeExecutions.get());
+
+		if (resume) {
+			agent.invokeAndGetOutput("", config.withResume()).orElseThrow();
+		}
+		else {
+			agent.call("next", RunnableConfig.builder().threadId("limit-error").addMetadata("_stream_", false).build());
+		}
+		var messages = model.followup.get().getInstructions();
+		assertEquals(resume ? 3 : 4, messages.size());
+		if (!resume) {
+			assertEquals("next", assertInstanceOf(UserMessage.class, messages.get(3)).getText());
+		}
+		assertInstanceOf(AssistantMessage.class, messages.get(1));
+		var results = assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults();
+		assertEquals(List.of("first", "second"), results.stream().map(ToolResultPart::id).toList());
+		assertTrue(results.stream().allMatch(ToolResultPart::isError));
+		assertEquals(0, tools.agentToolNodeExecutions.get());
+	}
+
+	@Test
+	void preservesHumanResponsesWhenTheRemainingCallsExceedTheRunLimit(@TempDir Path directory) throws Exception {
+		var tools = new BoundaryTools();
+		var human = toolCall("human", "boundary_tool");
+		var model = new ScriptedToolModel(List.of(List.of(human),
+				List.of(toolCall("first", "boundary_tool"), human, toolCall("last", "boundary_tool"))));
+		var policy = ToolConfig.builder().allowedDecisions(FeedbackResult.RESPONDED, FeedbackResult.APPROVED).build();
+		var approval = HumanInTheLoopHook.builder().approvalOn("boundary_tool", policy).build();
+		var limit = ToolCallLimitHook.builder().runLimit(1).exitBehavior(ToolCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("review-limit").model(model).tools(ToolCallbacks.from(tools))
+				.hooks(List.of(approval, limit)).saver(FileSystemSaver.builder().targetFolder(directory).build()).build();
+		var config = RunnableConfig.builder().threadId("review-limit").addMetadata("_stream_", false).build();
+
+		var initial = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("start", config).orElseThrow());
+		var answer = ToolFeedback.builder(initial.toolFeedbacks().get(0)).type("respond").response("done").build();
+		var batch = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("", review(config, initial, answer)).orElseThrow());
+		var calls = batch.toolFeedbacks();
+		var decisions = review(config, batch,
+				ToolFeedback.builder(calls.get(0)).result(FeedbackResult.APPROVED).build(),
+				ToolFeedback.builder(calls.get(1)).type("respond").response("done").build(),
+				ToolFeedback.builder(calls.get(2)).result(FeedbackResult.APPROVED).build());
+		assertThrows(ToolCallLimitExceededException.class, () -> agent.invokeAndGetOutput("", decisions));
+
+		agent.call("next", config);
+		var messages = model.prompts.get(2).getInstructions();
+		assertEquals(6, messages.size());
+		assertEquals(toolResults(model, 1), assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults());
+		var results = assertInstanceOf(ToolResponseMessage.class, messages.get(4)).getResults();
+		assertEquals(List.of("first", "human", "last"), results.stream().map(ToolResultPart::id).toList());
+		assertEquals(List.of(true, false, true), results.stream().map(ToolResultPart::isError).toList());
+		assertEquals("done", results.get(1).toToolResponse().responseData());
 		assertEquals(0, tools.agentToolNodeExecutions.get());
 	}
 

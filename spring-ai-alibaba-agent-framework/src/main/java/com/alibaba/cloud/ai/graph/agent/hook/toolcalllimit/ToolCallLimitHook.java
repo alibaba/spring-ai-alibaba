@@ -24,7 +24,9 @@ import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.state.RemoveByHash;
+import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -124,9 +126,15 @@ public class ToolCallLimitHook extends ModelHook {
 		if ((threadLimit != null && proposedThreadCount > threadLimit)
 				|| (runLimit != null && proposedRunCount > runLimit)) {
 			HumanInTheLoopHook.clearConfirmedCalls(config);
+			var denied = deniedResults(keys, settled, pending, buildLimitExceededMessage(proposedThreadCount,
+					proposedRunCount, threadLimit, runLimit, toolName));
+			if (exitBehavior == ExitBehavior.ERROR && getAgent() != null) {
+				// The graph checkpoints these writes before propagating the original limit exception.
+				throw new DeferredNodeFailure(limitException(proposedThreadCount, proposedRunCount), Map.of(),
+						denialWrites(state, messages, denied));
+			}
 			var updates = limitExceeded(proposedThreadCount, proposedRunCount,
-					deniedResults(keys, settled, pending, buildLimitExceededMessage(proposedThreadCount, proposedRunCount,
-							threadLimit, runLimit, toolName)));
+					settled == null ? List.of(denied) : List.of(new RemoveByHash<>(settled), denied));
 			HumanInTheLoopHook.removeConfirmedCalls(state, getAgentName(), updates);
 			return CompletableFuture.completedFuture(updates);
 		}
@@ -154,27 +162,43 @@ public class ToolCallLimitHook extends ModelHook {
 		return Integer.MIN_VALUE;
 	}
 
-	private List<Object> deniedResults(List<String> keys, ToolResponseMessage settled,
+	private ToolResponseMessage deniedResults(List<String> keys, ToolResponseMessage settled,
 			Map<String, AssistantMessage.ToolCall> pending, String reason) {
-		List<Object> updates = new ArrayList<>();
 		List<ToolResultPart> results = new ArrayList<>();
 		if (settled != null) {
-			updates.add(new RemoveByHash<>(settled));
 			results.addAll(settled.getResults());
 		}
 		pending.forEach((key, call) -> {
 			var result = new ToolResultPart(call.id(), call.name(), List.of(TextPart.of(reason)), true, null, Map.of());
 			results.add(ToolCallResults.withCallKey(result, key));
 		});
-		updates.add(ToolResponseMessage.builder().results(ToolCallResults.inCallOrder(keys, results))
-				.metadata(settled == null ? Map.of() : settled.getMetadata()).build());
-		return updates;
+		return ToolResponseMessage.builder().results(ToolCallResults.inCallOrder(keys, results))
+				.metadata(settled == null ? Map.of() : settled.getMetadata()).build();
+	}
+
+	private Map<String, Object> denialWrites(OverAllState state, List<Message> messages, ToolResponseMessage denied) {
+		Map<String, Object> writes = new HashMap<>();
+		if (messages.get(messages.size() - 1) instanceof ToolResponseMessage) {
+			// Replace only the partial response at the tail. Earlier turns may have identical results.
+			var history = new ArrayList<>(messages);
+			history.set(history.size() - 1, denied);
+			writes.put("messages", ReplaceAllWith.of(history));
+		}
+		else {
+			writes.put("messages", List.of(denied));
+		}
+		HumanInTheLoopHook.removeConfirmedCalls(state, getAgentName(), writes);
+		return writes;
+	}
+
+	private ToolCallLimitExceededException limitException(long threadCount, long runCount) {
+		return new ToolCallLimitExceededException((int) Math.min(threadCount, Integer.MAX_VALUE),
+				(int) Math.min(runCount, Integer.MAX_VALUE), threadLimit, runLimit, toolName);
 	}
 
 	private Map<String, Object> limitExceeded(long threadCount, long runCount, List<Object> denied) {
 		if (exitBehavior == ExitBehavior.ERROR) {
-			throw new ToolCallLimitExceededException((int) Math.min(threadCount, Integer.MAX_VALUE),
-					(int) Math.min(runCount, Integer.MAX_VALUE), threadLimit, runLimit, toolName);
+			throw limitException(threadCount, runCount);
 		}
 
 		String message = buildLimitExceededMessage(threadCount, runCount, threadLimit, runLimit, toolName);
