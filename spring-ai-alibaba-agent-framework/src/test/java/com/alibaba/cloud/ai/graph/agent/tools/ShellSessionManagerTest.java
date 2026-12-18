@@ -26,18 +26,30 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -357,6 +369,632 @@ class ShellSessionManagerTest {
 		}
 
 		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * Parallel tool calls of a thread that has no session yet must start one shell
+	 * between them. Each started session is registered under the same threadId, so
+	 * cleanup would stop only the last one and leave the others running.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void concurrentFirstUseOfAThreadStartsOneSession() throws Exception {
+		sessionManager = createSessionManager();
+		long shellsBefore = liveChildProcesses();
+
+		int calls = 4;
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(calls);
+		try {
+			List<Future<ShellSessionManager.CommandResult>> results = new ArrayList<>();
+			for (int i = 0; i < calls; i++) {
+				RunnableConfig callConfig = RunnableConfig.builder().threadId(threadId).build();
+				results.add(executor.submit(() -> {
+					start.await();
+					return sessionManager.executeCommand("echo hi", callConfig);
+				}));
+			}
+			start.countDown();
+			for (Future<ShellSessionManager.CommandResult> result : results) {
+				assertFalse(result.get(30, TimeUnit.SECONDS).isTimedOut());
+			}
+		}
+		catch (ExecutionException e) {
+			throw (e.getCause() instanceof Exception exception) ? exception : e;
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		assertEquals(shellsBefore + 1, liveChildProcesses(), "shells started for the thread");
+
+		ShellSessionManager.releaseSession(threadId);
+
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the session was released");
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+	}
+
+	/**
+	 * A command still running when its thread's session is released times out later.
+	 * The timeout must not restart the shell, since nothing would stop the new one.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void commandTimingOutAfterReleaseDoesNotRestartTheShell() throws Exception {
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(1500)
+				.terminationTimeout(1000)
+				.build();
+		long shellsBefore = liveChildProcesses();
+		String command = isWindows() ? "New-Item -ItemType File running | Out-Null; Start-Sleep -Seconds 30"
+				: "touch running; sleep 30";
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			Future<ShellSessionManager.CommandResult> result = executor.submit(() -> sessionManager
+				.executeCommand(command, RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("running"));
+
+			ShellSessionManager.releaseSession(threadId);
+
+			assertTrue(result.get(30, TimeUnit.SECONDS).isTimedOut());
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the command timed out");
+		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * A session started on first use is published only after its startup commands ran,
+	 * so that a parallel tool call of the thread cannot run a command before them.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void sessionIsPublishedOnlyAfterItsStartupCommands() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(10000)
+				.startupTimeout(10000)
+				.terminationTimeout(5000)
+				.addStartupCommand(windows ? "New-Item -ItemType File starting | Out-Null" : "touch starting")
+				.addStartupCommand(windows ? "Start-Sleep -Milliseconds 1000" : "sleep 1")
+				.addStartupCommand(windows ? "$env:LC_READY = 'yes'" : "export LC_READY=yes")
+				.build();
+		String readReady = windows ? "Write-Output \"ready=$env:LC_READY\"" : "echo \"ready=$LC_READY\"";
+
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<ShellSessionManager.CommandResult> first = executor.submit(() -> sessionManager
+				.executeCommand(readReady, RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("starting"));
+
+			assertFalse(ShellSessionManager.isSessionInRegistry(threadId),
+					"session registered before its startup commands ran");
+			Future<ShellSessionManager.CommandResult> second = executor.submit(() -> sessionManager
+				.executeCommand(readReady, RunnableConfig.builder().threadId(threadId).build()));
+
+			assertTrue(first.get(30, TimeUnit.SECONDS).getOutput().contains("ready=yes"));
+			assertTrue(second.get(30, TimeUnit.SECONDS).getOutput().contains("ready=yes"));
+		}
+		finally {
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A thread can be released while its session still runs the startup commands, for
+	 * example when a parallel tool call timed out. The session that the start publishes
+	 * afterwards must be stopped too, since no one else will.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void releaseDuringStartupStopsTheSessionTheStartPublishes() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(3000)
+				.startupTimeout(10000)
+				.terminationTimeout(1000)
+				.addStartupCommand(windows ? "New-Item -ItemType File starting | Out-Null" : "touch starting")
+				.addStartupCommand(windows ? "Start-Sleep -Milliseconds 1000" : "sleep 1")
+				.build();
+		long shellsBefore = liveChildProcesses();
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			Future<ShellSessionManager.CommandResult> command = executor.submit(() -> sessionManager
+				.executeCommand("echo hi", RunnableConfig.builder().threadId(threadId).build()));
+			awaitFile(tempDir.resolve("starting"));
+
+			ShellSessionManager.releaseSession(threadId);
+
+			try {
+				command.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				// The session may be stopped before the command runs on it.
+			}
+		}
+		finally {
+			executor.shutdownNow();
+		}
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered after release");
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after release");
+		config = null; // Prevent tearDown cleanup
+	}
+
+	/**
+	 * A tool call can still be queued on a saturated executor when its task times out
+	 * and releases the thread: the thread has no session and no start in flight yet, so
+	 * the release finds nothing to stop. The call must fail when it runs afterwards,
+	 * instead of starting a shell that nothing would stop.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void callQueuedUntilAfterReleaseStartsNoShell() throws Exception {
+		sessionManager = createSessionManager();
+		long shellsBefore = liveChildProcesses();
+		ShellSessionManager.prepareForRelease(config);
+		// A run hands each tool call a copy of the config it was started with.
+		RunnableConfig callConfig = RunnableConfig.builder(config).build();
+
+		CountDownLatch workerBusy = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		Throwable failure = null;
+		try {
+			executor.submit(() -> {
+				workerBusy.await();
+				return null;
+			});
+			Future<ShellSessionManager.CommandResult> lateCall = executor
+				.submit(() -> sessionManager.executeCommand("echo hi", callConfig));
+
+			// The task gives up on the queued call and releases its thread.
+			ShellSessionManager.releaseSession(config);
+			workerBusy.countDown();
+
+			try {
+				lateCall.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				failure = e.getCause();
+			}
+		}
+		finally {
+			workerBusy.countDown();
+			executor.shutdownNow();
+		}
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered for a released thread");
+		assertEquals(shellsBefore, liveChildProcesses(), "shells started for a released thread");
+		assertInstanceOf(IllegalStateException.class, failure, "the late call must fail");
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+	}
+
+	/**
+	 * Only a release keeps a thread from starting its shell: a run whose config was
+	 * prepared for a release starts one on first use, and so does a later run on the
+	 * threadId of a released run, as a HITL resume with a config of its own would.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void onlyTheReleasedRunIsKeptFromStartingAShell() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+
+		assertTrue(sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()).isSuccess());
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "prepared thread did not start its shell");
+
+		ShellSessionManager.releaseSession(config);
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+		assertThrows(IllegalStateException.class,
+				() -> sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()));
+
+		config = RunnableConfig.builder().threadId(threadId).build();
+		assertTrue(sessionManager.executeCommand("echo hi", config).isSuccess());
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "later run did not start its shell");
+	}
+
+	/**
+	 * A later run can reuse the threadId of a released run with a config of its own. A
+	 * shell call of the released run that was still queued then must fail, instead of
+	 * running its command in the session of the later run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void callQueuedUntilALaterRunReusedTheThreadDoesNotRunInItsSession() throws Exception {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		// A run hands each tool call a copy of the config it was started with.
+		RunnableConfig callConfig = RunnableConfig.builder(config).build();
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+
+		CountDownLatch workerBusy = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		Throwable failure = null;
+		try {
+			executor.submit(() -> {
+				workerBusy.await();
+				return null;
+			});
+			Future<ShellSessionManager.CommandResult> lateCall = executor
+				.submit(() -> sessionManager.executeCommand(setOwner("released"), callConfig));
+
+			// The task gives up on the queued call and releases its thread, and the later
+			// run starts its session before the executor gets to the call.
+			ShellSessionManager.releaseSession(config);
+			assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+			workerBusy.countDown();
+
+			try {
+				lateCall.get(30, TimeUnit.SECONDS);
+			}
+			catch (ExecutionException e) {
+				failure = e.getCause();
+			}
+		}
+		finally {
+			workerBusy.countDown();
+			executor.shutdownNow();
+		}
+		config = laterRun; // tearDown stops the session of the later run
+
+		assertInstanceOf(IllegalStateException.class, failure, "the late call must fail");
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the late call ran in the session of the later run");
+	}
+
+	/**
+	 * A restart asked for by a released run must fail too: on a threadId that a later
+	 * run reused, it would restart the shell of the later run and drop its state. The
+	 * run itself can restart its shell until it is released, and so can the later run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void restartLeftOverFromAReleasedRunDoesNotRestartTheShellOfALaterRun() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		assertTrue(sessionManager.executeCommand("echo hi", RunnableConfig.builder(config).build()).isSuccess());
+		sessionManager.restartSession(RunnableConfig.builder(config).build());
+		RunnableConfig lateCall = RunnableConfig.builder(config).build();
+
+		ShellSessionManager.releaseSession(config);
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+		config = laterRun; // tearDown stops the session of the later run
+		assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> sessionManager.restartSession(lateCall));
+		assertTrue(failure.getMessage().contains("was released"), failure.getMessage());
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the shell of the later run was restarted");
+
+		sessionManager.restartSession(laterRun);
+		assertTrue(sessionManager.executeCommand("echo hi", laterRun).isSuccess());
+	}
+
+	/**
+	 * A cleanup with the config of a released run must leave the session of a later run
+	 * on the same threadId alone, whether that config holds no session (a call that
+	 * never ran) or the closed session of its own run.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void cleanupLeftOverFromAReleasedRunLeavesTheSessionOfALaterRun() {
+		sessionManager = createSessionManager();
+		ShellSessionManager.prepareForRelease(config);
+		RunnableConfig neverRan = RunnableConfig.builder(config).build();
+		RunnableConfig ranBefore = RunnableConfig.builder(config).build();
+		assertTrue(sessionManager.executeCommand("echo hi", ranBefore).isSuccess());
+		assertNotNull(ranBefore.context().get(SESSION_INSTANCE_CONTEXT_KEY));
+
+		ShellSessionManager.releaseSession(config);
+		RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+		config = laterRun; // tearDown stops the session of the later run
+		assertTrue(sessionManager.executeCommand(setOwner("later"), laterRun).isSuccess());
+
+		sessionManager.cleanup(ranBefore);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId),
+				"cleanup with a config holding the released session unregistered the later run");
+		sessionManager.cleanup(neverRan);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId),
+				"cleanup with a config holding no session unregistered the later run");
+		assertTrue(sessionManager.executeCommand(readOwner(), laterRun).getOutput().contains("owner=later"),
+				"the session of the later run was stopped");
+	}
+
+	/**
+	 * Cleanup with a released config still stops and unregisters the session that the
+	 * config itself holds.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void cleanupWithAReleasedConfigStillStopsItsOwnSession() throws Exception {
+		sessionManager = createSessionManager();
+		List<ProcessHandle> shellsBefore = ProcessHandle.current().children().toList();
+		ShellSessionManager.prepareForRelease(config);
+		ShellSessionManager.releaseSession(config);
+		sessionManager.initialize(config);
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId));
+		List<ProcessHandle> shells = ProcessHandle.current()
+			.children()
+			.filter(shell -> !shellsBefore.contains(shell))
+			.toList();
+		assertEquals(1, shells.size(), "shells started by initialize");
+
+		sessionManager.cleanup(config);
+
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+		assertNull(config.context().get(SESSION_INSTANCE_CONTEXT_KEY));
+		shells.get(0).onExit().get(10, TimeUnit.SECONDS);
+	}
+
+	/**
+	 * A session whose startup fails is never published, so cleanup cannot find it. The
+	 * shutdown commands must still run on it before it is closed, to remove what the
+	 * startup commands that succeeded created.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	void failedStartupStillRunsTheShutdownCommands() throws Exception {
+		boolean windows = isWindows();
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(10000)
+				.startupTimeout(10000)
+				.terminationTimeout(5000)
+				.addStartupCommand(windows ? "New-Item -ItemType File resource | Out-Null" : "touch resource")
+				// Fails with a non-zero exit code but leaves the shell running.
+				.addStartupCommand(windows ? "cmd.exe /c \"exit /b 3\"" : "false")
+				// Moving the resource aside shows both that it was created and that this ran.
+				.addShutdownCommand(windows ? "Move-Item resource released" : "mv resource released")
+				.build();
+		long shellsBefore = liveChildProcesses();
+
+		assertThrows(RuntimeException.class, () -> sessionManager.initialize(config));
+
+		assertTrue(Files.exists(tempDir.resolve("released")), "shutdown command did not run");
+		assertFalse(Files.exists(tempDir.resolve("resource")), "resource left behind");
+		assertNull(config.context().get(SESSION_INSTANCE_CONTEXT_KEY), "failed session published in the context");
+		assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "failed session published in the registry");
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (liveChildProcesses() > shellsBefore && System.nanoTime() < deadline) {
+			Thread.sleep(50);
+		}
+		assertEquals(shellsBefore, liveChildProcesses(), "shells left after the failed startup");
+	}
+
+	/**
+	 * A call of a released run can pass the release check of executeCommand just before
+	 * the release, and reach the start lock of the thread only once a later run on the
+	 * same threadId holds it to start its shell. Rejecting the late call must leave that
+	 * lock to the later run: its calls waiting for the start run in the session it starts.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	// The startup gate of this test has only been exercised on Windows.
+	@EnabledOnOs(OS.WINDOWS)
+	void lateCallRejectedAtTheStartLockOfALaterRunLeavesTheLockToThatRun() throws Exception {
+		try (ServerSocket gate = openGate()) {
+			sessionManager = gatedBuilder(gate).commandTimeout(10000).addStartupCommand(setOwner("later")).build();
+			RunnableConfig releasedRun = config;
+			ShellSessionManager.prepareForRelease(releasedRun);
+			RunnableConfig laterRun = RunnableConfig.builder().threadId(threadId).build();
+			config = laterRun; // tearDown stops the session of the later run
+
+			Running<ShellSessionManager.CommandResult> starter = startCall("starter", readOwner(),
+					RunnableConfig.builder(laterRun).build());
+			try (Socket startup = gate.accept()) {
+				// The starter holds the start lock until its startup command passes the gate.
+				// The late call queues for the lock between two calls of the later run, so
+				// that waking the waiters in arrival order or in reverse lets it in before one.
+				Running<ShellSessionManager.CommandResult> waitingFirst = startCall("waiting-first", readOwner(),
+						RunnableConfig.builder(laterRun).build());
+				awaitBlockedBy(waitingFirst, starter);
+				Running<ShellSessionManager.CommandResult> lateCall = startCall("late-call", setOwner("released"),
+						RunnableConfig.builder(releasedRun).build());
+				awaitBlockedBy(lateCall, starter);
+				Running<ShellSessionManager.CommandResult> waitingLast = startCall("waiting-last", readOwner(),
+						RunnableConfig.builder(laterRun).build());
+				awaitBlockedBy(waitingLast, starter);
+
+				// The release of the late call's run came after the call passed the release
+				// check and before the later run took the lock, so its lookup of the threadId
+				// found nothing to stop. Only the flag of that release is set here, through a
+				// copy of the config without the threadId: the lookup would now find the start
+				// of the later run.
+				ShellSessionManager.releaseSession(RunnableConfig.builder(releasedRun).threadId(null).build());
+				passGate(startup);
+
+				assertTrue(resultOf(starter).getOutput().contains("owner=later"));
+				assertTrue(resultOf(waitingFirst).getOutput().contains("owner=later"),
+						"a call of the later run did not run in the session of its start");
+				assertTrue(resultOf(waitingLast).getOutput().contains("owner=later"),
+						"a call of the later run did not run in the session of its start");
+				ExecutionException failure = assertThrows(ExecutionException.class,
+						() -> lateCall.result().get(30, TimeUnit.SECONDS));
+				assertInstanceOf(IllegalStateException.class, failure.getCause(), "the late call must fail");
+				assertTrue(failure.getCause().getMessage().contains("was released"), failure.getCause().getMessage());
+			}
+		}
+		assertTrue(ShellSessionManager.isSessionInRegistry(threadId), "the session of the later run was unregistered");
+	}
+
+	/**
+	 * A late call can also wait for the start lock of a start of its own run that the
+	 * release waits for too. The call fails, and the release stops the session that the
+	 * start publishes, whichever of the two gets the lock first.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	// The startup gate of this test has only been exercised on Windows.
+	@EnabledOnOs(OS.WINDOWS)
+	void lateCallWaitingForAStartOfItsOwnRunFailsAndTheReleaseStopsTheSession() throws Exception {
+		List<ProcessHandle> shellsBefore = ProcessHandle.current().children().toList();
+		RunnableConfig run = config;
+		config = null; // The release stops the session; prevent tearDown cleanup
+		try (ServerSocket gate = openGate()) {
+			sessionManager = gatedBuilder(gate).commandTimeout(3000).build();
+			ShellSessionManager.prepareForRelease(run);
+
+			Running<ShellSessionManager.CommandResult> starter = startCall("starter", "echo hi",
+					RunnableConfig.builder(run).build());
+			try (Socket startup = gate.accept()) {
+				List<ProcessHandle> shells = ProcessHandle.current()
+					.children()
+					.filter(shell -> !shellsBefore.contains(shell))
+					.toList();
+				assertEquals(1, shells.size(), "shells started for the thread");
+				Running<ShellSessionManager.CommandResult> lateCall = startCall("late-call", "echo hi",
+						RunnableConfig.builder(run).build());
+				awaitBlockedBy(lateCall, starter);
+				// The release sets the flag of the run, finds the start in flight and waits for it.
+				Running<Void> release = startOnThread("release", () -> {
+					ShellSessionManager.releaseSession(run);
+					return null;
+				});
+				awaitBlockedBy(release, starter);
+				passGate(startup);
+
+				resultOf(release);
+				ExecutionException failure = assertThrows(ExecutionException.class,
+						() -> lateCall.result().get(30, TimeUnit.SECONDS));
+				assertInstanceOf(IllegalStateException.class, failure.getCause(), "the late call must fail");
+				try {
+					starter.result().get(30, TimeUnit.SECONDS);
+				}
+				catch (ExecutionException e) {
+					// The session may be stopped before the command runs on it.
+				}
+				assertFalse(ShellSessionManager.isSessionInRegistry(threadId), "session registered after release");
+				shells.get(0).onExit().get(10, TimeUnit.SECONDS);
+			}
+		}
+	}
+
+	/**
+	 * A session manager whose first startup command waits at the gate, so that the call
+	 * starting the session holds the start lock of the thread until the test passes it.
+	 */
+	private ShellSessionManager.Builder gatedBuilder(ServerSocket gate) {
+		ShellSessionManager.Builder builder = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.startupTimeout(30000)
+				.terminationTimeout(5000)
+				.addStartupCommand(awaitGate(gate.getLocalPort()));
+		if (!isWindows()) {
+			// The gate command reads from /dev/tcp, which bash provides and zsh does not.
+			builder.shellCommand(List.of("/bin/bash"));
+		}
+		return builder;
+	}
+
+	private static ServerSocket openGate() throws IOException {
+		ServerSocket gate = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+		gate.setSoTimeout(30000);
+		return gate;
+	}
+
+	/** A command that waits until the test writes a byte to the connection it opens to the gate. */
+	private static String awaitGate(int port) {
+		return isWindows()
+				? "$gate = New-Object System.Net.Sockets.TcpClient('127.0.0.1', " + port + "); "
+						+ "[void]$gate.GetStream().ReadByte(); $gate.Close()"
+				: "read -r -n 1 _ < /dev/tcp/127.0.0.1/" + port;
+	}
+
+	private static void passGate(Socket startup) throws IOException {
+		startup.getOutputStream().write('g');
+		startup.getOutputStream().flush();
+	}
+
+	/** Work running on a thread of its own, so that the test can see it wait for a lock. */
+	private record Running<T>(Thread thread, FutureTask<T> result) {
+	}
+
+	private static <T> Running<T> startOnThread(String name, Callable<T> work) {
+		FutureTask<T> result = new FutureTask<>(work);
+		Thread thread = new Thread(result, name);
+		thread.setDaemon(true);
+		thread.start();
+		return new Running<>(thread, result);
+	}
+
+	private Running<ShellSessionManager.CommandResult> startCall(String name, String command,
+			RunnableConfig callConfig) {
+		ShellSessionManager manager = sessionManager;
+		return startOnThread(name, () -> manager.executeCommand(command, callConfig));
+	}
+
+	/** Waits until the waiter is blocked on a monitor that the owner holds. */
+	private static void awaitBlockedBy(Running<?> waiter, Running<?> owner) {
+		ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (true) {
+			if (waiter.thread().getState() == Thread.State.BLOCKED) {
+				ThreadInfo info = threads.getThreadInfo(waiter.thread().getId());
+				if (info != null && info.getLockOwnerId() == owner.thread().getId()) {
+					return;
+				}
+			}
+			assertFalse(waiter.result().isDone(), () -> waiter.thread().getName() + " ended instead of waiting");
+			assertTrue(System.nanoTime() < deadline,
+					() -> waiter.thread().getName() + " did not wait for a lock of " + owner.thread().getName());
+			Thread.onSpinWait();
+		}
+	}
+
+	private static <T> T resultOf(Running<T> running) throws Exception {
+		try {
+			return running.result().get(30, TimeUnit.SECONDS);
+		}
+		catch (ExecutionException e) {
+			throw new AssertionError(running.thread().getName() + " failed: " + e.getCause(), e.getCause());
+		}
+	}
+
+	private static boolean isWindows() {
+		return System.getProperty("os.name").toLowerCase().contains("win");
+	}
+
+	/** A command that marks the shell it runs in, to tell whose session ran it. */
+	private static String setOwner(String owner) {
+		return isWindows() ? "$env:LC_OWNER = '" + owner + "'" : "export LC_OWNER=" + owner;
+	}
+
+	private static String readOwner() {
+		return isWindows() ? "Write-Output \"owner=$env:LC_OWNER\"" : "echo \"owner=$LC_OWNER\"";
+	}
+
+	private static void awaitFile(Path file) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (!Files.exists(file) && System.nanoTime() < deadline) {
+			Thread.sleep(20);
+		}
+		assertTrue(Files.exists(file), () -> file + " was not created");
+	}
+
+	private static long liveChildProcesses() {
+		return ProcessHandle.current().children().filter(ProcessHandle::isAlive).count();
 	}
 
 	/**
