@@ -22,17 +22,25 @@ spring-ai-alibaba/
 ├── spring-ai-alibaba-agent-framework/ # Multi-agent framework (Sequential, Parallel, Routing, etc.)
 ├── spring-ai-alibaba-graph-core/      # Runtime providing persistence, workflow orchestration, state mgmt
 ├── spring-ai-alibaba-studio/          # Embedded UI for debugging agents visually
-├── spring-ai-alibaba-admin/           # One-stop Agent platform (visual dev, observability, MCP mgmt)
+├── spring-ai-alibaba-sandbox/         # Sandbox tools for agents (AgentScope Runtime)
+├── spring-ai-alibaba-admin/           # One-stop Agent platform (visual dev, observability, MCP mgmt) (built separately, not in the root Maven reactor)
 ├── spring-ai-alibaba-bom/             # Bill of Materials for dependency management
 ├── spring-boot-starters/              # Spring Boot Starters
-│   ├── spring-ai-alibaba-starter-a2a-nacos/     # Nacos A2A communication
-│   ├── spring-ai-alibaba-starter-builtin-nodes/ # Built-in workflow nodes
-│   ├── spring-ai-alibaba-starter-config-nacos/  # Dynamic config with Nacos
+│   ├── spring-ai-alibaba-starter-a2a-nacos/         # Nacos A2A communication
+│   ├── spring-ai-alibaba-starter-agentscope/        # AgentScope agent integration
+│   ├── spring-ai-alibaba-starter-builtin-nodes/     # Built-in workflow nodes
+│   ├── spring-ai-alibaba-starter-config-nacos/      # Dynamic config with Nacos
 │   └── spring-ai-alibaba-starter-graph-observation/ # Observability
 ├── examples/                          # Example applications
+│   ├── agentscope/                    # AgentScope examples
+│   ├── bailian-rag/                   # Bailian RAG example
 │   ├── chatbot/                       # Chatbot example
 │   ├── deepresearch/                  # Deep research agent example
-│   └── documentation/                 # Documentation examples
+│   ├── documentation/                 # Documentation examples
+│   ├── graphengineering/              # Graph engineering examples
+│   ├── multiagent-patterns/           # Multi-agent pattern examples
+│   ├── multimodal/                    # Multimodal examples
+│   └── voice-agent/                   # Voice agent example
 ├── tools/                             # Build and linting tools
 └── docs/                              # Documentation
 ```
@@ -76,7 +84,7 @@ make licenses-check
 
 ### Technology Stack
 
-- **Framework**: Spring Boot 3.5.x, Spring AI 1.1.x
+- **Framework**: Spring Boot 4.2.x, Spring AI 2.1.x (root Maven reactor; `spring-ai-alibaba-admin` is built separately on Spring Boot 3.3.x, Spring AI 1.1.x)
 - **Cloud Integration**: Alibaba Cloud DashScope, Nacos (Service Discovery & Config)
 - **Observability**: Spring Cloud Observation (Micrometer/OpenTelemetry)
 
@@ -89,11 +97,12 @@ make licenses-check
 - **Java 17** features are encouraged (records, switch expressions, text blocks).
 - Avoid `System.out.println` - use SLF4J logging.
 - Use `final` for local variables and parameters where appropriate.
-- Use Lombok annotations (`@Data`, `@Slf4j`, etc.) to reduce boilerplate.
+- Do not add Lombok to the core modules (graph-core, agent-framework, starters); it is only used in `spring-ai-alibaba-admin`.
 
 ### Linting & Formatting
 
 The project uses `make` for linting tasks:
+- `make checkstyle-check`: Runs Checkstyle using `tools/src/checkstyle/checkstyle.xml` (also executed during the Maven `validate` phase).
 - `make codespell`: Checks for spelling errors.
 - `make yaml-lint`: Checks YAML file formatting.
 - `make licenses-check`: Verifies license headers.
@@ -138,7 +147,7 @@ The project uses `make` for linting tasks:
 ## Tips for AI Assistants
 
 1.  **JDK Version**: Project targets JDK 17. Use appropriate language features.
-2.  **Spring Boot**: Uses Spring Boot 3.x. Be aware of `jakarta.*` namespace vs `javax.*`.
+2.  **Spring Boot**: Uses Spring Boot 4.x (`spring-ai-alibaba-admin` is still on 3.x). Be aware of `jakarta.*` namespace vs `javax.*`.
 3.  **Dependencies**: Check `spring-ai-alibaba-bom` or parent pom for version management.
 4.  **Makefile**: Use the Makefile in the root for project maintenance tasks (linting, license checks).
 5.  **Structure**: When adding new features, prefer creating or updating modules within `spring-ai-alibaba-agent-framework` or `spring-boot-starters` depending on the scope.
