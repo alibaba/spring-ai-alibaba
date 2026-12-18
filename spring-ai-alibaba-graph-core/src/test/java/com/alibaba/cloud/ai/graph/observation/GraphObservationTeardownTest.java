@@ -55,6 +55,8 @@ class GraphObservationTeardownTest {
 
 	private static final String NODE_METER = "spring.ai.alibaba.graph.node";
 
+	private static final String NODE_NAME_TAG = "spring.ai.alibaba.graph.node.name";
+
 	private static final String NODE_SUCCESS_TAG = "spring.ai.alibaba.graph.node.success";
 
 	private static final String NODE_DURATION_METER = "spring.ai.alibaba.graph.node.duration";
@@ -174,6 +176,54 @@ class GraphObservationTeardownTest {
 				"a late notification must release the execution it was waiting for");
 		assertEquals(scopes.opened.get(), scopes.closed.get(),
 				"an execution dropped by the bound must not leave an open scope behind");
+	}
+
+	@Test
+	void evictingAFinishedExecutionDoesNotDropAnActiveOneWithTheSameId() {
+		SimpleMeterRegistry meters = new SimpleMeterRegistry();
+		ObservationRegistry registry = ObservationRegistry.create();
+		registry.observationConfig()
+			.observationHandler(new GraphNodeObservationHandler(meters))
+			.observationHandler(new GraphObservationHandler(meters));
+
+		GraphObservationLifecycleListener listener = new GraphObservationLifecycleListener(registry);
+		Map<String, Object> reusedState = Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "reused-execution");
+
+		// The first execution ends with a node still unreported, so its context waits in the
+		// finished queue under the reused id.
+		listener.onStart(START, reusedState, null);
+		listener.before("nodeA", reusedState, null, System.currentTimeMillis());
+		listener.onComplete(END, reusedState, null);
+
+		// A later run carries the same execution id and replaces the context.
+		listener.onStart(START, reusedState, null);
+
+		// Drive enough other finished executions through the queue to evict the stale entry.
+		for (int i = 0; i < 40; i++) {
+			Map<String, Object> state = Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "filler-" + i);
+			listener.onStart(START, state, null);
+			listener.before("nodeA", state, null, System.currentTimeMillis());
+			listener.onComplete(END, state, null);
+		}
+
+		// The active context survived the eviction, so the node and the graph of the
+		// reused id are still observed.
+		double graphsBefore = counterCount(meters, GRAPH_METER, GRAPH_SUCCESS_TAG, "true");
+		listener.before("nodeB", reusedState, null, System.currentTimeMillis());
+		listener.after("nodeB", reusedState, null, System.currentTimeMillis());
+		listener.onComplete(END, reusedState, null);
+
+		Counter nodeB = meters.find(NODE_METER).tag(NODE_NAME_TAG, "nodeB").tag(NODE_SUCCESS_TAG, "true").counter();
+		assertEquals(1.0, nodeB == null ? 0.0 : nodeB.count(),
+				"the active execution sharing the evicted id must keep recording its nodes");
+		assertEquals(graphsBefore + 1, counterCount(meters, GRAPH_METER, GRAPH_SUCCESS_TAG, "true"),
+				"the active execution sharing the evicted id must still finish its graph observation");
+
+		// Report the nodes the filler executions still owe so their contexts are released.
+		for (int i = 0; i < 40; i++) {
+			listener.onNodeError("nodeA", Map.of(GraphLifecycleListener.EXECUTION_ID_KEY, "filler-" + i),
+					new IllegalStateException("reported late"), null);
+		}
 	}
 
 	/** Counts the scopes the listener opens and closes, which the registry reports to handlers. */

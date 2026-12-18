@@ -60,7 +60,7 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 	 */
 	private static final int MAX_FINISHED_EXECUTIONS = 32;
 
-	private static final Deque<String> FINISHED_EXECUTIONS = new ConcurrentLinkedDeque<>();
+	private static final Deque<GraphObservationContext> FINISHED_EXECUTIONS = new ConcurrentLinkedDeque<>();
 
 	private final ObservationRegistry observationRegistry;
 
@@ -69,19 +69,21 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 	}
 
 	public static class GraphObservationContext {
+		final String executionId;
 		final Observation graphObservation;
 		final Map<String, Observation> nodeObservations = new ConcurrentHashMap<>();
 		final Map<String, Observation.Scope> nodeScopes = new ConcurrentHashMap<>();
 		final AtomicBoolean graphFinished = new AtomicBoolean(false);
 
-		public GraphObservationContext(Observation graphObservation) {
+		public GraphObservationContext(String executionId, Observation graphObservation) {
+			this.executionId = executionId;
 			this.graphObservation = graphObservation;
 		}
 	}
 
 	public static void register(String executionId, Observation graphObservation) {
 		if (executionId != null && graphObservation != null) {
-			CONTEXTS.put(executionId, new GraphObservationContext(graphObservation));
+			CONTEXTS.put(executionId, new GraphObservationContext(executionId, graphObservation));
 		}
 	}
 
@@ -109,21 +111,21 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 		// finished executions wait that way: a notification that never arrives, such as one
 		// addressed to a stream child id instead of the node that opened the observation,
 		// must not pin the context and the graph state it holds forever.
-		if (!FINISHED_EXECUTIONS.contains(executionId)) {
-			FINISHED_EXECUTIONS.addLast(executionId);
+		if (!FINISHED_EXECUTIONS.contains(ctx)) {
+			FINISHED_EXECUTIONS.addLast(ctx);
 		}
 		while (FINISHED_EXECUTIONS.size() > MAX_FINISHED_EXECUTIONS) {
-			String oldest = FINISHED_EXECUTIONS.pollFirst();
-			if (oldest == null) {
+			GraphObservationContext evicted = FINISHED_EXECUTIONS.pollFirst();
+			if (evicted == null) {
 				break;
 			}
-			GraphObservationContext evicted = CONTEXTS.remove(oldest);
-			if (evicted != null) {
-				// The callbacks still to come look the execution up by id, so they will not
-				// find an evicted context. Close its scopes here, otherwise the thread that
-				// opened them keeps the observation and the graph state it holds.
-				closeScopes(evicted);
-			}
+			// Remove by identity: a newer execution may have reused the same id and
+			// replaced the context, and evicting the stale entry must not drop the active
+			// one. The callbacks still to come look the execution up by id, so they will
+			// not find an evicted context. Close its scopes here, otherwise the thread that
+			// opened them keeps the observation and the graph state it holds.
+			CONTEXTS.remove(evicted.executionId, evicted);
+			closeScopes(evicted);
 		}
 	}
 
@@ -134,7 +136,7 @@ public class GraphObservationLifecycleListener implements GraphLifecycleListener
 		if (!CONTEXTS.remove(executionId, ctx)) {
 			return false;
 		}
-		FINISHED_EXECUTIONS.remove(executionId);
+		FINISHED_EXECUTIONS.remove(ctx);
 		closeScopes(ctx);
 		return true;
 	}
