@@ -287,10 +287,10 @@ class RunEventTest {
 		var graph = new StateGraph()
 			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
 					Flux.range(0, 20).map(index -> reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
-			.addNode("loser", (state, run) -> completedFuture(Map.of("answer", Flux.defer(() -> {
-				loserStarted.countDown();
-				return Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never().doOnCancel(loserCancelled::countDown));
-			}))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never()
+						.doOnCancel(loserCancelled::countDown)
+						.doOnRequest(demand -> loserStarted.countDown())))))
 			.addEdge(START, "winner").addEdge(START, "loser")
 			.addEdge("winner", END).addEdge("loser", END).compile();
 		var config = RunnableConfig.builder(runConfig()).defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
