@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -133,7 +134,10 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 					: "Tool call failed after " + maxAttempts + " attempts: " + lastException.getMessage();
 
 			log.error("Tool '{}' failed after {} attempts: {}", toolName, maxAttempts, lastException.getMessage());
-			return ToolCallResponse.of(request.getToolCallId(), request.getToolName(), errorMessage);
+			// Preserve the formatted text without adding the "Error: " prefix from ToolCallResponse.error().
+			Map<String, Object> metadata = errorMessage == null ? Map.of("error", true)
+					: Map.of("error", true, "errorMessage", errorMessage);
+			return new ToolCallResponse(errorMessage, request.getToolName(), request.getToolCallId(), "error", metadata);
 		}
 	}
 
