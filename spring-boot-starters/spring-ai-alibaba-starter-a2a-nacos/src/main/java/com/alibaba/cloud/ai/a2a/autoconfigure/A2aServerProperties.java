@@ -67,7 +67,7 @@ public class A2aServerProperties implements EnvironmentAware {
 			}
 		}
 		if (null == this.getPort()) {
-			String portFromServerPort = environment.resolvePlaceholders("${server.port:}");
+			String portFromServerPort = environment.resolvePlaceholders("${server.port:8080}");
 			if (StringUtils.hasLength(portFromServerPort)) {
 				setPort(Integer.parseInt(portFromServerPort));
 			}

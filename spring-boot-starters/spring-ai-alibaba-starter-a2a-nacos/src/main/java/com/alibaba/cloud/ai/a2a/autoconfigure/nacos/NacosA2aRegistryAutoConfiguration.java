@@ -18,12 +18,15 @@ package com.alibaba.cloud.ai.a2a.autoconfigure.nacos;
 
 import com.alibaba.cloud.ai.a2a.autoconfigure.A2aServerProperties;
 import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerAgentCardAutoConfiguration;
+import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerMultiAgentAutoConfiguration;
 import com.alibaba.cloud.ai.a2a.autoconfigure.server.A2aServerRegistryAutoConfiguration;
+import com.alibaba.cloud.ai.a2a.core.route.MultiAgentRequestRouter;
 import com.alibaba.cloud.ai.a2a.registry.nacos.properties.NacosA2aProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.register.NacosA2aRegistryProperties;
 import com.alibaba.cloud.ai.a2a.registry.nacos.register.NacosAgentRegistry;
 import com.alibaba.cloud.ai.a2a.registry.nacos.service.NacosA2aOperationService;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -41,8 +44,7 @@ import com.alibaba.nacos.api.exception.NacosException;
  * @author xiweng.yy
  */
 @ConditionalOnClass({ A2aServerAgentCardAutoConfiguration.class, A2aServerRegistryAutoConfiguration.class })
-@AutoConfiguration(after = A2aServerAgentCardAutoConfiguration.class,
-		before = { A2aServerRegistryAutoConfiguration.class })
+@AutoConfiguration(before = { A2aServerMultiAgentAutoConfiguration.class, A2aServerRegistryAutoConfiguration.class })
 @EnableConfigurationProperties({ NacosA2aProperties.class, NacosA2aRegistryProperties.class })
 @ConditionalOnProperty(prefix = NacosA2aRegistryProperties.PREFIX, value = ".enabled", havingValue = "true",
 		matchIfMissing = true)
@@ -57,9 +59,12 @@ public class NacosA2aRegistryAutoConfiguration {
 	@Bean
 	public NacosA2aOperationService nacosA2aOperationService(A2aService a2aService,
 			NacosA2aProperties nacosA2aProperties, A2aServerProperties a2aServerProperties,
-			NacosA2aRegistryProperties nacosA2aRegistryProperties) {
+			NacosA2aRegistryProperties nacosA2aRegistryProperties,
+			ObjectProvider<MultiAgentRequestRouter> multiAgentRequestRouter) {
+		// The single-agent router on messageUrl is only created when no multi-agent router
+		// exists, so the same bean decides which local path is registered.
 		return new NacosA2aOperationService(a2aService, nacosA2aProperties, a2aServerProperties,
-				nacosA2aRegistryProperties);
+				nacosA2aRegistryProperties, multiAgentRequestRouter.getIfAvailable());
 	}
 
 	@Bean
