@@ -63,8 +63,8 @@ public class DefaultGraphObservationConvention implements GraphObservationConven
 	@Override
 	@Nullable
 	public String getContextualName(GraphObservationContext context) {
-		if (StringUtils.hasText(context.getName())) {
-			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getName());
+		if (StringUtils.hasText(context.getGraphName())) {
+			return "%s.%s".formatted(DEFAULT_OPERATION_NAME, context.getGraphName());
 		}
 		return DEFAULT_OPERATION_NAME;
 	}

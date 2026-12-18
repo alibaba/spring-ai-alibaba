@@ -28,6 +28,24 @@ public class GraphNodeObservationContext extends Observation.Context {
 
 	private final String event;
 
+	private boolean cancelled;
+
+	/**
+	 * Marks the node as cancelled. A cancelled node never completed, so the observation
+	 * must not be accounted for as a success or as a failure.
+	 */
+	public void markCancelled() {
+		this.cancelled = true;
+	}
+
+	/**
+	 * Whether the node was cancelled before it completed.
+	 * @return true when the node was cancelled
+	 */
+	public boolean isCancelled() {
+		return this.cancelled;
+	}
+
 	/**
 	 * Constructs a new GraphNodeObservationContext with the specified parameters.
 	 * @param nodeName the name of the graph node being observed
@@ -43,15 +61,6 @@ public class GraphNodeObservationContext extends Observation.Context {
 	 * @return the node name
 	 */
 	public String getNodeName() {
-		return this.nodeName;
-	}
-
-	/**
-	 * Gets the name for observation context.
-	 * @return the node name
-	 */
-	@Override
-	public String getName() {
 		return this.nodeName;
 	}
 

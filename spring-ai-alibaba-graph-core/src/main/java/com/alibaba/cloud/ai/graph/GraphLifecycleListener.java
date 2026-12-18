@@ -76,6 +76,30 @@ public interface GraphLifecycleListener {
 	}
 
 	/**
+	 * Callback triggered when a single node fails. This is not the same as
+	 * {@link #onError}: a node can fail while the graph keeps running, for example when
+	 * one branch of an {@code ANY_OF} parallel step is absorbed by the aggregation.
+	 * 
+	 * @param nodeId The unique identifier of the failed node.
+	 * @param state  The state of the graph at the time of the failure.
+	 * @param ex     The exception thrown by the node.
+	 * @param config The configuration associated with the runnable task.
+	 */
+	default void onNodeError(String nodeId, Map<String, Object> state, Throwable ex, RunnableConfig config) {
+	}
+
+	/**
+	 * Callback triggered when a single node is cancelled. A parallel branch is cancelled
+	 * when the aggregation already picked another branch, so the node neither completed
+	 * nor failed and must not be accounted for as either.
+	 * @param nodeId The unique identifier of the cancelled node.
+	 * @param state  The state of the graph at the time of the cancellation.
+	 * @param config The configuration associated with the runnable task.
+	 */
+	default void onNodeCancelled(String nodeId, Map<String, Object> state, RunnableConfig config) {
+	}
+
+	/**
 	 * Callback triggered when a node completes its execution successfully.
 	 * 
 	 * @param nodeId The unique identifier of the completed node.

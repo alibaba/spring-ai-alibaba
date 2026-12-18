@@ -38,7 +38,22 @@ public enum SpringAiAlibabaObservationMetricNames {
 	/**
 	 * Metric name for graph edge operations.
 	 */
-	GRAPH_EDGE("spring.ai.alibaba.graph.edge");
+	GRAPH_EDGE("spring.ai.alibaba.graph.edge"),
+
+	/**
+	 * Metric name for the time spent in a whole graph execution.
+	 */
+	GRAPH_DURATION("spring.ai.alibaba.graph.duration"),
+
+	/**
+	 * Metric name for the time spent in a single graph node execution.
+	 */
+	GRAPH_NODE_DURATION("spring.ai.alibaba.graph.node.duration"),
+
+	/**
+	 * Metric name for the time spent in a single graph edge execution.
+	 */
+	GRAPH_EDGE_DURATION("spring.ai.alibaba.graph.edge.duration");
 
 	private final String value;
 
