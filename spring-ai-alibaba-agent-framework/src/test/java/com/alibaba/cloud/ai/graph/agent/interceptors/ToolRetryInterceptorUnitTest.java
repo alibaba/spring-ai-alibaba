@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +56,29 @@ class ToolRetryInterceptorUnitTest {
 		});
 		assertEquals(3, calls.get());
 		assertTrue(response.getResult().contains("3 attempts"));
+		assertTrue(response.isError());
+		assertTrue(response.toToolResultPart().isError());
+	}
+
+	@Test
+	void exhaustedErrorResponsesKeepCustomMessageAndErrorFlag() {
+		ToolRetryInterceptor interceptor = builder(2).errorFormatter(e -> "Please try again later").build();
+		ToolCallResponse response = interceptor.interceptToolCall(request(),
+				r -> ToolCallResponse.error(r.getToolCallId(), r.getToolName(), "unavailable"));
+
+		assertEquals("Please try again later", response.getResult());
+		assertEquals(response.getResult(), response.getMetadata().get("errorMessage"));
+		assertTrue(response.isError());
+		assertTrue(response.toToolResultPart().isError());
+	}
+
+	@Test
+	void retainsErrorFlagWhenFormatterReturnsNull() {
+		ToolCallResponse response = builder(1).errorFormatter(e -> null).build().interceptToolCall(request(), r -> {
+			throw new RuntimeException("boom");
+		});
+		assertTrue(response.isError());
+		assertNull(response.getResult());
 	}
 
 	@Test
