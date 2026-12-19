@@ -103,11 +103,20 @@ public class ContextEditingInterceptor extends ModelInterceptor {
 			return handler.call(request);
 		}
 
-		int target = clearAtLeast > 0 ? clearAtLeast : tokens - trigger;
+		boolean automatic = clearAtLeast <= 0;
+		int target = automatic ? tokens - trigger : clearAtLeast;
 		int clearedTokens = 0;
 		for (ClearableToolMessage candidate : candidates) {
+			int cleared = candidate.estimatedTokens();
+			if (automatic) {
+				// Only the net reduction counts towards bringing the context back below the trigger.
+				cleared -= tokenCounter.countTokens(List.of(candidate.replacement()));
+				if (cleared <= 0) {
+					continue;
+				}
+			}
 			messages.set(candidate.index(), candidate.replacement());
-			clearedTokens += candidate.estimatedTokens();
+			clearedTokens += cleared;
 			if (clearedTokens >= target) {
 				break;
 			}
