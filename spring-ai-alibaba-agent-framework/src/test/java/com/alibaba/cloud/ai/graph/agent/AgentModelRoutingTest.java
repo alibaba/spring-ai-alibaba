@@ -129,6 +129,73 @@ class AgentModelRoutingTest {
 		assertThat(requests).hasValue(3);
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void skipsFallbackWithoutOwnBudgetAfterProviderRejectsContext(boolean stream) throws Exception {
+		var rejected = new IllegalArgumentException("provider context length exceeded");
+		var primaryCalls = new AtomicInteger();
+		var primary = new StubModel(ChatOptions.builder().build(), prompt -> {
+			primaryCalls.incrementAndGet();
+			throw rejected;
+		});
+		var unbudgetedCalls = new AtomicInteger();
+		var unbudgeted = new StubModel(ChatOptions.builder().build(), prompt -> {
+			unbudgetedCalls.incrementAndGet();
+			return answer("unbudgeted");
+		});
+		var budgetedCalls = new AtomicInteger();
+		var budgeted = new StubModel(ChatOptions.builder().build(), prompt -> {
+			budgetedCalls.incrementAndGet();
+			return answer("budgeted");
+		});
+		var fallback = ModelFallbackInterceptor.builder()
+			.addFallbackModel(unbudgeted)
+			.addFallbackModel(budgeted, capacity(3_000, 0, 100))
+			.build();
+		var primaryPolicy = ContextWindowPolicy.builder(1_000)
+			.inputOverflowDetector(error -> error == rejected)
+			.build();
+		var client = ChatClient.builder(primary).defaultAdvisors(new BaseAdvisor() {
+			@Override
+			public String getName() {
+				return "reply-style";
+			}
+
+			@Override
+			public ChatClientRequest before(ChatClientRequest request, AdvisorChain chain) {
+				var messages = new ArrayList<>(request.prompt().getInstructions());
+				messages.add(0, new SystemMessage("reply succinctly"));
+				return new ChatClientRequest(new Prompt(messages, request.prompt().getOptions()), request.context());
+			}
+
+			@Override
+			public ChatClientResponse after(ChatClientResponse response, AdvisorChain chain) {
+				return response;
+			}
+
+			@Override
+			public int getOrder() {
+				return 0;
+			}
+		}).build();
+		var agent = ReactAgent.builder().name("routing").chatClient(client)
+			.contextWindowPolicy(primaryPolicy).interceptors(fallback).build();
+
+		if (stream) {
+			var last = agent.stream("short question").blockLast(TIMEOUT);
+			assertThat(last).isNotNull();
+			assertThat(unbudgetedCalls).hasValue(0);
+			assertThat(last.state().<List<Message>>value("messages").orElseThrow())
+				.extracting(Message::getText).contains("budgeted");
+		}
+		else {
+			assertThat(agent.call("short question").getText()).isEqualTo("budgeted");
+		}
+		assertThat(primaryCalls).hasValue(1);
+		assertThat(unbudgetedCalls).hasValue(0);
+		assertThat(budgetedCalls).hasValue(1);
+	}
+
 	@Test
 	void reroutesAnOrdinaryStreamingFailureBeforeOutput() throws Exception {
 		var primary = new StubModel(ChatOptions.builder().build(), prompt -> {
