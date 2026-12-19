@@ -92,7 +92,7 @@ class SecOpsHitlExampleTest {
 		assertThat(paused.toolFeedbacks()).extracting(ToolFeedback::getName).containsExactly("blockIpFirewall");
 		assertThat(tools.firewallBlockCount()).isZero();
 
-		RunnableConfig approvedConfig = SecOpsHitlExample.reviewFirst(config, paused, FeedbackResult.APPROVED, null,
+		RunnableConfig approvedConfig = SecOpsHitlExample.reviewAll(config, paused, FeedbackResult.APPROVED,
 				"Confirmed malicious scanner");
 		var resumed = agent.invokeAndGetOutput("", approvedConfig).orElseThrow();
 
@@ -114,7 +114,7 @@ class SecOpsHitlExampleTest {
 		assertThat(pausedOutput).isInstanceOf(InterruptionMetadata.class);
 		InterruptionMetadata paused = (InterruptionMetadata) pausedOutput;
 
-		RunnableConfig rejectedConfig = SecOpsHitlExample.reviewFirst(config, paused, FeedbackResult.REJECTED, null,
+		RunnableConfig rejectedConfig = SecOpsHitlExample.reviewAll(config, paused, FeedbackResult.REJECTED,
 				"Peak traffic window - defer restart");
 		var resumed = agent.invokeAndGetOutput("", rejectedConfig).orElseThrow();
 
@@ -122,6 +122,33 @@ class SecOpsHitlExampleTest {
 		assertThat(tools.podRestartCount()).isZero();
 		assertThat(model.observedResults.get().get(0).toToolResponse().responseData())
 			.contains("rejected by a human");
+	}
+
+	// 多高危调用同回合触发 REVIEW：需为全部待审批调用提交决策后统一恢复执行
+	@Test
+	void multipleHighRiskCallsInOneTurnAllReceiveDecisionsAndResumeCleanly() throws Exception {
+		SecOpsTools tools = new SecOpsTools();
+		ScriptedModel model = new ScriptedModel(
+				toolCall("c1", "blockIpFirewall", "{\"ip\":\"203.0.113.55\",\"reason\":\"SSH brute force\"}"),
+				toolCall("c2", "restartK8sPod", "{\"namespace\":\"prod-app\",\"podName\":\"orders-api-7f9b\"}"));
+		ReactAgent agent = SecOpsHitlExample.buildAgent(model, tools);
+		RunnableConfig config = RunnableConfig.builder().threadId("secops-multi-review").build();
+
+		var pausedOutput = agent.invokeAndGetOutput("Block 203.0.113.55 and restart prod-app/orders-api-7f9b.", config)
+			.orElseThrow();
+		assertThat(pausedOutput).isInstanceOf(InterruptionMetadata.class);
+		InterruptionMetadata paused = (InterruptionMetadata) pausedOutput;
+		assertThat(paused.toolFeedbacks()).extracting(ToolFeedback::getName)
+			.containsExactly("blockIpFirewall", "restartK8sPod");
+
+		RunnableConfig approvedConfig = SecOpsHitlExample.reviewAll(config, paused, FeedbackResult.APPROVED,
+				"Batch approved by oncall");
+		var resumed = agent.invokeAndGetOutput("", approvedConfig).orElseThrow();
+
+		assertThat(resumed).isNotInstanceOf(InterruptionMetadata.class);
+		assertThat(tools.firewallBlockCount()).isEqualTo(1);
+		assertThat(tools.podRestartCount()).isEqualTo(1);
+		assertThat(model.observedResults.get()).hasSize(2);
 	}
 
 	private static AssistantMessage.ToolCall toolCall(String id, String name, String arguments) {

@@ -77,10 +77,10 @@ public final class SecOpsHitlExample {
 			.invokeAndGetOutput("Block malicious scanner IP 203.0.113.55 for brute-force SSH attempts.", config)
 			.orElseThrow();
 
-		// 命中 REVIEW 挂起后，注入人工批准结果并从原 threadId 断点恢复
+		// 命中 REVIEW 挂起后，为全部待审批调用注入人工决策并从原 threadId 断点恢复
 		if (firstOutput instanceof InterruptionMetadata paused) {
 			logger.info("HITL paused for approval: {}", paused.toolFeedbacks());
-			RunnableConfig approvedConfig = reviewFirst(config, paused, FeedbackResult.APPROVED, null,
+			RunnableConfig approvedConfig = reviewAll(config, paused, FeedbackResult.APPROVED,
 					"Verified in SIEM alerts");
 			var resumed = agent.invokeAndGetOutput("", approvedConfig).orElseThrow();
 			logger.info("Resumed after approval: {}", resumed);
@@ -122,21 +122,18 @@ public final class SecOpsHitlExample {
 	}
 
 	/**
-	 * 封装人工审批决策并挂载回原线程的 {@link RunnableConfig}。
+	 * 为挂起中断中的全部待审批工具调用封装人工决策，并挂载回原线程的 {@link RunnableConfig}。
 	 */
-	public static RunnableConfig reviewFirst(RunnableConfig config, InterruptionMetadata paused,
-			FeedbackResult decision, String editedArguments, String comment) {
-		ToolFeedback pending = paused.toolFeedbacks().get(0);
-		ToolFeedback.Builder feedback = ToolFeedback.builder(pending).result(decision);
-		if (editedArguments != null) {
-			feedback.arguments(editedArguments);
-		}
-		if (comment != null) {
-			feedback.description(comment);
-		}
-		InterruptionMetadata resumeMeta = InterruptionMetadata.builder(paused)
-			.toolFeedbacks(List.of(feedback.build()))
-			.build();
+	public static RunnableConfig reviewAll(RunnableConfig config, InterruptionMetadata paused,
+			FeedbackResult decision, String comment) {
+		List<ToolFeedback> feedbacks = paused.toolFeedbacks().stream().map(pending -> {
+			ToolFeedback.Builder builder = ToolFeedback.builder(pending).result(decision);
+			if (comment != null) {
+				builder.description(comment);
+			}
+			return builder.build();
+		}).toList();
+		InterruptionMetadata resumeMeta = InterruptionMetadata.builder(paused).toolFeedbacks(feedbacks).build();
 		return RunnableConfig.builder(config).addHumanFeedback(resumeMeta).build();
 	}
 
