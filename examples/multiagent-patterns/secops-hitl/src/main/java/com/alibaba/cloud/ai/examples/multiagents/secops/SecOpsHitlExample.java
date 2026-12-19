@@ -19,6 +19,8 @@ import java.net.InetAddress;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
@@ -49,6 +51,8 @@ public final class SecOpsHitlExample {
 	private static final ObjectMapper JSON = new ObjectMapper();
 
 	private static final Set<String> PROTECTED_NAMESPACES = Set.of("kube-system", "kube-public", "kube-node-lease");
+
+	private static final Pattern IPV4_LITERAL = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
 
 	private static final String SYSTEM_INSTRUCTION = """
 			You are a SecOps incident triage assistant.
@@ -137,14 +141,31 @@ public final class SecOpsHitlExample {
 		return RunnableConfig.builder(config).addHumanFeedback(resumeMeta).build();
 	}
 
-	// 拦截私网、回环与链路本地 IP（解析异常按 Fail-Closed 拒绝）
+	// 严格校验公网 IPv4 字面量：拒绝非 IPv4（如 fd00::1/域名）及私网、回环、链路本地、CGNAT 段
 	static boolean isInternalIpArgument(String argumentsJson) {
 		String ip = extractJsonField(argumentsJson, "ip");
 		if (ip == null || ip.isBlank()) {
 			return true;
 		}
+		Matcher matcher = IPV4_LITERAL.matcher(ip.trim());
+		if (!matcher.matches()) {
+			return true;
+		}
 		try {
-			InetAddress addr = InetAddress.getByName(ip.trim());
+			byte[] octets = new byte[4];
+			for (int i = 0; i < 4; i++) {
+				int part = Integer.parseInt(matcher.group(i + 1));
+				if (part > 255) {
+					return true;
+				}
+				octets[i] = (byte) part;
+			}
+			int b0 = Byte.toUnsignedInt(octets[0]);
+			int b1 = Byte.toUnsignedInt(octets[1]);
+			if (b0 == 100 && (b1 & 0xC0) == 64) {
+				return true;
+			}
+			InetAddress addr = InetAddress.getByAddress(octets);
 			return addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
 					|| addr.isSiteLocalAddress() || addr.isMulticastAddress();
 		}

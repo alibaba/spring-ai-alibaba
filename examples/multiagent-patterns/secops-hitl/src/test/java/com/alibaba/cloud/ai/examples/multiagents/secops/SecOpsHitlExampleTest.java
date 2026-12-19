@@ -57,23 +57,24 @@ class SecOpsHitlExampleTest {
 		assertThat(model.observedResults.get().get(1).toToolResponse().responseData()).contains("Log4j2");
 	}
 
-	// DENY：内网 IP 与 kube-system 在进入审批前直接拦截
+	// DENY：内网 IPv4、私网 IPv6（fd00::1）与 kube-system 在进入审批前直接拦截
 	@Test
 	void forbiddenInternalIpAndProtectedNamespaceAreDeniedBeforeHumanReview() throws Exception {
 		SecOpsTools tools = new SecOpsTools();
 		ScriptedModel model = new ScriptedModel(
 				toolCall("c1", "blockIpFirewall", "{\"ip\":\"192.168.1.1\",\"reason\":\"mistaken gateway\"}"),
-				toolCall("c2", "restartK8sPod", "{\"namespace\":\"kube-system\",\"podName\":\"coredns-abc\"}"));
+				toolCall("c2", "blockIpFirewall", "{\"ip\":\"fd00::1\",\"reason\":\"private ipv6 ula\"}"),
+				toolCall("c3", "restartK8sPod", "{\"namespace\":\"kube-system\",\"podName\":\"coredns-abc\"}"));
 		ReactAgent agent = SecOpsHitlExample.buildAgent(model, tools);
 		RunnableConfig config = RunnableConfig.builder().threadId("secops-deny").build();
 
-		var output = agent.invokeAndGetOutput("Block 192.168.1.1 and restart kube-system coredns.", config)
+		var output = agent.invokeAndGetOutput("Block 192.168.1.1, fd00::1 and restart kube-system coredns.", config)
 			.orElseThrow();
 
 		assertThat(output).isNotInstanceOf(InterruptionMetadata.class);
 		assertThat(tools.firewallBlockCount()).isZero();
 		assertThat(tools.podRestartCount()).isZero();
-		assertThat(model.observedResults.get()).hasSize(2)
+		assertThat(model.observedResults.get()).hasSize(3)
 			.allSatisfy(part -> assertThat(part.attributes().get(PERMISSION_DENIED_ATTRIBUTE)).isEqualTo("true"));
 	}
 
