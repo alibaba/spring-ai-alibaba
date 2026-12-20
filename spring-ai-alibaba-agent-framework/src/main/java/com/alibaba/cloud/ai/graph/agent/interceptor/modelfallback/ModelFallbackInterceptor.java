@@ -77,7 +77,7 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 
 	private ModelResponse fallback(ModelRequest request, ModelCallHandler handler, RuntimeException failure, int from) {
 		for (int i = from; i < this.fallbackModels.size(); i++) {
-			if (failure instanceof CancellationException) {
+			if (ExceptionUtils.throwableOfType(failure, CancellationException.class) != null) {
 				break;
 			}
 			var target = this.fallbackModels.get(i);
