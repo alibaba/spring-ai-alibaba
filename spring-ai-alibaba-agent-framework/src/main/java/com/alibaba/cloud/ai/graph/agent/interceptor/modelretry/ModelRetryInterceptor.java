@@ -169,7 +169,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		return Flux.defer(() -> {
 			AtomicBoolean chunkEmitted = new AtomicBoolean(false);
 			return responseFlux.doOnNext(response -> chunkEmitted.set(true)).onErrorResume(error -> {
-				if (chunkEmitted.get() || error instanceof ContextWindowExceededException) {
+				if (chunkEmitted.get()) {
 					// Retrying after partial output would duplicate chunks downstream.
 					return Flux.error(error);
 				}
@@ -180,7 +180,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
-		if (error instanceof ModelCallLimitExceededException) {
+		if (error instanceof ContextWindowExceededException || error instanceof ModelCallLimitExceededException) {
 			return Flux.error(error);
 		}
 		Exception exception = toException(error);
