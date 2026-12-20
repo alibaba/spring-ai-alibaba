@@ -378,8 +378,10 @@ class CheckpointContextCompactionTest {
 		var policy = CheckpointContextCompaction.builder(prompt -> answer("summary"), 140).keepRecentTurns(1).build();
 		var image = UserMessage.builder().text("image").media(IMAGE).build();
 		var history = new ArrayList<Message>(List.of(new UserMessage(EARLY), new AssistantMessage("answer"), image));
-		var legacy = policy.prepare(history, null).checkpointUpdate();
-		assertThat(legacy).containsEntry("version", 1).containsKeys("retainedFrom", "fingerprint", "text");
+		// Pin the original v1 writer's output so a matching change in both reader and writer cannot mask a break.
+		var legacy = Map.of("version", 1, "retainedFrom", 2, "text", "summary",
+				"fingerprint", "9868710b9002da7781e6bb8fc72169581482a0d9517bed1fe69aa47cd43cadad");
+		assertThat(policy.prepare(history, null).checkpointUpdate()).isEqualTo(legacy);
 		history.addAll(List.of(new AssistantMessage("caption"), new UserMessage(LATER), new AssistantMessage("done"),
 				new UserMessage("next")));
 		var next = policy.prepare(history, legacy);
