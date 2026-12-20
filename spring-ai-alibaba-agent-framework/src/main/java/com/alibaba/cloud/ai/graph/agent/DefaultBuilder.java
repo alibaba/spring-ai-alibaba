@@ -77,11 +77,18 @@ public class DefaultBuilder extends Builder {
 				? getChatClientDefaultOptions(chatClient)
 				: getChatModelDefaultOptions(defaultModel);
 		ChatOptions effectiveOptions = mergeSourceOptionsWithAgentOptions(sourceOptions, this.chatOptions);
+		ObservationRegistry effectiveObservationRegistry = this.observationRegistry;
+		if (effectiveObservationRegistry == null && this.compileConfig != null) {
+			effectiveObservationRegistry = this.compileConfig.observationRegistry();
+		}
+		if (effectiveObservationRegistry == null) {
+			effectiveObservationRegistry = ObservationRegistry.NOOP;
+		}
 
 		if (chatClient == null) {
 			ChatModel effectiveModel = withDefaultOptions(defaultModel, effectiveOptions);
 			ChatClient.Builder clientBuilder = ChatClient.builder(effectiveModel,
-					this.observationRegistry == null ? ObservationRegistry.NOOP : this.observationRegistry,
+					effectiveObservationRegistry,
 					this.customObservationConvention, this.advisorObservationConvention);
 			if (effectiveOptions != null && effectiveModel == defaultModel) {
 				clientBuilder.defaultOptions(effectiveOptions.mutate());
@@ -177,6 +184,7 @@ public class DefaultBuilder extends Builder {
 		AgentToolNode toolNode;
 		AgentToolNode.Builder toolBuilder = AgentToolNode.builder()
 				.agentName(this.name)
+				.observationRegistry(effectiveObservationRegistry)
 				.toolPermissionPolicy(this.toolPermissionPolicy)
 				.toolResultArchive(this.toolResultArchive)
 				.deferredToolCatalog(this.deferredToolCatalog)
