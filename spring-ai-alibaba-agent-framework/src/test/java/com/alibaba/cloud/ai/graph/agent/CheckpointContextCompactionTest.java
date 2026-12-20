@@ -44,11 +44,15 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.MediaPart;
+import org.springframework.ai.chat.messages.part.TextPart;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.content.Media;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 
@@ -68,6 +72,8 @@ class CheckpointContextCompactionTest {
 	private static final String LATER = "Later long requirement. ".repeat(80);
 
 	private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+	private static final Media IMAGE = Media.builder().mimeType(Media.Format.IMAGE_PNG).data("fixture").build();
 
 	@TempDir
 	Path directory;
@@ -265,6 +271,70 @@ class CheckpointContextCompactionTest {
 		var stale = policy.prepare(added, first.checkpointUpdate());
 		assertThat(stale.checkpointUpdate()).isEmpty();
 		assertThat(stale.messages()).isEqualTo(added);
+	}
+
+	@Test
+	void compactsOnlyTheTextPrefixAndRestoresTheImageTurnAfterRestart() throws Exception {
+		var config = RunnableConfig.builder().threadId("image").build();
+		var requests = new CopyOnWriteArrayList<Prompt>();
+		ChatModel model = prompt -> {
+			requests.add(prompt);
+			return answer("done");
+		};
+		var summaries = new CopyOnWriteArrayList<Prompt>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			summaries.add(prompt);
+			return answer("earlier decisions");
+		}, 140).keepRecentTurns(1).build();
+
+		var image = UserMessage.builder().text(LATER).media(IMAGE).build();
+		agent(model, policy).call(List.of(new UserMessage(EARLY), new AssistantMessage("first answer"), image,
+				new AssistantMessage("image answer"), new UserMessage("describe it")), config);
+		var restarted = agent(model, policy);
+		restarted.call("what color was it?", config);
+
+		assertThat(requests).hasSize(2).allSatisfy(prompt -> {
+			assertThat(texts(prompt)).anyMatch(text -> text.contains("earlier decisions"))
+				.contains(LATER, "image answer").doesNotContain(EARLY);
+			assertThat(prompt.getInstructions())
+				.anyMatch(message -> message instanceof UserMessage user && user.getMedia().contains(IMAGE));
+		});
+		assertThat(summaries).singleElement().satisfies(prompt -> {
+			assertThat(texts(prompt)).anyMatch(text -> text.contains(EARLY)).noneMatch(text -> text.contains(LATER));
+			assertThat(prompt.getUserMessage().getMedia()).isEmpty();
+		});
+		var history = restarted.getCurrentState(config).state().<List<Message>>value("messages").orElseThrow();
+		assertThat(history).extracting(Message::getText).contains(EARLY, LATER);
+		assertThat(history)
+			.anyMatch(message -> message instanceof UserMessage user && user.getMedia().contains(IMAGE));
+	}
+
+	@Test
+	void keepsTheEntireToolExchangeWhenAResultContainsMedia() {
+		var policy = CheckpointContextCompaction.builder(prompt -> answer("summary"), 140).keepRecentTurns(1).build();
+		var call = new AssistantMessage.ToolCall("image", "function", "generate", "{}");
+		var result = new ToolResultPart("image", "generate", List.of(TextPart.of("caption"), MediaPart.of(IMAGE)),
+				false, null, Map.of());
+		var assistant = AssistantMessage.builder().toolCalls(List.of(call)).build();
+		List<Message> history = List.of(new UserMessage(EARLY), assistant,
+				ToolResponseMessage.builder().result(result).build(), new AssistantMessage("generated"), new UserMessage("describe it"));
+
+		assertThat(policy.prepare(history, null).messages()).isEqualTo(history);
+		var textOnly = new ArrayList<>(history);
+		textOnly.set(2, ToolResponseMessage.builder()
+			.responses(List.of(new ToolResponseMessage.ToolResponse("image", "generate", "caption"))).build());
+		assertThat(policy.prepare(textOnly, null).checkpointUpdate()).isNotEmpty();
+	}
+
+	@Test
+	void rejectsAnOlderSummaryCoveringMediaEvenWhenTheTextMatches() {
+		var policy = CheckpointContextCompaction.builder(prompt -> answer("summary"), 140).keepRecentTurns(1).build();
+		var saved = policy.prepare(history(), null).checkpointUpdate();
+		assertThat(saved).isNotEmpty();
+		var edited = new ArrayList<>(history());
+		edited.set(1, AssistantMessage.builder().content("previous answer").media(List.of(IMAGE)).build());
+
+		assertThat(policy.prepare(edited, saved).messages()).isEqualTo(edited);
 	}
 
 	@Test

@@ -32,11 +32,14 @@ import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.AbstractMessage;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.MediaPart;
+import org.springframework.ai.chat.messages.part.TextPart;
 import org.springframework.ai.chat.messages.part.ToolResultPart;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -46,6 +49,8 @@ import org.springframework.util.StringUtils;
 /**
  * Summarizes completed conversation turns for model input. The model node stores the
  * summary in checkpoint state and retains the original messages for replay and recovery.
+ * The text transcript cannot represent attachments or non-text tool results.
+ * The first such turn and all following turns stay in the model input.
  */
 public final class CheckpointContextCompaction {
 
@@ -157,11 +162,18 @@ public final class CheckpointContextCompaction {
 			if (i > start && message instanceof UserMessage) {
 				cutoffs.add(i);
 			}
+			if (requiresOriginalTurn(message)) {
+				return cutoffs;
+			}
 			if (message instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				int end = ToolCallResults.responseEnd(history, i);
 				var results = new ArrayList<ToolResultPart>();
 				for (int j = i + 1; j < end; j++) {
-					results.addAll(((ToolResponseMessage) history.get(j)).getResults());
+					var response = (ToolResponseMessage) history.get(j);
+					if (requiresOriginalTurn(response)) {
+						return cutoffs;
+					}
+					results.addAll(response.getResults());
 				}
 				if (!ToolCallResults.settledKeys(assistant, results).containsAll(ToolCallDecisions.toolCallKeys(assistant))) {
 					return cutoffs;
@@ -175,6 +187,12 @@ public final class CheckpointContextCompaction {
 		}
 		cutoffs.add(limit);
 		return cutoffs;
+	}
+
+	private static boolean requiresOriginalTurn(Message message) {
+		return message instanceof AbstractMessage content && content.getParts().stream()
+			.anyMatch(part -> part instanceof MediaPart || (part instanceof ToolResultPart result
+					&& result.content().stream().anyMatch(item -> !(item instanceof TextPart))));
 	}
 
 	private static List<Message> project(List<Message> history, int start, String text) {
@@ -273,6 +291,7 @@ public final class CheckpointContextCompaction {
 			}
 			int boundary = offset.intValue();
 			if (boundary < 1 || boundary >= history.size() || !(history.get(boundary) instanceof UserMessage)
+					|| history.subList(0, boundary).stream().anyMatch(CheckpointContextCompaction::requiresOriginalTurn)
 					|| !fingerprint.equals(CheckpointContextCompaction.fingerprint(history, boundary))) {
 				return null;
 			}
