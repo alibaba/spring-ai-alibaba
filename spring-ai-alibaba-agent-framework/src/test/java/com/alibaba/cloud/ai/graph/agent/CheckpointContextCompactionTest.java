@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.agent;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -310,6 +311,94 @@ class CheckpointContextCompactionTest {
 	}
 
 	@Test
+	void compactsTextBetweenImagesAndAfterThemAcrossRestarts() throws Exception {
+		var thread = RunnableConfig.builder().threadId("segments").build();
+		var requests = new CopyOnWriteArrayList<Prompt>();
+		var summaries = new CopyOnWriteArrayList<String>();
+		ChatModel model = prompt -> {
+			requests.add(prompt);
+			return answer("done");
+		};
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			assertThat(prompt.getUserMessage().getMedia()).isEmpty();
+			summaries.add(prompt.getUserMessage().getText());
+			return answer("segment " + summaries.size());
+		}, 140).keepRecentTurns(1).build();
+
+		var first = UserMessage.builder().text("first image").media(IMAGE).build();
+		var second = UserMessage.builder().text("second image").media(IMAGE).build();
+		agent(model, policy).call(List.of(first, new AssistantMessage("first caption"), new UserMessage(EARLY),
+				new AssistantMessage("early answer"), second, new AssistantMessage("second caption"),
+				new UserMessage(LATER + LATER), new AssistantMessage("later answer"),
+				new UserMessage("compare")), thread);
+		assertThat(summaries).singleElement().asString().contains(LATER).doesNotContain(EARLY, "caption", "image");
+		assertThat(texts(requests.get(0))).containsSubsequence("first image", EARLY, "second image",
+				"Summary of earlier conversation:\nsegment 1", "compare");
+
+		agent(model, policy).call("compare again", thread);
+		var reopened = agent(model, policy);
+		reopened.call("follow up", thread);
+		assertThat(summaries).hasSize(2);
+		assertThat(summaries.get(1)).contains(EARLY).doesNotContain(LATER, "segment 1", "caption", "image");
+		assertThat(texts(requests.get(2))).containsSubsequence("first image", "first caption",
+				"Summary of earlier conversation:\nsegment 2", "second image", "second caption",
+				"Summary of earlier conversation:\nsegment 1", "compare", "compare again", "follow up");
+		assertThat(requests.get(2).getUserMessages()).filteredOn(user -> !user.getMedia().isEmpty()).hasSize(2);
+		var history = reopened.getCurrentState(thread).state().<List<Message>>value("messages").orElseThrow();
+		assertThat(history).extracting(Message::getText)
+			.containsSubsequence("first image", EARLY, "second image", LATER + LATER);
+	}
+
+	@Test
+	void extendsOnlyTheTextAfterMediaAndKeepsThePreviousViewOnFailure() {
+		var prompts = new ArrayList<String>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer(prompts.size() == 2 ? "" : "summary " + prompts.size());
+		}, 140).keepRecentTurns(1).build();
+		var image = UserMessage.builder().text("image").media(IMAGE).build();
+		var history = new ArrayList<Message>(List.of(image, new AssistantMessage("caption"), new UserMessage(EARLY),
+				new AssistantMessage("answer"), new UserMessage(LATER)));
+		var first = policy.prepare(history, null);
+		assertThat(first.checkpointUpdate()).isNotEmpty();
+		history.add(new AssistantMessage("later answer"));
+		history.add(new UserMessage("next"));
+		var failed = policy.prepare(history, first.checkpointUpdate());
+		assertThat(failed.checkpointUpdate()).isEmpty();
+		assertThat(failed.messages()).extracting(Message::getText).contains("image", "caption", LATER)
+			.doesNotContain(EARLY);
+		var extended = policy.prepare(history, first.checkpointUpdate());
+		assertThat(prompts.get(2)).contains("summary 1", LATER).doesNotContain("caption", EARLY);
+		assertThat(extended.messages()).extracting(Message::getText).containsExactly("image", "caption",
+				"Summary of earlier conversation:\nsummary 3", "next");
+	}
+
+	@Test
+	void restoresVersionOneAndRejectsStaleOrOverlappingSegments() {
+		var policy = CheckpointContextCompaction.builder(prompt -> answer("summary"), 140).keepRecentTurns(1).build();
+		var image = UserMessage.builder().text("image").media(IMAGE).build();
+		var history = new ArrayList<Message>(List.of(new UserMessage(EARLY), new AssistantMessage("answer"), image));
+		var legacy = policy.prepare(history, null).checkpointUpdate();
+		assertThat(legacy).containsEntry("version", 1).containsKeys("retainedFrom", "fingerprint", "text");
+		history.addAll(List.of(new AssistantMessage("caption"), new UserMessage(LATER), new AssistantMessage("done"),
+				new UserMessage("next")));
+		var next = policy.prepare(history, legacy);
+		assertThat(next.messages()).extracting(Message::getText).doesNotContain(EARLY, LATER);
+		var record = next.checkpointUpdate();
+		assertThat(record).containsEntry("version", 2);
+		var restoreOnly = CheckpointContextCompaction.builder(prompt -> answer("unused"), Integer.MAX_VALUE).build();
+		assertThat(restoreOnly.prepare(history, record).messages()).isEqualTo(next.messages());
+		var segments = (List<?>) record.get("segments");
+		var invalid = new HashMap<>(record);
+		invalid.put("segments", List.of(segments.get(1)));
+		assertThat(restoreOnly.prepare(history, invalid).messages()).isEqualTo(history);
+		invalid.put("segments", List.of(segments.get(0), segments.get(0)));
+		assertThat(restoreOnly.prepare(history, invalid).messages()).isEqualTo(history);
+		history.set(4, UserMessage.builder().text(LATER).media(IMAGE).build());
+		assertThat(restoreOnly.prepare(history, record).messages()).isEqualTo(history);
+	}
+
+	@Test
 	void keepsTheEntireToolExchangeWhenAResultContainsMedia() {
 		var policy = CheckpointContextCompaction.builder(prompt -> answer("summary"), 140).keepRecentTurns(1).build();
 		var call = new AssistantMessage.ToolCall("image", "function", "generate", "{}");
@@ -317,13 +406,63 @@ class CheckpointContextCompactionTest {
 				false, null, Map.of());
 		var assistant = AssistantMessage.builder().toolCalls(List.of(call)).build();
 		List<Message> history = List.of(new UserMessage(EARLY), assistant,
-				ToolResponseMessage.builder().result(result).build(), new AssistantMessage("generated"), new UserMessage("describe it"));
+				ToolResponseMessage.builder().result(result).build(), new AssistantMessage("generated"),
+				new UserMessage("describe it"));
 
 		assertThat(policy.prepare(history, null).messages()).isEqualTo(history);
 		var textOnly = new ArrayList<>(history);
 		textOnly.set(2, ToolResponseMessage.builder()
 			.responses(List.of(new ToolResponseMessage.ToolResponse("image", "generate", "caption"))).build());
 		assertThat(policy.prepare(textOnly, null).checkpointUpdate()).isNotEmpty();
+
+		var continued = new ArrayList<>(history);
+		continued.addAll(List.of(new AssistantMessage("description"), new UserMessage(LATER),
+				new AssistantMessage("later answer"), new UserMessage("next")));
+		var compacted = policy.prepare(continued, null);
+		assertThat(compacted.messages()).startsWith(history.subList(0, 4).toArray(Message[]::new));
+		assertThat(compacted.messages()).extracting(Message::getText).doesNotContain(LATER).endsWith("next");
+	}
+
+	@Test
+	void doesNotCountRetainedInstructionsWhenChoosingWhichTextToCompact() {
+		var prompts = new ArrayList<String>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer("short summary");
+		}, 140).keepRecentTurns(1).build();
+		var instructions = new SystemMessage(EARLY + EARLY);
+		var image = UserMessage.builder().text("image").media(IMAGE).build();
+		List<Message> history = List.of(instructions, new UserMessage("hi"), new AssistantMessage("hello"),
+				image, new AssistantMessage("caption"), new UserMessage(LATER), new AssistantMessage("after"),
+				new UserMessage("next"));
+
+		var prepared = policy.prepare(history, null);
+		assertThat(prompts).singleElement().asString().contains(LATER).doesNotContain(EARLY, "hello");
+		assertThat(prepared.messages()).startsWith(instructions).contains(image);
+		assertThat(prepared.messages()).extracting(Message::getText).doesNotContain(LATER).endsWith("next");
+	}
+
+	@Test
+	void respectsTheInputBudgetAndStopsAtUnsettledToolsEvenInAnImageTurn() {
+		var prompts = new ArrayList<String>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer("summary");
+		}, 140).maxSummaryInputTokens(700).keepRecentTurns(1).build();
+		var image = UserMessage.builder().text("image").media(IMAGE).build();
+		var call = new AssistantMessage.ToolCall("pending", "function", "produce", "{}");
+		var pending = AssistantMessage.builder().toolCalls(List.of(call)).build();
+		List<Message> incomplete = List.of(image, pending, new UserMessage(EARLY), new UserMessage("next"));
+		assertThat(policy.prepare(incomplete, null).messages()).isEqualTo(incomplete);
+		assertThat(prompts).isEmpty();
+
+		List<Message> history = List.of(new UserMessage(EARLY + EARLY), new AssistantMessage("before"),
+				image, new AssistantMessage("caption"), new UserMessage(LATER), new AssistantMessage("after"),
+				new UserMessage("next"));
+		var prepared = policy.prepare(history, null);
+		assertThat(prompts).singleElement().asString().contains(LATER).doesNotContain(EARLY, "caption");
+		assertThat(prepared.messages()).extracting(Message::getText).containsExactly(EARLY + EARLY, "before",
+				"image", "caption", "Summary of earlier conversation:\nsummary", "next");
 	}
 
 	@Test
