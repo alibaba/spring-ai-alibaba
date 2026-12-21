@@ -95,6 +95,7 @@ class AgentToolNodeParallelCancellationTest {
 		@DisplayName("outer timeout should cancel the cancellation token in parallel mode")
 		void outerTimeout_shouldCancel_cancellationToken_inParallelMode() throws Exception {
 			ExecutorService executor = Executors.newFixedThreadPool(4);
+			CompletableFuture<String> slowResult = new CompletableFuture<>();
 
 			try {
 				// Track the cancellation token state for the slow tool
@@ -160,20 +161,9 @@ class AgentToolNodeParallelCancellationTest {
 							tokenCancelledLatch.countDown();
 						});
 
-						// Signal that slow tool has started BEFORE the async work
 						slowToolStarted.countDown();
 
-						return CompletableFuture.supplyAsync(() -> {
-							// Simulate long-running work
-							try {
-								Thread.sleep(10000); // 10 seconds - longer than outer timeout
-							}
-							catch (InterruptedException e) {
-								Thread.currentThread().interrupt();
-								return "interrupted";
-							}
-							return "completed";
-						});
+						return slowResult;
 					}
 
 					@Override
@@ -222,6 +212,7 @@ class AgentToolNodeParallelCancellationTest {
 					.isTrue();
 			}
 			finally {
+				slowResult.complete("slow-success");
 				executor.shutdownNow();
 			}
 		}
@@ -351,6 +342,7 @@ class AgentToolNodeParallelCancellationTest {
 		@DisplayName("each tool should get its own cancellation token in parallel mode")
 		void eachTool_shouldGetOwnCancellationToken_inParallelMode() throws Exception {
 			ExecutorService executor = Executors.newFixedThreadPool(4);
+			CompletableFuture<String> slowResult = new CompletableFuture<>();
 
 			try {
 				AtomicReference<CancellationToken> quickToolToken = new AtomicReference<>();
@@ -407,19 +399,10 @@ class AgentToolNodeParallelCancellationTest {
 					public CompletableFuture<String> callAsync(String arguments, ToolContext context,
 							CancellationToken cancellationToken) {
 						slowToolToken.set(cancellationToken);
-						// Signal that slow tool has started BEFORE the async work
 						slowToolStarted.countDown();
 						// Register callback to detect cancellation
 						cancellationToken.onCancel(tokenCancelledLatch::countDown);
-						return CompletableFuture.supplyAsync(() -> {
-							try {
-								Thread.sleep(10000); // Long sleep
-							}
-							catch (InterruptedException e) {
-								Thread.currentThread().interrupt();
-							}
-							return "slow-success";
-						});
+						return slowResult;
 					}
 
 					@Override
@@ -475,6 +458,7 @@ class AgentToolNodeParallelCancellationTest {
 					.isTrue();
 			}
 			finally {
+				slowResult.complete("slow-success");
 				executor.shutdownNow();
 			}
 		}

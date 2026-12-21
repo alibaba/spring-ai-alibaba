@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tool;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,6 +50,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @DisplayName("AsyncToolCallback Tests")
 class AsyncToolCallbackTest {
+
+	private final ExecutorService executor = Executors.newFixedThreadPool(2);
+
+	@AfterEach
+	void tearDown() {
+		executor.shutdownNow();
+	}
 
 	@Nested
 	@DisplayName("Basic Contract Tests")
@@ -173,21 +183,13 @@ class AsyncToolCallbackTest {
 			AsyncToolCallback callback = new TestAsyncToolCallback() {
 				@Override
 				public CompletableFuture<String> callAsync(String arguments, ToolContext context) {
-					return CompletableFuture.supplyAsync(() -> {
+					executor.execute(() -> {
 						// Tool writes state update before completing
 						stateUpdateMap.put("key1", "value1");
 						stateUpdateMap.put("key2", "value2");
 						writeComplete.countDown();
-
-						// Simulate long-running operation that causes timeout
-						try {
-							Thread.sleep(5000);
-						}
-						catch (InterruptedException e) {
-							Thread.currentThread().interrupt();
-						}
-						return "result";
 					});
+					return new CompletableFuture<>();
 				}
 
 				@Override
@@ -231,7 +233,7 @@ class AsyncToolCallbackTest {
 					return CompletableFuture.supplyAsync(() -> {
 						stateUpdateMap.put("key", "value");
 						return "result";
-					});
+					}, executor);
 				}
 			};
 
@@ -259,7 +261,7 @@ class AsyncToolCallbackTest {
 					return CompletableFuture.supplyAsync(() -> {
 						counter.updateAndGet(c -> c + 1);
 						return "result-" + counter.get();
-					});
+					}, executor);
 				}
 			};
 

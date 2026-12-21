@@ -96,7 +96,7 @@ class AgentToolNodeSequentialStateIsolationTest {
 		try {
 			// Create tools where Tool1 succeeds and writes state, Tool2 times out
 			ToolCallback tool1 = createStateWritingTool(TOOL1_NAME, TOOL1_STATE_KEY, TOOL1_STATE_VALUE);
-			AsyncToolCallback tool2 = createTimeoutAsyncTool(TOOL2_NAME, Duration.ofSeconds(10)); // Will timeout
+			AsyncToolCallback tool2 = new TimeoutAsyncTool(TOOL2_NAME);
 
 			AgentToolNode toolNode = baseBuilder.toolCallbacks(List.of(tool1, tool2))
 				.parallelToolExecution(false) // Sequential mode
@@ -185,7 +185,7 @@ class AgentToolNodeSequentialStateIsolationTest {
 
 			ToolCallback tool1 = createStateWritingTool(TOOL1_NAME, TOOL1_STATE_KEY, TOOL1_STATE_VALUE);
 			AsyncToolCallback tool2 = createStateWritingAsyncTool("asyncSuccessTool", tool2StateKey, tool2StateValue);
-			AsyncToolCallback tool3 = createTimeoutAsyncTool(TOOL2_NAME, Duration.ofSeconds(10));
+			AsyncToolCallback tool3 = new TimeoutAsyncTool(TOOL2_NAME);
 
 			AgentToolNode toolNode = baseBuilder.toolCallbacks(List.of(tool1, tool2, tool3))
 				.parallelToolExecution(false) // Sequential mode
@@ -215,6 +215,7 @@ class AgentToolNodeSequentialStateIsolationTest {
 			// Verify all responses are present
 			ToolResponseMessage responseMessage = (ToolResponseMessage) result.get("messages");
 			assertThat(responseMessage.getResponses()).hasSize(3);
+			assertThat(responseMessage.getResponses().get(2).responseData()).contains("timed out");
 		}
 		finally {
 			executor.shutdownNow();
@@ -225,10 +226,6 @@ class AgentToolNodeSequentialStateIsolationTest {
 
 	private ToolCallback createStateWritingTool(String name, String stateKey, String stateValue) {
 		return new StateWritingSyncTool(name, stateKey, stateValue);
-	}
-
-	private AsyncToolCallback createTimeoutAsyncTool(String name, Duration executionTime) {
-		return new TimeoutAsyncTool(name, executionTime);
 	}
 
 	private AsyncToolCallback createStateWritingAsyncTool(String name, String stateKey, String stateValue) {
@@ -301,11 +298,8 @@ class AgentToolNodeSequentialStateIsolationTest {
 
 		private final String name;
 
-		private final Duration executionTime;
-
-		TimeoutAsyncTool(String name, Duration executionTime) {
+		TimeoutAsyncTool(String name) {
 			this.name = name;
-			this.executionTime = executionTime;
 		}
 
 		@Override
@@ -329,15 +323,7 @@ class AgentToolNodeSequentialStateIsolationTest {
 
 		@Override
 		public CompletableFuture<String> callAsync(String toolInput, ToolContext toolContext) {
-			return CompletableFuture.supplyAsync(() -> {
-				try {
-					Thread.sleep(executionTime.toMillis());
-				}
-				catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-				}
-				return "Completed: " + name;
-			});
+			return new CompletableFuture<>();
 		}
 
 		@Override
