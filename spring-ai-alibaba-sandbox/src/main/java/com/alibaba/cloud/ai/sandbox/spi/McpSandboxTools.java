@@ -64,9 +64,13 @@ public final class McpSandboxTools {
 		if (serverConfigs == null || !serverConfigs.containsKey("mcpServers")) {
 			throw new IllegalArgumentException("MCP server configuration must contain 'mcpServers'");
 		}
+		Object rawServers = serverConfigs.get("mcpServers");
+		if (!(rawServers instanceof Map<?, ?>)) {
+			throw new IllegalArgumentException("MCP server configuration 'mcpServers' must be a map");
+		}
 		@SuppressWarnings("unchecked")
-		Map<String, Object> servers = (Map<String, Object>) serverConfigs.get("mcpServers");
-		if (servers == null || servers.isEmpty()) {
+		Map<String, Object> servers = (Map<String, Object>) rawServers;
+		if (servers.isEmpty()) {
 			return List.of();
 		}
 		Set<String> allowed = whitelist == null ? Set.of() : whitelist;
@@ -122,6 +126,14 @@ public final class McpSandboxTools {
 		if (!parameters.isEmpty()) {
 			return parameters;
 		}
+		Map<String, Object> jsonSchema = asMap(info.get("json_schema"));
+		Map<String, Object> nestedSchema = schemaField(jsonSchema);
+		if (nestedSchema != null && looksLikeJsonSchema(nestedSchema)) {
+			return nestedSchema;
+		}
+		if (looksLikeJsonSchema(jsonSchema)) {
+			return jsonSchema;
+		}
 		Map<String, Object> schemaField = schemaField(info);
 		if (schemaField != null && !schemaField.isEmpty()) {
 			return schemaField;
@@ -174,13 +186,22 @@ public final class McpSandboxTools {
 		Object jsonSchema = value.get("json_schema");
 		if (jsonSchema instanceof Map<?, ?> nested) {
 			Map<String, Object> nestedSchema = asMap(nested);
-			if (nestedSchema.containsKey("function") || looksLikeJsonSchema(nestedSchema)) {
+			if (nestedSchema.containsKey("function") || looksLikeJsonSchema(nestedSchema)
+					|| looksLikeJsonSchema(asMap(nestedSchema.get("parameters")))) {
 				return true;
 			}
 		}
 		if (value.get("description") instanceof String) {
 			return true;
 		}
+		return hasSchemaContent(value);
+	}
+
+	/**
+	 * True when the map either is itself a schema or carries a recognized schema field whose
+	 * value is a schema. Shared by classification and extraction.
+	 */
+	private static boolean hasSchemaContent(Map<String, Object> value) {
 		if (looksLikeJsonSchema(value)) {
 			return true;
 		}

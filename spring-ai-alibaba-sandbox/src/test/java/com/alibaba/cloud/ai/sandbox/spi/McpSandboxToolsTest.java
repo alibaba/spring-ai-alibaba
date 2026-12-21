@@ -180,6 +180,45 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void preservesJsonSchemaParametersMetadata() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("search", Map.of()));
+		Map<String, Object> search = Map.of("json_schema",
+				Map.of("parameters", Map.of("type", "object",
+						"properties", Map.of("query", Map.of("type", "string")), "required", List.of("query"))));
+		session.toolsByName.put("search", Map.of("search", search));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("search"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("search", tools.get(0).getSchema().name());
+		assertTrue(tools.get(0).buildTool().getToolDefinition().inputSchema().contains("\"properties\""));
+	}
+
+	@Test
+	void preservesDirectJsonSchemaMetadata() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("search", Map.of()));
+		Map<String, Object> search = Map.of("description", "Search docs", "json_schema", Map.of("type", "object",
+				"properties", Map.of("query", Map.of("type", "string")), "required", List.of("query")));
+		session.toolsByName.put("search", Map.of("search", search));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("search"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("search", tools.get(0).getSchema().name());
+		ToolCallback callback = tools.get(0).buildTool();
+		assertEquals("Search docs", callback.getToolDefinition().description());
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"properties\""));
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"required\""));
+	}
+
+	@Test
+	void rejectsNonMapMcpServersEntry() {
+		RecordingSession session = new RecordingSession();
+		assertThrows(IllegalArgumentException.class,
+				() -> McpSandboxTools.create(session, Map.<String, Object>of("mcpServers", "not-a-map")));
+	}
+
+	@Test
 	void rejectsConfigWithoutMcpServersEntry() {
 		RecordingSession session = new RecordingSession();
 		assertThrows(IllegalArgumentException.class,
