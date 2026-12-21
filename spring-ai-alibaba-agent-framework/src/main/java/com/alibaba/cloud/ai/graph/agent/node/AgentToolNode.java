@@ -48,7 +48,8 @@ import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCancelledException;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolStateCollector;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
-import com.alibaba.cloud.ai.graph.state.RemoveByHash;
+import com.alibaba.cloud.ai.graph.state.RemoveByValue;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -515,6 +517,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 		}
 		if (settled == null || responses.size() != existing.size()) {
 			var metadata = settled == null ? new HashMap<String, Object>() : new HashMap<>(settled.getMetadata());
+			if (settled == null && !pending.isEmpty()) {
+				// A previous turn can have identical results, including the provider's call IDs.
+				metadata.put(MessageIdStrategy.MESSAGE_ID, UUID.randomUUID().toString());
+			}
 			if (pending.isEmpty() && Boolean.TRUE.equals(returnDirect)) {
 				metadata.put(FINISH_REASON_METADATA_KEY, FINISH_REASON);
 			}
@@ -522,7 +528,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			var response = ToolResponseMessage.builder().results(orderedResponses)
 					.metadata(metadata).build();
 			if (settled != null || !pending.isEmpty()) {
-				updates.put("messages", settled == null ? response : List.of(response, RemoveByHash.of(settled)));
+				updates.put("messages", settled == null ? response : List.of(response, RemoveByValue.of(settled)));
 			}
 			else {
 				updates.putIfAbsent("messages", response);
