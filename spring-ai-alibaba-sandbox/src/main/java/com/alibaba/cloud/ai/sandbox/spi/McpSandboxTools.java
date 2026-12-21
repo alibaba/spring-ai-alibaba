@@ -20,6 +20,7 @@ import com.alibaba.cloud.ai.sandbox.tools.mcp.SaaMCPTool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,8 @@ import java.util.Set;
 public final class McpSandboxTools {
 
 	private static final ObjectMapper MAPPER = new ObjectMapper();
+
+	private static final List<String> SCHEMA_KEYS = List.of("inputSchema", "input_schema", "parameters");
 
 	private McpSandboxTools() {
 	}
@@ -119,16 +122,16 @@ public final class McpSandboxTools {
 		if (!parameters.isEmpty()) {
 			return parameters;
 		}
-		for (String key : List.of("inputSchema", "input_schema", "parameters")) {
+		for (String key : SCHEMA_KEYS) {
 			Map<String, Object> candidate = asMap(info.get(key));
 			if (!candidate.isEmpty()) {
 				return candidate;
 			}
 		}
-		if (function.containsKey("type") || function.containsKey("properties")) {
+		if (looksLikeJsonSchema(function)) {
 			return function;
 		}
-		if (info.containsKey("type") || info.containsKey("properties")) {
+		if (looksLikeJsonSchema(info)) {
 			return info;
 		}
 		return Map.of();
@@ -155,7 +158,17 @@ public final class McpSandboxTools {
 	 */
 	private static boolean isToolMetadata(Map<String, Object> value) {
 		return value.containsKey("json_schema") || value.containsKey("inputSchema")
-				|| value.containsKey("input_schema") || value.get("description") instanceof String;
+				|| value.containsKey("input_schema") || value.get("description") instanceof String
+				|| looksLikeJsonSchema(value);
+	}
+
+	/**
+	 * Shared root-schema predicate used both when classifying a discovery entry and when
+	 * extracting its parameter schema, so the two decisions cannot drift apart.
+	 */
+	private static boolean looksLikeJsonSchema(Map<String, Object> value) {
+		return value.get("type") instanceof String || value.get("properties") instanceof Map<?, ?>
+				|| value.get("required") instanceof Collection<?>;
 	}
 
 	@SuppressWarnings("unchecked")

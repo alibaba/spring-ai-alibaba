@@ -31,7 +31,8 @@ public class SaaFsFileSearcher extends BaseSandboxAwareTool<SaaFsFileSearcher.Se
 
     @Override
     public SearchFilesToolResponse apply(SearchFilesToolRequest request, ToolContext toolContext) {
-        String result = call(arguments("path", request.path, "pattern", request.pattern, "excludePatterns", (Object) request.excludePatterns));
+        String[] excludePatterns = request.excludePatterns == null ? new String[0] : request.excludePatterns;
+        String result = call(arguments("path", request.path, "pattern", request.pattern, "excludePatterns", (Object) excludePatterns));
         return new SearchFilesToolResponse(new Response(result, "Filesystem search_files completed"));
     }
 

@@ -69,7 +69,7 @@ final class RuntimeSandboxSession implements SandboxSession {
 	}
 
 	@Override
-	public void close() {
+	public synchronized void close() {
 		this.sandbox.close();
 	}
 

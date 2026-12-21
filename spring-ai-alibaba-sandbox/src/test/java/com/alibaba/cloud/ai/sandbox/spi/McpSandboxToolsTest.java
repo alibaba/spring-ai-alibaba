@@ -98,6 +98,35 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void handlesRootSchemaFlatMapWhenServerAndToolShareName() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));
+		session.toolsByName.put("fetch", Map.of("fetch", Map.of("type", "object",
+				"properties", Map.of("url", Map.of("type", "string")), "required", List.of("url"))));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("fetch"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("fetch", tools.get(0).getSchema().name());
+		ToolCallback callback = tools.get(0).buildTool();
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"properties\""));
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"required\""));
+	}
+
+	@Test
+	void unwrapsServerEnvelope() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));
+		Map<String, Object> fetch = Map.of("json_schema", Map.of("function",
+				Map.of("description", "Fetch a URL", "parameters", Map.of("type", "object"))));
+		session.toolsByName.put("fetch", Map.of("fetch", Map.of("fetch", fetch)));
+
+		List<SaaMCPTool> all = McpSandboxTools.create(session, config);
+		assertEquals(1, all.size());
+		assertEquals("fetch", all.get(0).getSchema().name());
+		assertEquals("Fetch a URL", all.get(0).getSchema().description());
+	}
+
+	@Test
 	void preservesTopLevelDescriptionAndInputSchemaAlias() {
 		RecordingSession session = new RecordingSession();
 		Map<String, Object> config = Map.of("mcpServers", Map.of("docs", Map.of()));

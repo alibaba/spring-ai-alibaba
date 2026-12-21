@@ -33,7 +33,7 @@ public class SaaFsFileEditor extends BaseSandboxAwareTool<SaaFsFileEditor.EditFi
 
     @Override
     public EditFileToolResponse apply(EditFileToolRequest request, ToolContext toolContext) {
-        String result = call(arguments("path", request.path, "edits", (Object) request.edits));
+        String result = call(arguments("path", request.path, "edits", (Object) request.edits, "dryRun", false));
         return new EditFileToolResponse(new Response(result, "Filesystem edit_file completed"));
     }
 
