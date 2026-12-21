@@ -84,6 +84,20 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void handlesFlatToolMapWhenServerAndToolShareName() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));
+		Map<String, Object> fetch = Map.of("json_schema", Map.of("function",
+				Map.of("description", "Fetch a URL", "parameters", Map.of("type", "object"))));
+		session.toolsByName.put("fetch", Map.of("fetch", fetch));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("fetch"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("fetch", tools.get(0).getSchema().name());
+		assertTrue(tools.get(0).getSchema().inputSchema().contains("\"type\""));
+	}
+
+	@Test
 	void rejectsConfigWithoutMcpServersEntry() {
 		RecordingSession session = new RecordingSession();
 		assertThrows(IllegalArgumentException.class,

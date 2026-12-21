@@ -121,7 +121,23 @@ public final class McpSandboxTools {
 			return Map.of();
 		}
 		Object serverTools = tools.get(serverName);
-		return serverTools instanceof Map<?, ?> map ? asMap(map) : asMap(tools);
+		if (serverTools instanceof Map<?, ?> map) {
+			Map<String, Object> candidate = asMap(map);
+			if (!isToolMetadata(candidate)) {
+				return candidate;
+			}
+		}
+		return asMap(tools);
+	}
+
+	/**
+	 * Distinguish one tool's metadata from a server-level envelope. A flat discovery map
+	 * keyed by tool name must not be mistaken for an envelope when the tool happens to share
+	 * the server's name.
+	 */
+	private static boolean isToolMetadata(Map<String, Object> value) {
+		return value.containsKey("json_schema") || value.containsKey("inputSchema")
+				|| value.containsKey("input_schema") || value.get("description") instanceof String;
 	}
 
 	@SuppressWarnings("unchecked")
