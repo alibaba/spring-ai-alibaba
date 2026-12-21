@@ -64,8 +64,9 @@ public interface SandboxSession extends AutoCloseable {
 	 * ({@code {serverName: {toolName: metadata}}}). Tool metadata follows the AgentScope
 	 * Runtime discovery shape
 	 * {@code {"json_schema":{"function":{"description":...,"parameters":<JSON Schema>}}}},
-	 * with {@code inputSchema} or a root-level schema accepted as fallbacks. Backends using
-	 * a different discovery format should normalize it to this contract.
+	 * with {@code inputSchema}, {@code input_schema}, or a root-level schema accepted as
+	 * fallbacks. Backends using a different discovery format should normalize it to this
+	 * contract.
 	 * @param toolType built-in tool type or MCP server name; may be {@code null}
 	 * @return tool metadata; may be empty
 	 */

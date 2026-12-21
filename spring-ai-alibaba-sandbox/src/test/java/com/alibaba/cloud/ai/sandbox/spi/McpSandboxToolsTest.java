@@ -98,6 +98,24 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void preservesTopLevelDescriptionAndInputSchemaAlias() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("docs", Map.of()));
+		Map<String, Object> search = Map.of("description", "Search the documentation",
+				"input_schema", Map.of("type", "object", "properties", Map.of("query", Map.of("type", "string")),
+						"required", List.of("query")));
+		session.toolsByName.put("docs", Map.of("search", search));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("search"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("Search the documentation", tools.get(0).getSchema().description());
+		ToolCallback callback = tools.get(0).buildTool();
+		assertEquals("Search the documentation", callback.getToolDefinition().description());
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"properties\""));
+		assertTrue(callback.getToolDefinition().inputSchema().contains("\"required\""));
+	}
+
+	@Test
 	void rejectsConfigWithoutMcpServersEntry() {
 		RecordingSession session = new RecordingSession();
 		assertThrows(IllegalArgumentException.class,

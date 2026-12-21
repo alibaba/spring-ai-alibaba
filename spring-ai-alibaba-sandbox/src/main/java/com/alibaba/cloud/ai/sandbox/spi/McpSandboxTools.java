@@ -37,8 +37,9 @@ import java.util.Set;
  * ({@code {toolName: metadata}}) or a server-name envelope
  * ({@code {serverName: {toolName: metadata}}}). Metadata follows the AgentScope Runtime
  * shape {@code {"json_schema":{"function":{"description":...,"parameters":<JSON Schema>}}}}
- * with {@code inputSchema} and root-level schemas accepted as fallbacks. The extracted
- * parameter schema becomes the tool's top-level {@code inputSchema}.
+ * with {@code inputSchema}, {@code input_schema}, and root-level schemas accepted as
+ * fallbacks. The extracted parameter schema becomes the tool's top-level
+ * {@code inputSchema}.
  */
 public final class McpSandboxTools {
 
@@ -82,7 +83,7 @@ public final class McpSandboxTools {
 				}
 				Map<String, Object> info = asMap(entry.getValue());
 				Map<String, Object> function = asMap(asMap(info.get("json_schema")).get("function"));
-				String description = String.valueOf(function.getOrDefault("description", ""));
+				String description = extractDescription(info, function);
 				Map<String, Object> schema = extractParameterSchema(info, function);
 				SaaMCPTool tool = new SaaMCPTool(
 						new SandboxToolSchema(toolName, toolName, description, toJson(schema)));
@@ -104,15 +105,25 @@ public final class McpSandboxTools {
 		return create(session, serverConfigs, Set.of(), Set.of());
 	}
 
+	private static String extractDescription(Map<String, Object> info, Map<String, Object> function) {
+		Object description = function.get("description");
+		if (!(description instanceof String text) || text.isBlank()) {
+			description = info.get("description");
+		}
+		return description instanceof String text ? text : "";
+	}
+
 	private static Map<String, Object> extractParameterSchema(Map<String, Object> info,
 			Map<String, Object> function) {
 		Map<String, Object> parameters = asMap(function.get("parameters"));
 		if (!parameters.isEmpty()) {
 			return parameters;
 		}
-		Map<String, Object> inputSchema = asMap(info.get("inputSchema"));
-		if (!inputSchema.isEmpty()) {
-			return inputSchema;
+		for (String key : List.of("inputSchema", "input_schema", "parameters")) {
+			Map<String, Object> candidate = asMap(info.get(key));
+			if (!candidate.isEmpty()) {
+				return candidate;
+			}
 		}
 		if (function.containsKey("type") || function.containsKey("properties")) {
 			return function;
