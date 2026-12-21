@@ -20,6 +20,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -194,6 +196,34 @@ class AgentModelRoutingTest {
 		assertThat(primaryCalls).hasValue(1);
 		assertThat(unbudgetedCalls).hasValue(0);
 		assertThat(budgetedCalls).hasValue(1);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void wrappedCancellationDoesNotStartAFallback(boolean stream) {
+		var pending = new CompletableFuture<ChatResponse>();
+		var response = pending.thenApply(answer -> answer);
+		var primary = new StubModel(ChatOptions.builder().build(), prompt -> {
+			pending.cancel(false);
+			return response.join();
+		});
+		var calls = new AtomicInteger();
+		var fallback = new StubModel(ChatOptions.builder().build(), prompt -> {
+			calls.incrementAndGet();
+			return answer("fallback");
+		});
+		var agent = ReactAgent.builder().name("routing").model(primary)
+			.interceptors(ModelFallbackInterceptor.builder().addFallbackModel(fallback).build()).build();
+
+		assertThatThrownBy(() -> {
+			if (stream) {
+				agent.stream("question").blockLast(TIMEOUT);
+			}
+			else {
+				agent.call("question");
+			}
+		}).isInstanceOf(CancellationException.class);
+		assertThat(calls).hasValue(0);
 	}
 
 	@Test
