@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 
+import com.alibaba.cloud.ai.graph.agent.context.internal.SummaryGeneration;
 import com.alibaba.cloud.ai.graph.agent.hook.TokenCounter;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
 import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
@@ -273,9 +274,7 @@ public final class CheckpointContextCompaction {
 
 	private String summarize(Prompt input) {
 		try {
-			var response = this.summarizer.call(input);
-			var result = response == null ? null : response.getResult();
-			return result == null || result.getOutput() == null ? null : result.getOutput().getText();
+			return SummaryGeneration.text(this.summarizer.call(input));
 		}
 		catch (RuntimeException error) {
 			logger.warn("Conversation compaction summary failed ({})", error.getClass().getSimpleName());

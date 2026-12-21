@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.hook.summarization;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.context.internal.SummaryGeneration;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
@@ -207,15 +208,12 @@ public class SummarizationHook extends MessagesModelHook {
 
 		try {
 			Prompt summaryPromptObj = new Prompt(List.of(new UserMessage(prompt)));
-			var response = model.call(summaryPromptObj);
-			if (response != null && response.getResult() != null && response.getResult().getOutput() != null) {
-				return response.getResult().getOutput().getText();
-			}
+			return SummaryGeneration.text(model.call(summaryPromptObj));
 		}
 		catch (RuntimeException ex) {
 			log.warn("Conversation summary failed ({})", ex.getClass().getSimpleName());
+			return null;
 		}
-		return null;
 	}
 
 	private String getRoleName(Message message) {
