@@ -17,6 +17,11 @@ package com.alibaba.cloud.ai.graph.agent;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tool.DefaultCancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tool.StreamingToolCallback;
@@ -25,6 +30,8 @@ import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -32,6 +39,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -40,7 +48,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.ArrayList;
@@ -127,6 +137,123 @@ class AgentRunEventTest {
 		activeCall.cancel();
 		assertThat(cancelled.await(5, TimeUnit.SECONDS)).isTrue();
 		assertThat(pending).isCancelled();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "sync", "async", "interceptor" })
+	void parallelTimeoutEndsTheStartedAttemptBeforeTheNextModelTurn(String blockedAt) throws Exception {
+		var release = new CompletableFuture<String>();
+		var blocked = new CountDownLatch(1);
+		var invocations = new AtomicInteger();
+		var definition = ToolDefinition.builder().name("slow").description("Slow tool").inputSchema("{}").build();
+		var slow = new ToolCallback() {
+			@Override
+			public ToolDefinition getToolDefinition() {
+				return definition;
+			}
+
+			@Override
+			public String call(String arguments) {
+				if ("sync".equals(blockedAt)) {
+					blocked.countDown();
+					return release.join();
+				}
+				if (invocations.incrementAndGet() == 1) {
+					throw new IllegalStateException("retry me");
+				}
+				return "early-result";
+			}
+		};
+		var async = new AsyncToolCallback() {
+			@Override
+			public ToolDefinition getToolDefinition() {
+				return definition;
+			}
+
+			@Override
+			public String call(String arguments) {
+				throw new AssertionError("Expected callAsync");
+			}
+
+			@Override
+			public CompletableFuture<String> callAsync(String arguments, ToolContext context) {
+				blocked.countDown();
+				return release;
+			}
+		};
+		var interceptor = new ToolInterceptor() {
+			@Override
+			public String getName() {
+				return "hold-result";
+			}
+
+			@Override
+			public ToolCallResponse interceptToolCall(ToolCallRequest request, ToolCallHandler handler) {
+				var response = handler.call(request);
+				if ("interceptor".equals(blockedAt) && "slow".equals(request.getToolName())) {
+					response = handler.call(request);
+					blocked.countDown();
+					release.join();
+				}
+				return response;
+			}
+		};
+		var calls = List.of(new AssistantMessage.ToolCall("slow-id", "function", "slow", "{}"),
+				new AssistantMessage.ToolCall("fast-id", "function", "sample", "{}"));
+		var nextTurn = new CompletableFuture<String>();
+		var answer = new CompletableFuture<ChatResponse>();
+		var order = new CopyOnWriteArrayList<String>();
+		var timeout = new RunEvent.Tool("slow-id", 0, "slow", "Error: Tool execution timed out");
+		var model = model(prompt -> {
+			var result = toolResult(prompt);
+			if (result == null) {
+				var message = AssistantMessage.builder().toolCalls(calls).build();
+				return Flux.just(new ChatResponse(List.of(new Generation(message))));
+			}
+			order.add("model");
+			nextTurn.complete(result);
+			return Mono.fromFuture(answer).flux();
+		});
+		var agent = ReactAgent.builder().name("parallel").model(model).interceptors(interceptor)
+				.tools("async".equals(blockedAt) ? async : slow, callback(Flux.just(new ToolStreamPart.Completed("ok"))))
+				.parallelToolExecution(true).maxParallelTools(2).toolExecutionTimeout(Duration.ofMillis(1200)).build();
+		var workers = Executors.newFixedThreadPool(2);
+		var config = RunnableConfig.builder().addParallelNodeExecutor(RunnableConfig.AGENT_TOOL_NAME, workers).build();
+		try {
+			var run = agent.streamEvents("request", config, StreamOptions.all()).doOnNext(event -> {
+				if (event.type() == Type.TOOL_FAILED && timeout.equals(event.data())) {
+					order.add("timeout");
+				}
+			}).collectList().toFuture();
+			assertThat(blocked.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(nextTurn.get(5, TimeUnit.SECONDS)).isEqualTo("Error: Tool execution timed out");
+			release.complete("late-success");
+			// Keep the stream open until the losing worker has returned.
+			workers.shutdown();
+			assertThat(workers.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+			answer.complete(reply("done"));
+			var events = run.get(5, TimeUnit.SECONDS);
+			var attempts = events.stream().filter(event -> event.data() instanceof RunEvent.Tool tool
+					&& tool.toolCallId().equals("slow-id")).toList();
+			if ("interceptor".equals(blockedAt)) {
+				assertThat(attempts).extracting(RunEvent::type)
+						.containsExactly(Type.TOOL_STARTED, Type.TOOL_FAILED, Type.TOOL_STARTED, Type.TOOL_FAILED);
+				assertThat(attempts.get(1).data()).isEqualTo(new RunEvent.Tool("slow-id", 0, "slow", "Error: retry me"));
+				assertThat(attempts.get(2).scope()).isNotEqualTo(attempts.get(0).scope());
+				assertThat(attempts.get(3).scope()).isEqualTo(attempts.get(2).scope());
+			}
+			else {
+				assertThat(attempts).extracting(RunEvent::type).containsExactly(Type.TOOL_STARTED, Type.TOOL_FAILED);
+			}
+			assertThat(attempts.get(1).scope()).isEqualTo(attempts.get(0).scope());
+			assertThat(order).containsExactly("timeout", "model");
+			assertThat(events).extracting(RunEvent::data).contains(new RunEvent.Tool("fast-id", 1, "sample", "ok"));
+		}
+		finally {
+			release.complete("cleanup");
+			answer.complete(reply("cleanup"));
+			workers.shutdownNow();
+		}
 	}
 
 	private static StreamingToolCallback callback(Flux<ToolStreamPart> parts) {
