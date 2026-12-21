@@ -39,7 +39,7 @@ public interface SandboxSession extends AutoCloseable {
 	/**
 	 * Invoke a sandbox tool using the wire name understood by the sandbox server, for
 	 * example {@code read_file}, {@code browser_navigate}, or {@code run_ipython_cell}.
-	 * Callers normally obtain the wire name from {@link SandboxToolCatalog}.
+	 * Callers normally obtain the wire name from {@link SandboxToolDefinitions}.
 	 * @param name wire tool name
 	 * @param arguments tool arguments; never {@code null}
 	 * @return tool result as returned by the sandbox server
