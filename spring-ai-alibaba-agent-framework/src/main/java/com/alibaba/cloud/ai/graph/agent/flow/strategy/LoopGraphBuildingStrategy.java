@@ -18,6 +18,10 @@ package com.alibaba.cloud.ai.graph.agent.flow.strategy;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.action.AsyncCommandAction;
+import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.action.Command;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.FlowAgent;
@@ -26,9 +30,11 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.loop.LoopStrategy;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.enums.FlowAgentEnum;
 import com.alibaba.cloud.ai.graph.agent.flow.node.TransparentNode;
+import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -36,6 +42,7 @@ import java.util.stream.Stream;
 
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static com.alibaba.cloud.ai.graph.agent.hook.JumpTo.end;
 
 /**
  * Converts a LoopAgent into its corresponding StateGraph.
@@ -72,13 +79,7 @@ public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy
 		}
 
 		// Connect beforeModel hooks in the loop (execute before EVERY iteration)
-		String loopEntryNode;
-		if (!this.beforeModelHooks.isEmpty()) {
-			loopEntryNode = connectBeforeModelHookEdges(this.graph, subAgent.name(), this.beforeModelHooks);
-		}
-		else {
-			loopEntryNode = subAgent.name();
-		}
+		String loopEntryNode = connectIterationHooks(subAgent.name());
 
 		// Connect afterModel hooks in the loop (execute after EVERY iteration)
 		String afterSubAgentNode;
@@ -97,6 +98,48 @@ public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy
 			Boolean shouldContinue = state.value(loopStrategy.loopFlagKey(), false);
 			return shouldContinue ? "continue" : "break";
 		}), Map.of("continue", loopEntryNode, "break", this.exitNode));
+	}
+
+	@Override
+	void addBeforeModelHookNode(Hook hook, AsyncNodeActionWithConfig action) throws GraphStateException {
+		if (!hook.canJumpTo().contains(end)) {
+			super.addBeforeModelHookNode(hook, action);
+			return;
+		}
+		// An edge sees merged state. Only a jump written by this hook can end the loop.
+		super.addBeforeModelHookNode(hook, (state, config) -> action.apply(state, config).thenApply(update -> {
+			if (update.containsKey("jump_to") || !hasEndJump(state)) {
+				return update;
+			}
+			var cleared = new HashMap<>(update);
+			cleared.put("jump_to", OverAllState.MARK_FOR_REMOVAL);
+			return cleared;
+		}));
+	}
+
+	private String connectIterationHooks(String next) throws GraphStateException {
+		for (int i = this.beforeModelHooks.size() - 1; i >= 0; i--) {
+			Hook hook = this.beforeModelHooks.get(i);
+			String name = Hook.getFullHookName(hook) + ".beforeModel";
+			if (hook.canJumpTo().contains(end)) {
+				this.graph.addConditionalEdges(name, AsyncCommandAction.node_async((state, config) -> {
+					if (hasEndJump(state)) {
+						return new Command("break", Map.of("jump_to", OverAllState.MARK_FOR_REMOVAL));
+					}
+					return new Command("continue");
+				}), Map.of("continue", next, "break", this.exitNode));
+			}
+			else {
+				this.graph.addEdge(name, next);
+			}
+			next = name;
+		}
+		return next;
+	}
+
+	private static boolean hasEndJump(OverAllState state) {
+		Object jump = state.value("jump_to").orElse(null);
+		return jump == end || jump instanceof String value && end.name().equalsIgnoreCase(value);
 	}
 
 	/**
