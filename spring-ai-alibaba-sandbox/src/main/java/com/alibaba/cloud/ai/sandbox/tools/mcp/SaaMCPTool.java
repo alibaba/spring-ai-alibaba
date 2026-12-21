@@ -18,73 +18,44 @@ package com.alibaba.cloud.ai.sandbox.tools.mcp;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.manager.SandboxService;
-import io.agentscope.runtime.sandbox.tools.MCPTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolSchema;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
 import java.util.Map;
 
-public class SaaMCPTool extends BaseSandboxAwareTool<MCPTool, Map<String, Object>, SaaMCPTool.MCPToolResponse> {
-    public SaaMCPTool(String name, String toolType, String description,
-                      Map<String, Object> schema, Map<String, Object> serverConfigs,
-                      String sandboxType, SandboxService sandboxManager) {
-        super(new MCPTool(
-                name,
-                toolType,
-                description,
-                schema,
-                serverConfigs,
-                sandboxType,
-                sandboxManager
-        ));
-    }
+/**
+ * Spring AI callback for an MCP tool hosted inside a sandbox session.
+ *
+ * <p>The tool is identified by its schema; execution is delegated to the session through
+ * {@code callTool(<mcp tool name>, arguments)}.
+ */
+public class SaaMCPTool extends BaseSandboxAwareTool<Map<String, Object>, SaaMCPTool.MCPToolResponse> {
 
-    public SaaMCPTool(MCPTool mcpTool) {
-        super(mcpTool);
-    }
+	public SaaMCPTool(SandboxToolSchema schema) {
+		super(schema);
+	}
 
-    @Override
-    public MCPToolResponse apply(Map<String, Object> arguments, ToolContext toolContext) {
-        try {
-            String result = sandboxTool.executeMCPTool(arguments);
-            return new MCPToolResponse(result, "MCP tool execution completed");
-        } catch (Exception e) {
-            logger.error("MCP tool execution error: {}", e.getMessage());
-            return new MCPToolResponse(
-                    "Error",
-                    "MCP tool execution error: " + e.getMessage()
-            );
-        }
-    }
+	@Override
+	public MCPToolResponse apply(Map<String, Object> arguments, ToolContext toolContext) {
+		try {
+			String result = requireSession().callTool(this.schema.wireName(), arguments == null ? Map.of() : arguments);
+			return new MCPToolResponse(result, "MCP tool execution completed");
+		}
+		catch (Exception e) {
+			logger.error("MCP tool execution error: {}", e.getMessage());
+			return new MCPToolResponse("Error", "MCP tool execution error: " + e.getMessage());
+		}
+	}
 
-    public record MCPToolResponse(String result, String message) {
-        public MCPToolResponse(String result, String message) {
-            this.result = result;
-            this.message = message;
-        }
-    }
+	public record MCPToolResponse(String result, String message) {
+		public MCPToolResponse(String result, String message) {
+			this.result = result;
+			this.message = message;
+		}
+	}
 
-    public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Failed to serialize schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                )
-                .description(sandboxTool.getDescription())
-                .inputSchema(inputSchema)
-                .inputType(Map.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
-    }
+	public RuntimeFunctionToolCallback<?, ?> buildTool() {
+		return buildTool(Map.class);
+	}
 
 }

@@ -17,24 +17,22 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.ClickTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserClicker extends BaseSandboxAwareTool<ClickTool, SaaBrowserClicker.ClickToolRequest, SaaBrowserClicker.ClickToolResponse> {
+public class SaaBrowserClicker extends BaseSandboxAwareTool<SaaBrowserClicker.ClickToolRequest, SaaBrowserClicker.ClickToolResponse> {
 
     public SaaBrowserClicker() {
-        super(new ClickTool());
+        super(SandboxToolDefinitions.BROWSER_CLICK);
     }
 
     @Override
     public ClickToolResponse apply(ClickToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_click(request.element, request.ref);
+        String result = call(arguments("element", request.element, "ref", request.ref));
         return new ClickToolResponse(new Response(result, "Browser click completed"));
     }
 
@@ -79,23 +77,6 @@ public class SaaBrowserClicker extends BaseSandboxAwareTool<ClickTool, SaaBrowse
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Failed to build tool input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ClickToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ClickToolRequest.class);
     }
 }

@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.HandleDialogTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserDialogHandler extends BaseSandboxAwareTool<HandleDialogTool, SaaBrowserDialogHandler.HandleDialogToolRequest, SaaBrowserDialogHandler.HandleDialogToolResponse> {
+public class SaaBrowserDialogHandler extends BaseSandboxAwareTool<SaaBrowserDialogHandler.HandleDialogToolRequest, SaaBrowserDialogHandler.HandleDialogToolResponse> {
     public SaaBrowserDialogHandler() {
-        super(new HandleDialogTool());
+        super(SandboxToolDefinitions.BROWSER_HANDLE_DIALOG);
     }
 
     @Override
     public HandleDialogToolResponse apply(HandleDialogToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_handle_dialog(request.accept, request.promptText);
+        String result = call(arguments("accept", request.accept, "promptText", request.promptText));
         return new HandleDialogToolResponse(new Response(result, "Browser handle dialog completed"));
     }
 
@@ -80,23 +78,6 @@ public class SaaBrowserDialogHandler extends BaseSandboxAwareTool<HandleDialogTo
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(HandleDialogToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(HandleDialogToolRequest.class);
     }
 }
