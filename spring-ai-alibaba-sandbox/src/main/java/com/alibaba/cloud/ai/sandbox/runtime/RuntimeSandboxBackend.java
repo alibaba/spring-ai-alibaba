@@ -29,17 +29,29 @@ import io.agentscope.runtime.sandbox.manager.SandboxService;
  * only place that constructs {@link SandboxService}, which keeps the deprecated runtime
  * dependency confined to one adapter class.
  *
+ * <p>Lifecycle: the default constructor creates and starts a service. The explicit
+ * constructor wraps an existing service in the {@code NEW} state, so callers must invoke
+ * {@link #start()} before {@link #open}. {@link #cleanup()} transitions the backend to
+ * {@code CLOSED}; it is idempotent, and calling {@link #start()} or {@link #open()} after
+ * cleanup fails fast. A closed backend cannot be restarted; create a new backend instead.
+ *
  * <p>For production, construct a {@link SandboxService} with an explicit
  * {@link ManagerConfig} (for example a remote {@code baseUrl}) and pass it in, and treat
  * the service as an application-scoped singleton with explicit start and cleanup.
  */
 public class RuntimeSandboxBackend implements SandboxBackend {
 
+	private enum State {
+
+		NEW, STARTED, CLOSED
+
+	}
+
 	private final SandboxService service;
 
 	private final boolean ownsService;
 
-	private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
+	private State state = State.NEW;
 
 	/** Create and start a default Docker-backed runtime service. */
 	public RuntimeSandboxBackend() {
@@ -48,7 +60,8 @@ public class RuntimeSandboxBackend implements SandboxBackend {
 	}
 
 	/**
-	 * Wrap an existing runtime service. The caller owns its lifecycle unless
+	 * Wrap an existing runtime service. The backend starts in the {@code NEW} state; call
+	 * {@link #start()} before opening sessions. The caller owns its lifecycle unless
 	 * {@code ownsService} is set.
 	 * @param service runtime sandbox service
 	 * @param ownsService whether {@link #cleanup()} should clean up this service
@@ -61,21 +74,35 @@ public class RuntimeSandboxBackend implements SandboxBackend {
 	/**
 	 * Start the underlying service once. Safe to call repeatedly, for example from a
 	 * Spring {@code initMethod} when the default constructor already started it.
+	 * @throws IllegalStateException if the backend has been closed
 	 */
-	public void start() {
-		if (this.started.compareAndSet(false, true)) {
-			this.service.start();
+	public synchronized void start() {
+		if (this.state == State.CLOSED) {
+			throw new IllegalStateException("Sandbox backend has been closed and cannot be restarted");
 		}
+		if (this.state == State.STARTED) {
+			return;
+		}
+		this.service.start();
+		this.state = State.STARTED;
 	}
 
 	@Override
-	public SandboxSession open(String userId, String sessionId, SandboxType type) {
+	public synchronized SandboxSession open(String userId, String sessionId, SandboxType type) {
+		if (this.state == State.CLOSED) {
+			throw new IllegalStateException("Sandbox backend has been closed");
+		}
+		if (this.state == State.NEW) {
+			throw new IllegalStateException("Sandbox backend has not been started; call start() first");
+		}
 		return new RuntimeSandboxSession(this.service, userId, sessionId, type);
 	}
 
 	@Override
-	public void cleanup() {
-		if (this.ownsService) {
+	public synchronized void cleanup() {
+		State previous = this.state;
+		this.state = State.CLOSED;
+		if (previous == State.STARTED && this.ownsService) {
 			this.service.cleanupAllSandboxes();
 		}
 	}

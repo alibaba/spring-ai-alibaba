@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SandboxToolArgumentTest {
@@ -54,6 +55,14 @@ class SandboxToolArgumentTest {
 
 		assertEquals("run_ipython_cell", session.names.get(0));
 		assertEquals(Map.of("code", "print(1)"), session.arguments.get(0));
+	}
+
+	@Test
+	void unboundSessionFailsFast() {
+		SaaFsFileReader reader = new SaaFsFileReader();
+
+		assertThrows(IllegalStateException.class, () -> reader.apply(
+				new SaaFsFileReader.ReadFileToolRequest("/workspace/demo.txt"), new ToolContext(Map.of())));
 	}
 
 	@Test

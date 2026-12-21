@@ -78,15 +78,17 @@ public abstract class BaseSandboxAwareTool<Req, Res> implements SandboxAwareTool
 	}
 
 	/**
-	 * Invoke the bound sandbox session and convert failures into tool error text, keeping
-	 * the previous behaviour where a failed sandbox call is reported to the model rather
-	 * than crashing the tool callback.
+	 * Invoke the bound sandbox session and convert execution failures into tool error
+	 * text, keeping the previous behaviour where a failed sandbox call is reported to the
+	 * model rather than crashing the tool callback. Misconfiguration such as an unbound
+	 * session is not converted and fails fast with {@link IllegalStateException}.
 	 * @param arguments tool arguments
 	 * @return sandbox result or error text
 	 */
 	protected String call(java.util.Map<String, Object> arguments) {
+		SandboxSession boundSession = requireSession();
 		try {
-			return requireSession().callTool(this.schema.wireName(),
+			return boundSession.callTool(this.schema.wireName(),
 					arguments == null ? java.util.Map.of() : arguments);
 		}
 		catch (RuntimeException ex) {

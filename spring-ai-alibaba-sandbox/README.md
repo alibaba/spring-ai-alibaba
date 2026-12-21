@@ -79,6 +79,10 @@ RuntimeSandboxBackend sandboxBackend() {
 }
 ```
 
+Wrapping an existing service leaves the backend in the `NEW` state, so `start()` must run
+before `open()`. `cleanup()` is idempotent and closes the backend; calling `start()` or
+`open()` afterwards fails fast, so create a new backend to restart.
+
 Create a separate session per user/session isolation boundary. Do not reuse the same user
 and session identifiers for mutually untrusted workloads.
 

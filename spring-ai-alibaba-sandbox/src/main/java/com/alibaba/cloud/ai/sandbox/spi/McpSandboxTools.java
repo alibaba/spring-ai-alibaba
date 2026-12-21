@@ -32,6 +32,13 @@ import java.util.Set;
  * {@link SandboxSession#addMcpServers(Map, boolean)}; this helper enumerates the tools they
  * expose and wraps each in a {@link SaaMCPTool}. Filtering by whitelist and blacklist
  * matches the previous runtime converter behaviour.
+ *
+ * <p>Discovery results are normalized from either a flat map
+ * ({@code {toolName: metadata}}) or a server-name envelope
+ * ({@code {serverName: {toolName: metadata}}}). Metadata follows the AgentScope Runtime
+ * shape {@code {"json_schema":{"function":{"description":...,"parameters":<JSON Schema>}}}}
+ * with {@code inputSchema} and root-level schemas accepted as fallbacks. The extracted
+ * parameter schema becomes the tool's top-level {@code inputSchema}.
  */
 public final class McpSandboxTools {
 

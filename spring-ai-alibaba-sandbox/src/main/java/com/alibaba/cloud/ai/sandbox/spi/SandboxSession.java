@@ -57,8 +57,17 @@ public interface SandboxSession extends AutoCloseable {
 
 	/**
 	 * List tools registered in the sandbox.
-	 * @param toolType optional tool type filter; may be {@code null}
-	 * @return tool metadata keyed by tool name
+	 *
+	 * <p>For built-in tools callers pass a tool type; for MCP discovery callers pass the
+	 * MCP server name and expect metadata keyed by tool name, either flat
+	 * ({@code {toolName: metadata}}) or wrapped by server name
+	 * ({@code {serverName: {toolName: metadata}}}). Tool metadata follows the AgentScope
+	 * Runtime discovery shape
+	 * {@code {"json_schema":{"function":{"description":...,"parameters":<JSON Schema>}}}},
+	 * with {@code inputSchema} or a root-level schema accepted as fallbacks. Backends using
+	 * a different discovery format should normalize it to this contract.
+	 * @param toolType built-in tool type or MCP server name; may be {@code null}
+	 * @return tool metadata; may be empty
 	 */
 	Map<String, Object> listTools(String toolType);
 
