@@ -283,15 +283,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * Sequential execution of tool calls (original behavior).
 	 *
 	 * <p>
-	 * Each tool gets its own isolated state update map. This prevents a subsequent tool's
-	 * timeout from clearing state updates from previously successful tools. The isolation
-	 * is achieved by:
-	 * <ol>
-	 * <li>Creating a new {@code ConcurrentHashMap} for each tool execution</li>
-	 * <li>Immediately merging successful updates into {@code mergedUpdates}</li>
-	 * <li>If a tool times out, only its isolated map is cleared (line 549), not the
-	 * already-merged data</li>
-	 * </ol>
+	 * Each tool contributes its successful updates before the next tool runs.
 	 * </p>
 	 *
 	 * <p>
@@ -322,13 +314,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 		Map<String, ToolOutcome> outcomes = new LinkedHashMap<>();
 
 		for (var dispatch : toolCalls) {
-			// Each tool gets its own isolated update map
-			// If this tool times out, clear() only affects this map, not mergedUpdates
 			Map<String, Object> toolSpecificUpdate = new ConcurrentHashMap<>();
 			var outcome = executeToolCallWithInterceptors(dispatch, state, config, toolSpecificUpdate,
 					false, execution, null, -1);
 			outcomes.put(dispatch.key(), outcome);
-			// Merge immediately - subsequent timeout clear() won't affect already-merged data
 			mergedUpdates.putAll(toolSpecificUpdate);
 		}
 
@@ -339,8 +328,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * Parallel execution of tool calls with concurrency limiting.
 	 *
 	 * <p>
-	 * Each tool receives a separate state snapshot. Tools write state updates through
-	 * the {@code extraStateFromToolCall} map.
+	 * Each tool receives a separate state snapshot. Only successful calls contribute
+	 * updates to the collector.
 	 * </p>
 	 *
 	 * <h3>State Merge Semantics</h3>
@@ -588,8 +577,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 			}
 		}
 
-		// Create base handler that actually executes the tool
+		// A timed-out callback can keep writing even after an interceptor starts a retry.
+		var successfulUpdates = new AtomicReference<Map<String, Object>>(Map.of());
 		ToolCallHandler baseHandler = req -> {
+			successfulUpdates.set(Map.of());
 			execution.cancellation().throwIfCancelled();
 			if (pauseSignal.get() != null) {
 				throw pauseSignal.get();
@@ -641,6 +632,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 				toolContextMap.put(AgentTool.CONTINUATION_CONTEXT_KEY, continuation);
 			}
 
+			Map<String, Object> attemptUpdates = new ConcurrentHashMap<>();
 			// Handle tools that need state injection:
 			// - StateAwareToolCallback (including AsyncToolCallback)
 			// - FunctionToolCallback
@@ -648,7 +640,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			if (toolCallback instanceof StateAwareToolCallback || toolCallback instanceof FunctionToolCallback<?, ?>
 					|| toolCallback instanceof MethodToolCallback) {
 				toolContextMap.putAll(Map.of(AGENT_STATE_CONTEXT_KEY, state, AGENT_CONFIG_CONTEXT_KEY, config,
-						AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, extraStateFromToolCall));
+						AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, attemptUpdates));
 				toolContextMap.put(AGENT_TOOL_CALL_ID_CONTEXT_KEY, dispatch.key());
 			}
 
@@ -661,16 +653,16 @@ public class AgentToolNode implements NodeActionWithConfig {
 				toolEvents.emit(RunEvent.Type.TOOL_STARTED, scope.options().includeToolArguments() ? req.getArguments() : null);
 			}
 			try {
-				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig, extraStateFromToolCall,
+				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig,
 						inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
 				boolean cancelled = execution.cancellation().isCancelled() || Thread.currentThread().isInterrupted();
 				boolean failed = response.isError() || toolEvents.failure != null;
-				if (failed || cancelled) {
-					extraStateFromToolCall.clear();
-				}
 				toolEvents.emit(cancelled ? RunEvent.Type.TOOL_CANCELLED
 						: failed ? RunEvent.Type.TOOL_FAILED : RunEvent.Type.TOOL_COMPLETED,
 						cancelled ? null : toolEvents.failure == null ? response.getResult() : toolEvents.failure);
+				if (!failed && !cancelled) {
+					successfulUpdates.set(attemptUpdates);
+				}
 				return response;
 			}
 			catch (AgentTool.Interrupted interrupted) {
@@ -703,8 +695,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 							.arguments(saved.arguments()).build())
 					: chainedHandler.call(request);
 			if (pause.get() == null) {
-				if (response.isError()) {
-					extraStateFromToolCall.clear();
+				if (!response.isError()) {
+					extraStateFromToolCall.putAll(successfulUpdates.get());
 				}
 				return ToolOutcome.completed(response);
 			}
@@ -714,7 +706,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 				throw ex;
 			}
 		}
-		extraStateFromToolCall.clear();
 		return new ToolOutcome(null, pause.get());
 	}
 
@@ -775,7 +766,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates
 	 * @param inParallelExecution true if called from parallel execution context
 	 * @return the tool call response
 	 */
@@ -786,7 +776,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates
 	 * @param inParallelExecution true if called from parallel execution context
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution
@@ -794,12 +783,12 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolCallResponse executeToolByType(ToolCallback toolCallback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
-			boolean inParallelExecution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
+			Map<String, Object> toolContextMap, RunnableConfig config, boolean inParallelExecution,
+			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
 			CancellationToken cancellation, ToolEvents events) {
 
 		if (toolCallback instanceof AsyncToolCallback async) {
-			return executeAsyncTool(async, request, toolContextMap, config, extraStateFromToolCall, cancellationTokens,
+			return executeAsyncTool(async, request, toolContextMap, config, cancellationTokens,
 					toolIndex, cancellation, events);
 		}
 		else if (wrapSyncToolsAsAsync && !inParallelExecution) {
@@ -810,7 +799,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			Executor executor = getToolExecutor(config);
 			AsyncToolCallback wrappedAsync = AsyncToolCallbackAdapter.wrapIfNeeded(toolCallback, executor,
 					toolExecutionTimeout);
-			return executeAsyncTool(wrappedAsync, request, toolContextMap, config, extraStateFromToolCall,
+			return executeAsyncTool(wrappedAsync, request, toolContextMap, config,
 					cancellationTokens, toolIndex, cancellation, events);
 		}
 		else {
@@ -837,7 +826,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates from tool execution
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution (may be null)
 	 * @param toolIndex the index of this tool in the parallel execution (used as key in
@@ -845,7 +833,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
+			Map<String, Object> toolContextMap, RunnableConfig config,
 			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex, CancellationToken cancellation,
 			ToolEvents events) {
 
@@ -901,13 +889,11 @@ public class AgentToolNode implements NodeActionWithConfig {
 				throw interrupted;
 			}
 
-			// Clear state updates on timeout to prevent stale data from being merged
 			if (cause instanceof TimeoutException) {
 				// Cancel the token to notify the tool to stop gracefully
 				if (cancellationToken != null) {
 					cancellationToken.cancel();
 				}
-				extraStateFromToolCall.clear();
 				logger.warn("Async tool {} timed out, discarding any state updates", request.getToolName());
 				return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), extractErrorMessage(cause));
 			}
