@@ -34,6 +34,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.InterceptorChain;
+import com.alibaba.cloud.ai.graph.agent.tool.ContextSourceTool;
 import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
@@ -69,6 +70,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.function.UnaryOperator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -261,15 +263,19 @@ public class AgentLlmNode implements NodeActionWithConfig {
 				.context(contextMap);
 
 		List<String> toolNames = new ArrayList<>();
+		var contextSourceTools = new HashSet<String>();
 		Map<String, String> toolDescriptions = new HashMap<>();
 		for (ToolCallback callback : configuredCallbacks) {
 			var definition = callback.getToolDefinition();
 			toolNames.add(definition.name());
+			if (callback instanceof ContextSourceTool) {
+				contextSourceTools.add(definition.name());
+			}
 			if (StringUtils.hasLength(definition.description())) {
 				toolDescriptions.put(definition.name(), definition.description());
 			}
 		}
-		requestBuilder.availableTools(toolNames).toolDescriptions(toolDescriptions);
+		requestBuilder.availableTools(toolNames).contextSourceTools(contextSourceTools).toolDescriptions(toolDescriptions);
 
 		if (StringUtils.hasLength(this.systemPrompt)) {
 			requestBuilder.systemMessage(new SystemMessage(this.systemPrompt));
