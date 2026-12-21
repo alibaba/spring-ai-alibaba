@@ -113,6 +113,18 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void handlesParametersAliasFlatMapWhenServerAndToolShareName() {
+		RecordingSession session = new RecordingSession();
+		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));
+		session.toolsByName.put("fetch", Map.of("fetch", Map.of("parameters", Map.of("type", "object"))));
+
+		List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of("fetch"), Set.of());
+		assertEquals(1, tools.size());
+		assertEquals("fetch", tools.get(0).getSchema().name());
+		assertTrue(tools.get(0).getSchema().inputSchema().contains("\"type\""));
+	}
+
+	@Test
 	void unwrapsServerEnvelope() {
 		RecordingSession session = new RecordingSession();
 		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));

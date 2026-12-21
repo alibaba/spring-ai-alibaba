@@ -122,11 +122,9 @@ public final class McpSandboxTools {
 		if (!parameters.isEmpty()) {
 			return parameters;
 		}
-		for (String key : SCHEMA_KEYS) {
-			Map<String, Object> candidate = asMap(info.get(key));
-			if (!candidate.isEmpty()) {
-				return candidate;
-			}
+		Map<String, Object> schemaField = schemaField(info);
+		if (schemaField != null && !schemaField.isEmpty()) {
+			return schemaField;
 		}
 		if (looksLikeJsonSchema(function)) {
 			return function;
@@ -135,6 +133,20 @@ public final class McpSandboxTools {
 			return info;
 		}
 		return Map.of();
+	}
+
+	/**
+	 * Return the first recognized parameter-schema field on a tool metadata map, or
+	 * {@code null} when none of {@link #SCHEMA_KEYS} is present. Classification and
+	 * extraction both use this helper so the accepted aliases cannot diverge.
+	 */
+	private static Map<String, Object> schemaField(Map<String, Object> info) {
+		for (String key : SCHEMA_KEYS) {
+			if (info.get(key) instanceof Map<?, ?> map) {
+				return asMap(map);
+			}
+		}
+		return null;
 	}
 
 	private static Map<String, Object> toolsForServer(Map<String, Object> tools, String serverName) {
@@ -157,9 +169,8 @@ public final class McpSandboxTools {
 	 * the server's name.
 	 */
 	private static boolean isToolMetadata(Map<String, Object> value) {
-		return value.containsKey("json_schema") || value.containsKey("inputSchema")
-				|| value.containsKey("input_schema") || value.get("description") instanceof String
-				|| looksLikeJsonSchema(value);
+		return value.containsKey("json_schema") || value.get("description") instanceof String
+				|| looksLikeJsonSchema(value) || schemaField(value) != null;
 	}
 
 	/**
