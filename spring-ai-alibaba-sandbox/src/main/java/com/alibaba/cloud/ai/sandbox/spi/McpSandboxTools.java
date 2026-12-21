@@ -166,20 +166,36 @@ public final class McpSandboxTools {
 	/**
 	 * Distinguish one tool's metadata from a server-level envelope. A flat discovery map
 	 * keyed by tool name must not be mistaken for an envelope when the tool happens to share
-	 * the server's name.
+	 * the server's name. Field contents are checked structurally so envelope entries whose
+	 * tool names coincide with schema aliases (for example {@code properties} or
+	 * {@code inputSchema}) are not misclassified.
 	 */
 	private static boolean isToolMetadata(Map<String, Object> value) {
-		return value.containsKey("json_schema") || value.get("description") instanceof String
-				|| looksLikeJsonSchema(value) || schemaField(value) != null;
+		Object jsonSchema = value.get("json_schema");
+		if (jsonSchema instanceof Map<?, ?> nested) {
+			Map<String, Object> nestedSchema = asMap(nested);
+			if (nestedSchema.containsKey("function") || looksLikeJsonSchema(nestedSchema)) {
+				return true;
+			}
+		}
+		if (value.get("description") instanceof String) {
+			return true;
+		}
+		if (looksLikeJsonSchema(value)) {
+			return true;
+		}
+		Map<String, Object> schema = schemaField(value);
+		return schema != null && looksLikeJsonSchema(schema);
 	}
 
 	/**
 	 * Shared root-schema predicate used both when classifying a discovery entry and when
-	 * extracting its parameter schema, so the two decisions cannot drift apart.
+	 * extracting its parameter schema, so the two decisions cannot drift apart. A bare
+	 * {@code properties} map is intentionally not enough: an envelope tool may be named
+	 * {@code properties}.
 	 */
 	private static boolean looksLikeJsonSchema(Map<String, Object> value) {
-		return value.get("type") instanceof String || value.get("properties") instanceof Map<?, ?>
-				|| value.get("required") instanceof Collection<?>;
+		return value.get("type") instanceof String || value.get("required") instanceof Collection<?>;
 	}
 
 	@SuppressWarnings("unchecked")

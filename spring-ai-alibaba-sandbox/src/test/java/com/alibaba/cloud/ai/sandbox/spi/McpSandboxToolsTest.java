@@ -125,6 +125,29 @@ class McpSandboxToolsTest {
 	}
 
 	@Test
+	void unwrapsServerEnvelopeForSchemaNamedTools() {
+		Map<String, Map<String, Object>> toolsByName = Map.of(
+				"properties", Map.of("inputSchema", Map.of("type", "object")),
+				"inputSchema", Map.of("json_schema",
+						Map.of("function", Map.of("description", "Input schema tool",
+								"parameters", Map.of("type", "object")))),
+				"json_schema", Map.of("description", "JSON schema tool",
+						"inputSchema", Map.of("type", "object")));
+
+		for (Map.Entry<String, Map<String, Object>> entry : toolsByName.entrySet()) {
+			String toolName = entry.getKey();
+			RecordingSession session = new RecordingSession();
+			Map<String, Object> config = Map.of("mcpServers", Map.of("docs", Map.of()));
+			session.toolsByName.put("docs", Map.of("docs", Map.of(toolName, entry.getValue())));
+
+			List<SaaMCPTool> tools = McpSandboxTools.create(session, config, Set.of(toolName), Set.of());
+			assertEquals(1, tools.size(), toolName);
+			assertEquals(toolName, tools.get(0).getSchema().name());
+			assertTrue(tools.get(0).getSchema().inputSchema().contains("\"type\""), toolName);
+		}
+	}
+
+	@Test
 	void unwrapsServerEnvelope() {
 		RecordingSession session = new RecordingSession();
 		Map<String, Object> config = Map.of("mcpServers", Map.of("fetch", Map.of()));
