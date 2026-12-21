@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,7 +38,9 @@ class McpSandboxToolsTest {
 		RecordingSession session = new RecordingSession();
 		Map<String, Object> config = Map.of("mcpServers", Map.of("weather", Map.of()));
 		Map<String, Object> forecast = Map.of("json_schema", Map.of("function",
-				Map.of("description", "Get forecast", "parameters", Map.of("type", "object"))));
+				Map.of("description", "Get forecast", "parameters",
+						Map.of("type", "object", "properties", Map.of("city", Map.of("type", "string")),
+								"required", List.of("city")))));
 		Map<String, Object> alerts = Map.of("json_schema",
 				Map.of("function", Map.of("description", "Get alerts")));
 		session.toolsByName.put("weather", Map.of("forecast", forecast, "alerts", alerts));
@@ -50,7 +53,13 @@ class McpSandboxToolsTest {
 		List<SaaMCPTool> filtered = McpSandboxTools.create(session, config, Set.of("forecast"), Set.of());
 		assertEquals(1, filtered.size());
 		assertEquals("forecast", filtered.get(0).getSchema().name());
-		assertTrue(filtered.get(0).getSchema().inputSchema().contains("\"parameters\""));
+		String inputSchema = filtered.get(0).getSchema().inputSchema();
+		assertTrue(inputSchema.contains("\"properties\""));
+		assertTrue(inputSchema.contains("\"required\""));
+		assertFalse(inputSchema.contains("\"parameters\""));
+		ToolCallback callback = filtered.get(0).buildTool();
+		assertEquals(inputSchema, callback.getToolDefinition().inputSchema());
+		assertFalse(callback.getToolDefinition().inputSchema().contains("\"parameters\""));
 
 		List<SaaMCPTool> noAlerts = McpSandboxTools.create(session, config, Set.of(), Set.of("alerts"));
 		assertEquals(1, noAlerts.size());

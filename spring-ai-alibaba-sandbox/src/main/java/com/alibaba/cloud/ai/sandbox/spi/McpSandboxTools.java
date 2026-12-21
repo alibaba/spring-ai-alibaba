@@ -76,7 +76,7 @@ public final class McpSandboxTools {
 				Map<String, Object> info = asMap(entry.getValue());
 				Map<String, Object> function = asMap(asMap(info.get("json_schema")).get("function"));
 				String description = String.valueOf(function.getOrDefault("description", ""));
-				Map<String, Object> schema = function.isEmpty() ? info : function;
+				Map<String, Object> schema = extractParameterSchema(info, function);
 				SaaMCPTool tool = new SaaMCPTool(
 						new SandboxToolSchema(toolName, toolName, description, toJson(schema)));
 				tool.setSession(session);
@@ -95,6 +95,25 @@ public final class McpSandboxTools {
 	/** Register MCP servers and return all exposed tools. */
 	public static List<SaaMCPTool> create(SandboxSession session, Map<String, Object> serverConfigs) {
 		return create(session, serverConfigs, Set.of(), Set.of());
+	}
+
+	private static Map<String, Object> extractParameterSchema(Map<String, Object> info,
+			Map<String, Object> function) {
+		Map<String, Object> parameters = asMap(function.get("parameters"));
+		if (!parameters.isEmpty()) {
+			return parameters;
+		}
+		Map<String, Object> inputSchema = asMap(info.get("inputSchema"));
+		if (!inputSchema.isEmpty()) {
+			return inputSchema;
+		}
+		if (function.containsKey("type") || function.containsKey("properties")) {
+			return function;
+		}
+		if (info.containsKey("type") || info.containsKey("properties")) {
+			return info;
+		}
+		return Map.of();
 	}
 
 	private static Map<String, Object> toolsForServer(Map<String, Object> tools, String serverName) {
