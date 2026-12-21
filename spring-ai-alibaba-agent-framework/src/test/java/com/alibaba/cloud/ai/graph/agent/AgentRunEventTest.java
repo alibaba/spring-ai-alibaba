@@ -15,12 +15,14 @@
  */
 package com.alibaba.cloud.ai.graph.agent;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.node.AgentToolNode;
 import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tool.DefaultCancellationToken;
@@ -28,6 +30,7 @@ import com.alibaba.cloud.ai.graph.agent.tool.StreamingToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolStreamPart;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,12 +44,14 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProcessor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -137,6 +142,62 @@ class AgentRunEventTest {
 		activeCall.cancel();
 		assertThat(cancelled.await(5, TimeUnit.SECONDS)).isTrue();
 		assertThat(pending).isCancelled();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void cancellationDuringToolStartedPreventsCallbackInvocation(boolean sameThread) throws Exception {
+		var calls = List.of(new AssistantMessage.ToolCall("one", "function", "sample", "{}"),
+				new AssistantMessage.ToolCall("two", "function", "sample", "{}"));
+		var message = AssistantMessage.builder().toolCalls(calls).build();
+		var state = new OverAllState(Map.of("messages", List.of(message)));
+		var invocations = new AtomicInteger();
+		var tool = new ToolCallback() {
+			@Override
+			public ToolDefinition getToolDefinition() {
+				return ToolDefinition.builder().name("sample").description("Sample tool").inputSchema("{}").build();
+			}
+
+			@Override
+			public String call(String arguments) {
+				invocations.incrementAndGet();
+				return "late";
+			}
+		};
+		var node = AgentToolNode.builder().agentName("parallel").parallelToolExecution(true)
+				.toolCallbacks(List.of(tool))
+				.toolExecutionExceptionProcessor(DefaultToolExecutionExceptionProcessor.builder().build()).build();
+		var tasks = new ArrayBlockingQueue<Runnable>(2);
+		var config = RunnableConfig.builder().addParallelNodeExecutor(RunnableConfig.AGENT_TOOL_NAME, tasks::add).build();
+		var pending = new CompletableFuture<CompletableFuture<?>>();
+		var done = new CompletableFuture<Void>();
+		var canceller = Executors.newSingleThreadExecutor();
+		try {
+			var events = RunEventContext.capture(StreamOptions.all(), context -> {
+				pending.complete(node.applyAsync(state, config.withEventContext(context)));
+				return Mono.fromFuture(done);
+			}).doOnNext(event -> {
+				if (event.type() == Type.TOOL_STARTED) {
+					// A synchronous subscriber holds the delivery monitor. Cancellation must
+					// return without waiting for publication or emitting a terminal event first.
+					CompletableFuture.runAsync(() -> pending.join().cancel(true), sameThread ? Runnable::run : canceller)
+							.orTimeout(5, TimeUnit.SECONDS).join();
+				}
+			}).collectList().toFuture();
+			var first = tasks.poll(5, TimeUnit.SECONDS);
+			assertThat(first).isNotNull();
+			// Submission of the second task means the first cancellation handler is installed.
+			assertThat(tasks.poll(5, TimeUnit.SECONDS)).isNotNull();
+			first.run();
+			done.complete(null);
+			assertThat(events.get(5, TimeUnit.SECONDS)).extracting(RunEvent::type)
+					.containsExactly(Type.TOOL_STARTED, Type.TOOL_CANCELLED);
+			assertThat(invocations).hasValue(0);
+		}
+		finally {
+			done.complete(null);
+			canceller.shutdownNow();
+		}
 	}
 
 	@ParameterizedTest

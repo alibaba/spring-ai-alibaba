@@ -421,14 +421,18 @@ public class AgentToolNode implements NodeActionWithConfig {
 				}
 			}, dispatchExecutor)
 				.orTimeout(toolExecutionTimeout.toMillis(), TimeUnit.MILLISECONDS)
-				.exceptionally(ex -> {
+				.handle((ignored, ex) -> {
+					if (ex == null) {
+						return events.finish();
+					}
 					// CAS: only set error if still null (tool hasn't completed successfully)
 					Throwable cause = ex instanceof CompletionException ? ex.getCause() : ex;
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
+						failures.add(ex);
 						if (cause instanceof TimeoutException) {
-							events.stop(RunEvent.Type.TOOL_FAILED, errorResponse.getResult());
+							var terminal = events.stop(RunEvent.Type.TOOL_FAILED, errorResponse.getResult());
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
 							DefaultCancellationToken token = cancellationTokens.get(index);
@@ -437,20 +441,17 @@ public class AgentToolNode implements NodeActionWithConfig {
 								logger.debug("Cancelled tool {} at index {} due to outer timeout",
 										toolCall.name(), index);
 							}
+							return terminal;
 						}
-						failures.add(ex);
 					}
-					return null;
+					return events.finish();
 				});
 			execution.cancellation().onCancel(() -> task.cancel(true));
 			return task.whenComplete((ignored, error) -> {
 				if (task.isCancelled()) {
 					events.stop(RunEvent.Type.TOOL_CANCELLED, null);
 				}
-				else {
-					events.finish();
-				}
-			});
+			}).thenCompose(Function.identity());
 		}).toList();
 
 		// Wait for all tools to complete
@@ -667,8 +668,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 				if (parallelEvents == null) {
 					toolEvents.start();
 				}
-				else {
-					parallelEvents.start(toolEvents);
+				else if (!parallelEvents.start(toolEvents)) {
+					throw new ToolCancelledException("Tool dispatch stopped before callback invocation");
 				}
 			}
 			try {
@@ -1072,32 +1073,50 @@ public class AgentToolNode implements NodeActionWithConfig {
 	// Publish the previous attempt before a retry, but settle the last one with the dispatch.
 	private static final class ParallelToolEvents {
 
-		private ToolEvents current;
+		private CompletableFuture<ToolEvents> current;
 		private boolean stopped;
 
-		private synchronized void start(ToolEvents attempt) {
-			if (stopped) {
-				attempt.scope.close();
-				return;
-			}
+		private boolean start(ToolEvents attempt) {
+			// A retry follows a completed handler invocation. Its terminal subscriber
+			// may cancel the dispatch before we register the next attempt.
 			finish();
-			current = attempt;
-			attempt.start();
-		}
-
-		private synchronized void stop(RunEvent.Type type, Object value) {
-			stopped = true;
-			if (current != null) {
-				current.finish(type, value);
-				current = null;
+			var started = new CompletableFuture<ToolEvents>();
+			synchronized (this) {
+				if (stopped) {
+					attempt.scope.close();
+					return false;
+				}
+				current = started;
+			}
+			try {
+				attempt.start();
+			}
+			finally {
+				started.complete(attempt);
+			}
+			synchronized (this) {
+				return current == started;
 			}
 		}
 
-		private synchronized void finish() {
-			if (current != null) {
-				current.finish();
-				current = null;
-			}
+		// Delivery can synchronously cancel other dispatches. Never publish or wait
+		// under this monitor, including when TOOL_STARTED is still being delivered.
+		private synchronized CompletableFuture<ToolEvents> detach(boolean stop) {
+			stopped |= stop;
+			var attempt = current;
+			current = null;
+			return attempt;
+		}
+
+		private CompletableFuture<Void> stop(RunEvent.Type type, Object value) {
+			var attempt = detach(true);
+			return attempt == null ? CompletableFuture.completedFuture(null)
+					: attempt.thenAccept(events -> events.finish(type, value));
+		}
+
+		private CompletableFuture<Void> finish() {
+			var attempt = detach(false);
+			return attempt == null ? CompletableFuture.completedFuture(null) : attempt.thenAccept(ToolEvents::finish);
 		}
 	}
 
