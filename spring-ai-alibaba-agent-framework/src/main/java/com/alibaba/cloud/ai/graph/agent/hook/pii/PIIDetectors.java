@@ -152,7 +152,8 @@ public class PIIDetectors {
 	 * '-', joined by single dots, then an optional port. The last label ends before CJK,
 	 * kana or Hangul text that follows it without a space (see {@link #hostEnd}).</li>
 	 * <li>Path, query and fragment run up to whitespace (Unicode spaces included), a
-	 * control character, a character that cannot appear unescaped in a URL, or non-ASCII
+	 * control or bidirectional formatting character (see {@link #isBidiFormatting}), a
+	 * character that cannot appear unescaped in a URL, or non-ASCII
 	 * punctuation such as '。', '，' or '」', so that a URL inside JSON, markup, terminal
 	 * output or CJK prose does not take the text after it. Redacting only the host would
 	 * leave tokens and keys in the query string in the clear. Non-ASCII letters are path
@@ -203,7 +204,7 @@ public class PIIDetectors {
 			while (end < text.length()) {
 				int c = text.codePointAt(end);
 				if (Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c)
-						|| URL_STOP_CHARACTERS.indexOf(c) >= 0 || isNonAsciiPunctuation(c)) {
+						|| isBidiFormatting(c) || URL_STOP_CHARACTERS.indexOf(c) >= 0 || isNonAsciiPunctuation(c)) {
 					break;
 				}
 				if (emphasisRun > 0 && c == emphasis) {
@@ -351,6 +352,21 @@ public class PIIDetectors {
 					Character.FINAL_QUOTE_PUNCTUATION, Character.OTHER_PUNCTUATION -> true;
 			default -> false;
 		};
+	}
+
+	/**
+	 * The bidirectional formatting characters: the Arabic letter mark (U+061C), the
+	 * left-to-right and right-to-left marks (U+200E, U+200F), embeddings and overrides
+	 * (U+202A to U+202E) and isolates (U+2066 to U+2069). RFC 3987 (section 4.1) does not
+	 * allow the marks, embeddings and overrides in an IRI; the isolates and the Arabic
+	 * letter mark were added to Unicode later for the same use. So one of them after a
+	 * URL, such as the U+2069 that closes an isolate around it, ends the URL. They are not
+	 * host characters either. Other format characters, such as the zero-width joiner and
+	 * non-joiner and the soft hyphen, can occur inside a URL and stay in it.
+	 */
+	private static boolean isBidiFormatting(int c) {
+		return c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E)
+				|| (c >= 0x2066 && c <= 0x2069);
 	}
 
 	private static boolean isAsciiDigit(char c) {

@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -261,6 +262,7 @@ class PIIUrlDetectorTest {
 	 */
 	@ParameterizedTest
 	@MethodSource("redactions")
+	@Timeout(10)
 	void redactsEachUrlAndKeepsTheTextAroundIt(String text, String expected) {
 		assertEquals(expected.replace("[URL]", "[REDACTED_URL]"), redact(text));
 	}
@@ -295,6 +297,23 @@ class PIIUrlDetectorTest {
 				Arguments.of("See https://example.com/docs\u001b[0m:please continue", "See [URL]\u001b[0m:please continue"),
 				Arguments.of("See https://example.com\u001b[0m:please continue", "See [URL]\u001b[0m:please continue"),
 				Arguments.of("https://example.com/a\u007fb", "[URL]\u007fb"),
+				// Bidirectional formatting characters end the URL, after its path or its host.
+				Arguments.of("\u2066https://example.com/docs\u2069:please continue", "\u2066[URL]\u2069:please continue"),
+				Arguments.of("\u2066https://example.com\u2069:please continue", "\u2066[URL]\u2069:please continue"),
+				Arguments.of("\u202Bhttps://example.com/a?token=S\u202C:next", "\u202B[URL]\u202C:next"),
+				Arguments.of("https://example.com/docs\u061C:next", "[URL]\u061C:next"),
+				Arguments.of("https://example.com/docs\u200E:next", "[URL]\u200E:next"),
+				Arguments.of("https://example.com/docs\u200F:next", "[URL]\u200F:next"),
+				Arguments.of("https://example.com/docs\u202A:next", "[URL]\u202A:next"),
+				Arguments.of("https://example.com/docs\u202D:next", "[URL]\u202D:next"),
+				Arguments.of("https://example.com/docs\u202E:next", "[URL]\u202E:next"),
+				Arguments.of("https://example.com/docs\u2066:next", "[URL]\u2066:next"),
+				Arguments.of("https://example.com/docs\u2067:next", "[URL]\u2067:next"),
+				Arguments.of("https://example.com/docs\u2068:next", "[URL]\u2068:next"),
+				// Other format characters, such as joiners and the soft hyphen, occur inside URLs.
+				Arguments.of("https://example.com/a\u200Db?token=S now", "[URL] now"),
+				Arguments.of("https://example.com/a\u200Cb?token=S now", "[URL] now"),
+				Arguments.of("https://example.com/re\u00ADset?token=S now", "[URL] now"),
 				// Non-ASCII punctuation.
 				Arguments.of("访问 https://example.com/docs。请继续下一步。", "访问 [URL]。请继续下一步。"),
 				Arguments.of("打开 https://example.com/login，然后输入工号", "打开 [URL]，然后输入工号"),

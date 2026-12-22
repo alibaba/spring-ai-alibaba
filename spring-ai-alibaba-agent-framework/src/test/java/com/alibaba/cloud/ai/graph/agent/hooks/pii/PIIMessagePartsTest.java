@@ -30,6 +30,7 @@ import com.alibaba.cloud.ai.graph.agent.hook.pii.RedactionStrategy;
 import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -185,6 +186,37 @@ class PIIMessagePartsTest {
 		var message = UserMessage.builder().parts(List.of(TextPart.of("abc"), TextPart.of(url))).build();
 		var hook = PIIDetectionHook.builder().piiType(PIIType.URL).strategy(RedactionStrategy.BLOCK).build();
 		assertThrows(PIIDetectionException.class, () -> hook.beforeModel(List.of(message), CONFIG));
+	}
+
+	/**
+	 * An emphasis run that opens in the previous part closes after the URL as it does in a
+	 * single part: the joined text ends the URL before the closing run, and the scan of the
+	 * URL's part on its own, which does not see the opening run, does not extend that match.
+	 * A URL that only that scan finds is still redacted.
+	 */
+	@Test
+	@Timeout(10)
+	void keepsTheClosingEmphasisWhenItsOpeningRunIsInThePreviousPart() {
+		String url = "https://example.com/docs";
+		assertEquals(List.of(TextPart.of("**"), TextPart.of("[REDACTED_URL]**:please continue")),
+				redactUrls(TextPart.of("**"), TextPart.of(url + "**:please continue")));
+		assertEquals(List.of(TextPart.of("__"), TextPart.of("[REDACTED_URL]__ more")),
+				redactUrls(TextPart.of("__"), TextPart.of(url + "__ more")));
+		assertEquals(List.of(TextPart.of("See **"), IMAGE, TextPart.of("[REDACTED_URL]**:please continue")),
+				redactUrls(TextPart.of("See **"), IMAGE, TextPart.of(url + "**:please continue")));
+		assertEquals(List.of(TextPart.of("**"), TextPart.of("[REDACTED_URL]**:please continue"),
+				TextPart.of("[REDACTED_URL]")),
+				redactUrls(TextPart.of("**"), TextPart.of(url + "**:please continue"),
+						TextPart.of("https://example.com/reset?token=S")));
+		assertEquals(List.of(TextPart.of("**"), TextPart.of("*".repeat(url.length() - 4) + "docs**:please continue")),
+				redactUrls(RedactionStrategy.MASK, TextPart.of("**"), TextPart.of(url + "**:please continue")));
+	}
+
+	@Test
+	@Timeout(10)
+	void keepsTheClosingEmphasisWhenItsOpeningRunIsInThePreviousToolResultItem() {
+		assertEquals(List.of(TextPart.of("**"), TextPart.of("[REDACTED_URL]**:please continue")),
+				redactToolResultUrls(TextPart.of("**"), TextPart.of("https://example.com/docs**:please continue")));
 	}
 
 	/**
