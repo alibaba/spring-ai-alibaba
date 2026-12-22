@@ -380,6 +380,13 @@ public class NodeExecutor extends BaseGraphExecutor {
 								new BranchCandidate(index, new BranchResult(List.of(), previousPause, false), List.of()));
 						return Mono.empty();
 					}
+					if (previousPause != null) {
+						var completed = journal.restoreWrites(taskId);
+						if (completed.isPresent()) {
+							var result = new BranchResult(completed.get(), null, false);
+							return Mono.just(new BranchCandidate(index, result, List.of()));
+						}
+					}
 					var branchFeedback = taskId.equals(selectedTask) ? feedback : null;
 					var result = new AtomicReference<BranchResult>();
 					var candidateEvents = events == null ? null : events.child(RunEvent.ScopeKind.BRANCH, branch.nodeId()).candidate();
@@ -400,8 +407,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 								if (candidateEvents != null) {
 									candidateEvents.candidateStatus(Phase.PAUSED);
 								}
-								journal.saveInterruption(execution, taskId, candidate.result().interruption(),
-										candidate.result().updates(), candidate.result().child());
+								var paused = candidate.result();
+								journal.saveInterruption(execution, taskId, paused.interruption(), paused.updates(),
+										paused.child(), paused.afterAction());
 								interruptions.put(index, candidate);
 								return Mono.empty();
 							}
@@ -442,13 +450,16 @@ public class NodeExecutor extends BaseGraphExecutor {
 			.flatMapDelayError(index -> {
 				var branch = branches.get(index);
 				String taskId = context.branchTaskId(index, branch.nodeId());
-				var completed = journal.restoreWrites(taskId);
-				if (completed.isPresent()) {
-					results[index] = new BranchResult(completed.get(), null, false);
-					return Flux.empty();
-				}
 				if (interruptionsByTask.containsKey(taskId) && !taskId.equals(selectedTask)) {
 					results[index] = new BranchResult(List.of(), interruptionsByTask.get(taskId), false);
+					return Flux.empty();
+				}
+				var completed = journal.restoreWrites(taskId);
+				if (completed.isPresent()) {
+					if (taskId.equals(selectedTask)) {
+						journal.saveWrites(taskId, completed.get());
+					}
+					results[index] = new BranchResult(completed.get(), null, false);
 					return Flux.empty();
 				}
 				var branchFeedback = taskId.equals(selectedTask) ? feedback : null;
@@ -459,7 +470,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 						journal.saveWrites(taskId, result.updates());
 					}
 					else {
-						journal.saveInterruption(execution, taskId, result.interruption(), result.updates(), result.child());
+						journal.saveInterruption(execution, taskId, result.interruption(), result.updates(), result.child(),
+								result.afterAction());
 					}
 					results[index] = result;
 				}, events == null ? null : events.child(RunEvent.ScopeKind.BRANCH, branch.nodeId())).subscribeOn(scheduler);
@@ -536,8 +548,18 @@ public class NodeExecutor extends BaseGraphExecutor {
 			var nodeEvents = nodeEvents(context, scoped, branch.nodeId(), taskId);
 			var config = scopedConfig(scoped, nodeEvents);
 			var branchPause = new AtomicReference<InterruptionMetadata>();
-			Consumer<BranchResult> withInterruptionId = result -> {
+			Consumer<BranchResult> finishBranch = result -> {
 				var pause = result.interruption();
+				boolean afterAction = false;
+				if (pause == null && branch.action() instanceof InterruptableAction action) {
+					Map<String, Object> output = new LinkedHashMap<>();
+					for (var write : result.updates()) {
+						output = CheckpointStateValues.overlay(output, write);
+					}
+					pause = action.interruptAfter(branch.nodeId(), state.snapShot().orElseThrow(), output, config)
+							.orElse(null);
+					afterAction = pause != null;
+				}
 				if (pause != null && pause.interruptionId().isEmpty()) {
 					pause = InterruptionMetadata.builder(pause).toolFeedbacks(pause.toolFeedbacks())
 							.interruptionId(UUID.randomUUID().toString()).build();
@@ -545,12 +567,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				branchPause.set(pause);
 				var writes = new ArrayList<>(priorWrites);
 				writes.addAll(result.updates());
-				completed.accept(new BranchResult(writes, pause, result.streamed(), result.child()));
+				completed.accept(new BranchResult(writes, pause, result.streamed(), result.child(), afterAction));
 			};
 			if (branch.action() instanceof InterruptableAction action) {
 				var pause = action.interrupt(branch.nodeId(), state.snapShot().orElseThrow(), config, Optional.ofNullable(pending));
 				if (pause.isPresent()) {
-					withInterruptionId.accept(new BranchResult(List.of(), pause.get(), false));
+					finishBranch.accept(new BranchResult(List.of(), pause.get(), false));
 					return observeNode(Flux.empty(), nodeEvents, branchPause::get);
 				}
 			}
@@ -562,7 +584,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			};
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
-				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
+				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, finishBranch))
 				.doOnNext(event -> {
 					if (!event.hasMetadata("taskId")) {
 						event.addMetadata("taskId", taskId);
@@ -639,7 +661,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			.doOnComplete(() -> {
 				var paused = interruption.get();
 				completed.accept(new BranchResult(paused == null ? updates : List.of(), paused, !streams.isEmpty(),
-						childCheckpoint.get()));
+						childCheckpoint.get(), false));
 			});
 	}
 
@@ -693,10 +715,10 @@ public class NodeExecutor extends BaseGraphExecutor {
 	}
 
 	private record BranchResult(List<Map<String, Object>> updates, InterruptionMetadata interruption, boolean streamed,
-			ChildCheckpoint child) {
+			ChildCheckpoint child, boolean afterAction) {
 
 		private BranchResult(List<Map<String, Object>> updates, InterruptionMetadata interruption, boolean streamed) {
-			this(updates, interruption, streamed, null);
+			this(updates, interruption, streamed, null, false);
 		}
 	}
 

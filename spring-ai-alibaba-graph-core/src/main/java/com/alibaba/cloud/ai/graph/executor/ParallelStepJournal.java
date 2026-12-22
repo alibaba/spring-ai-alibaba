@@ -258,10 +258,14 @@ public final class ParallelStepJournal {
 	}
 
 	void saveInterruption(ParallelNode.Execution execution, String taskId, InterruptionMetadata interruption,
-			List<Map<String, Object>> writes, ChildCheckpoint child) {
+			List<Map<String, Object>> writes, ChildCheckpoint child, boolean afterAction) {
 		context.updateStepPauseCheckpoint(before -> {
 			if (before.containsKey(WINNING_WRITES)) {
 				return before;
+			}
+			// An after-action pause still needs feedback, but the branch has already finished.
+			if (afterAction) {
+				before = withCompleted(before, taskId, writes);
 			}
 			var paused = new HashMap<>(interruptedTasks(before));
 			paused.put(taskId, InterruptionCheckpointCodec.encodePause(interruption, context::checkpointValues));
@@ -272,7 +276,7 @@ public final class ParallelStepJournal {
 				children.put(taskId, child.encode());
 				after.put(CHILD_CHECKPOINTS, children);
 			}
-			if (!writes.isEmpty()) {
+			if (!afterAction && !writes.isEmpty()) {
 				var pendingWrites = new HashMap<>(pausedWrites(before));
 				pendingWrites.put(taskId, encodeWrites(writes));
 				after.put(PAUSED_WRITES, pendingWrites);

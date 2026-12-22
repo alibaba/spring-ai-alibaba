@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 
@@ -365,6 +366,66 @@ public class InterruptionTest {
 
 			return Optional.empty();
 		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void parallelInterruptAfterResumesWithoutRepeatingCompletedBranches(boolean taskCheckpoints) throws Exception {
+		var calls = new AtomicInteger();
+		var sibling = new AtomicInteger();
+		var sent = new AtomicInteger();
+		var draft = new InterruptableAfterNodeAction() {
+			@Override
+			public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config) {
+				calls.incrementAndGet();
+				return super.apply(state, config);
+			}
+		};
+		var graph = new StateGraph()
+			.addNode("draft", draft)
+			.addNode("lookup", node_async((state, config) -> Map.of("lookup", sibling.incrementAndGet())))
+			.addNode("send", node_async((state, config) -> Map.of("sent", sent.incrementAndGet())))
+			.addEdge(START, "draft").addEdge(START, "lookup")
+			.addEdge("draft", "send").addEdge("lookup", "send").addEdge("send", END);
+		var options = CompileConfig.builder().taskCheckpoints(taskCheckpoints).build();
+		var run = RunnableConfig.builder().threadId("review").build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				graph.compile(options).stream(Map.of("trigger_interrupt_after", true), run).blockLast());
+		assertEquals("draft", pause.node());
+		assertEquals(Map.of("messages", "B"), pause.metadata("action_result").orElseThrow());
+		assertEquals(0, sent.get());
+
+		var result = graph.compile(options).stream(Map.of(), RunnableConfig.builder(run).addHumanFeedback(pause).build())
+			.blockLast();
+		assertEquals(END, result.node());
+		assertEquals("B", result.state().value("messages").orElseThrow());
+		assertEquals(1, calls.get());
+		assertEquals(1, sibling.get());
+		assertEquals(1, sent.get());
+	}
+
+	@ParameterizedTest
+	@EnumSource(NodeAggregationStrategy.class)
+	void parallelInterruptAfterOnlyResumesTheSelectedTask(NodeAggregationStrategy strategy) throws Exception {
+		var graph = new StateGraph()
+			.addNode("left", new InterruptableAfterNodeAction())
+			.addNode("right", new InterruptableAfterNodeAction())
+			.addEdge(START, "left").addEdge(START, "right")
+			.addEdge("left", END).addEdge("right", END)
+			.compile();
+		var run = RunnableConfig.builder().threadId("reviews").defaultParallelAggregationStrategy(strategy).build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				graph.stream(Map.of("trigger_interrupt_after", true), run).blockLast());
+		var pending = pause.pendingInterruptions();
+		assertEquals(2, pending.size());
+		var result = graph.stream(Map.of(), run.withResumeIfPending(pending.get(1).interruptionId().orElseThrow()))
+			.blockLast();
+		if (strategy == NodeAggregationStrategy.ALL_OF) {
+			var remaining = assertInstanceOf(InterruptionMetadata.class, result);
+			assertEquals(pending.get(0).interruptionId(), remaining.interruptionId());
+			result = graph.stream(Map.of(), run.withResumeIfPending(remaining.interruptionId().orElseThrow())).blockLast();
+		}
+		assertEquals(END, result.node());
 	}
 
 	// ==================== Streaming Node Tests ====================
