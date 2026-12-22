@@ -23,6 +23,7 @@ import java.util.Map;
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
 import com.alibaba.cloud.ai.graph.action.AsyncMultiCommandAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.action.MultiCommand;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.FlowAgent;
@@ -56,11 +57,10 @@ public class RoutingGraphBuildingStrategy extends AbstractFlowGraphBuildingStrat
 
 		// Step 1: Add routing node (where LLM makes routing decision)
 		String routingNodeName = rootAgent.name() + "_routing";
-		graph.addNode(routingNodeName, node_async((state) -> {
-			// This is a transparent node that just passes through
-			// The actual routing logic is handled by the parallel conditional edges
-			return Map.of();
-		}));
+		String selectionKey = RoutingNode.selectionKey(rootAgent.name());
+		RoutingNode routingNode = new RoutingNode(config.getChatModel(), rootAgent, config.getSubAgents());
+		graph.addNode(routingNodeName, AsyncNodeActionWithConfig.node_async(
+				(state, run) -> routingNode.apply(state, run).update()));
 
 		// Step 2: Connect beforeModel hooks to routing node (if any)
 		// The hook nodes are already added by parent class, we just need to connect edges
@@ -87,7 +87,7 @@ public class RoutingGraphBuildingStrategy extends AbstractFlowGraphBuildingStrat
 			baseAgentList.add((BaseAgent) subAgent);
 		}
 		var merge = new RoutingMergeNode(config.getChatModel(), baseAgentList,
-				RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY, RoutingNode.selectionKey(rootAgent.name()));
+				RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY, selectionKey);
 		graph.addNode(mergeNodeName, AsyncNodeActionWithConfig.node_async(
 				(state, run) -> merge.apply(state, run, mergeNodeName)));
 
@@ -102,12 +102,11 @@ public class RoutingGraphBuildingStrategy extends AbstractFlowGraphBuildingStrat
 		}
 		graph.addEdge(mergeNodeName, this.exitNode);
 
-		// Step 6: Add parallel conditional edges for routing
-		// This allows routing to one or multiple sub-agents in parallel
-		RoutingNode routingNode = new RoutingNode(config.getChatModel(), rootAgent, config.getSubAgents());
+		// Step 6: Dispatch the selection saved before the after-model hooks without rerunning the model.
 		graph.addParallelConditionalEdges(
 				routingExitNode,
-				AsyncMultiCommandAction.node_async(routingNode),
+				AsyncMultiCommandAction.node_async((state, run) ->
+						new MultiCommand(state.<List<String>>value(selectionKey).orElseThrow())),
 				edgeRoutingMap
 		);
 	}

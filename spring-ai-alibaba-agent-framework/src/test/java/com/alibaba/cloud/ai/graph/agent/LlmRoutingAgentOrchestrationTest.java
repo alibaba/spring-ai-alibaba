@@ -15,10 +15,14 @@
  */
 package com.alibaba.cloud.ai.graph.agent;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.LlmRoutingAgent;
+import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
@@ -27,6 +31,8 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -39,6 +45,65 @@ class LlmRoutingAgentOrchestrationTest {
 	private static final String DUPLICATE_ROUTE = """
 			{"agents":[{"agent":"weather","query":"Tokyo"},{"agent":"weather","query":"Kyoto"}]}
 			""";
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void modelHooksWrapTheRoutingDecisionBeforeDispatch(boolean parallel) throws Exception {
+		var events = new CopyOnWriteArrayList<String>();
+		var hook = new ModelHook() {
+			@Override
+			public String getName() {
+				return "record_order";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
+				events.add("before");
+				return super.beforeModel(state, config);
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
+				events.add("after");
+				return super.afterModel(state, config);
+			}
+		};
+		ChatModel model = prompt -> {
+			if (prompt.getSystemMessage().getText().startsWith("Synthesize these search results")) {
+				events.add("synthesis");
+				return response("combined");
+			}
+			events.add("router");
+			return response(parallel ? """
+					{"agents":[{"agent":"weather","query":"Tokyo"},{"agent":"rail","query":"Kyoto"}]}
+					""" : """
+					{"agents":[{"agent":"weather","query":"Tokyo"}]}
+					""");
+		};
+		var router = LlmRoutingAgent.builder().name("router").model(model).hooks(hook)
+				.subAgents(List.of(recordingSpecialist("weather", events), recordingSpecialist("rail", events))).build();
+
+		var result = router.invoke("Plan a trip").orElseThrow();
+
+		assertEquals(List.of("before", "router", "after"), events.subList(0, 3));
+		if (parallel) {
+			assertEquals(List.of("rail", "weather"), events.subList(3, 5).stream().sorted().toList());
+			assertEquals(List.of("synthesis"), events.subList(5, events.size()));
+			assertEquals("combined", result.value("merged_result").orElseThrow());
+		}
+		else {
+			assertEquals(List.of("weather"), events.subList(3, events.size()));
+			assertEquals("weather answer", result.value("merged_result").orElseThrow());
+		}
+	}
+
+	private static ReactAgent recordingSpecialist(String name, List<String> events) {
+		return ReactAgent.builder().name(name).description(name).instruction("{" + name + "_input}")
+				.outputKey(name + "_result").model(prompt -> {
+					events.add(name);
+					return response(name + " answer");
+				}).build();
+	}
 
 	@Test
 	void retriesDuplicateNamesBeforeDispatchingTheCorrectedQuery() throws Exception {
