@@ -683,17 +683,15 @@ public class NodeExecutor extends BaseGraphExecutor {
 		var previousState = context.getOverallState();
 		String previousNextNode = context.getNextNodeId();
 		try {
-			var outputUpdate = CheckpointStateValues.copy(routingUpdate);
 			var writes = new ArrayList<Map<String, Object>>();
 			writes.add(routingUpdate);
+			results.forEach(result -> writes.addAll(result.updates()));
 			context.setOverallState(previousState.snapShot().orElseThrow());
-			context.mergeIntoCurrentState(routingUpdate);
-			for (BranchResult result : results) {
-				for (Map<String, Object> update : result.updates()) {
-					context.mergeIntoCurrentState(update);
-						outputUpdate = CheckpointStateValues.overlay(outputUpdate, update);
-					writes.add(update);
-				}
+			ParallelStepJournal.restoreReview(context.stepPauseData(), context.getOverallState(), writes);
+			Map<String, Object> outputUpdate = new LinkedHashMap<>();
+			for (var update : writes) {
+				context.mergeIntoCurrentState(update);
+				outputUpdate = CheckpointStateValues.overlay(outputUpdate, update);
 			}
 			return checkpointAfterTransition(context, outputUpdate, true, writes)
 					.doOnError(error -> {

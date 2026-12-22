@@ -16,6 +16,8 @@
 package com.alibaba.cloud.ai.graph.executor;
 
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
@@ -24,6 +26,7 @@ import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.InterruptionCheckpointCodec;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -49,6 +52,10 @@ public final class ParallelStepJournal {
 
 	private static final String COMPLETED_TASKS = "completedTasks";
 
+	private static final String REVIEW_BASE = "parallelReviewBase";
+
+	private static final String REVIEW_WRITES = "parallelReviewWrites";
+
 	private static final String INTERRUPTED_TASKS = "interruptedTasks";
 
 	private static final String PAUSED_WRITES = "pausedTaskWrites";
@@ -67,16 +74,56 @@ public final class ParallelStepJournal {
 		return !runtime.containsKey(WINNING_WRITES) && !interruptedTasks(runtime).isEmpty();
 	}
 
+	private static boolean hasAfterActionReview(Map<String, Object> runtime) {
+		// Older checkpoints identify an after-action pause by a completed task still awaiting feedback.
+		return runtime.containsKey(REVIEW_WRITES)
+				|| !Collections.disjoint(completedTasks(runtime).keySet(), interruptedTasks(runtime).keySet());
+	}
+
 	/** Keep completed branch writes from overwriting reviewer edits at the join. */
 	public static void omitReviewedKeys(Map<String, Object> runtime, Set<String> keys) {
-		var completed = completedTasks(runtime);
-		// Only after-action pauses have a task that is both completed and interrupted.
-		if (keys.isEmpty() || Collections.disjoint(completed.keySet(), interruptedTasks(runtime).keySet())) {
+		if (keys.isEmpty() || !hasAfterActionReview(runtime)) {
 			return;
 		}
-		var retained = new HashMap<>(completed);
+		var retained = new HashMap<>(completedTasks(runtime));
 		retained.replaceAll((id, writes) -> mapWrites(writes, write -> CheckpointWrite.omitKeys(write, keys)));
 		runtime.put(COMPLETED_TASKS, retained);
+	}
+
+	/** Keep each edit in order so the message reducer can apply it after the winning branch writes. */
+	@SuppressWarnings("unchecked")
+	public static Map<String, Object> recordMessageEdits(Map<String, Object> runtime, Map<String, Object> state,
+			Map<String, Object> edits, Map<String, KeyStrategy> strategies) {
+		if (!hasAfterActionReview(runtime)) {
+			return Map.of();
+		}
+		var messages = new HashMap<String, Object>();
+		for (var key : edits.keySet()) {
+			if (strategies.getOrDefault(key, KeyStrategy.REPLACE).getClass() == MessageIdStrategy.class) {
+				messages.put(key, edits.get(key));
+			}
+		}
+		if (!messages.isEmpty()) {
+			var base = runtime.containsKey(REVIEW_BASE) ? decode((Map<String, Object>) runtime.get(REVIEW_BASE))
+					: new HashMap<String, Object>();
+			for (var key : messages.keySet()) {
+				base.computeIfAbsent(key, k -> state.getOrDefault(k, OverAllState.MARK_FOR_REMOVAL));
+			}
+			runtime.put(REVIEW_BASE, encode(base));
+			var writes = new ArrayList<>((List<Map<String, Object>>) runtime.getOrDefault(REVIEW_WRITES, List.of()));
+			writes.add(encode(messages));
+			runtime.put(REVIEW_WRITES, writes);
+		}
+		return messages;
+	}
+
+	@SuppressWarnings("unchecked")
+	static void restoreReview(Map<String, Object> runtime, OverAllState state, List<Map<String, Object>> writes) {
+		// Pending branches see the edited checkpoint. Only the join replays from the original history.
+		if (runtime.get(REVIEW_BASE) instanceof Map<?, ?> base) {
+			state.updateStateWithKeyStrategies(decode((Map<String, Object>) base), Map.of());
+			writes.addAll(CheckpointWrite.decodeAll(runtime.get(REVIEW_WRITES)));
+		}
 	}
 
 	public static Map<String, Object> copyForFork(Checkpoint source, String targetId, ForkChild forkChild) throws Exception {
@@ -183,6 +230,8 @@ public final class ParallelStepJournal {
 			}).toList());
 		}
 		result.computeIfPresent(ROUTING_UPDATE, (key, write) -> transform.apply((Map<String, Object>) write));
+		result.computeIfPresent(REVIEW_BASE, (key, write) -> transform.apply((Map<String, Object>) write));
+		result.computeIfPresent(REVIEW_WRITES, (key, writes) -> mapWrites(writes, transform));
 		result.computeIfPresent(WINNING_WRITES, (key, writes) -> mapWrites(writes, transform));
 		for (String field : List.of(COMPLETED_TASKS, PAUSED_WRITES, INTERRUPTED_TASKS)) {
 			if (result.get(field) instanceof Map<?, ?> tasks) {
@@ -280,6 +329,8 @@ public final class ParallelStepJournal {
 			// An after-action pause still needs feedback, but the branch has already finished.
 			if (afterAction) {
 				before = withCompleted(before, taskId, writes);
+				// Further edits may arrive while a different branch is still paused.
+				before.putIfAbsent(REVIEW_WRITES, List.of());
 			}
 			var paused = new HashMap<>(interruptedTasks(before));
 			paused.put(taskId, InterruptionCheckpointCodec.encodePause(interruption, context::checkpointValues));

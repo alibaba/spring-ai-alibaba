@@ -224,8 +224,20 @@ public class GraphRunnerContext {
 
 		this.currentNodeId = null;
 		this.nextNodeId = checkpoint.getNextNodeId();
-		this.overallState = stateCreate(checkpoint.getState(), initialState);
-		this.overallState.input(initialState.data());
+		var inputs = initialState.data();
+		if (taskProgress && !replayingHistoricalCheckpoint) {
+			var runtime = new HashMap<>(checkpoint.runtimeData());
+			var messages = ParallelStepJournal.recordMessageEdits(runtime, checkpoint.getState(),
+					checkpointValues(inputs), initialState.keyStrategies());
+			if (!messages.isEmpty()) {
+				// A sibling may pause again before the join. Keep the review with the saved task progress.
+				this.currentCheckpoint = checkpoint.updateState(messages, initialState.keyStrategies())
+					.withRuntimeData(runtime);
+				inputs = CheckpointStateValues.omitKeys(inputs, messages.keySet());
+			}
+		}
+		this.overallState = stateCreate(currentCheckpoint.getState(), initialState);
+		this.overallState.input(inputs);
 		this.resumeFrom = checkpoint.getNodeId();
 
 		log.trace("RESUME FROM {}", checkpoint.getNodeId());

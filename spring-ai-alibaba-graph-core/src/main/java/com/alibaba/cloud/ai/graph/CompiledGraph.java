@@ -472,6 +472,7 @@ public class CompiledGraph {
 					.filter(key -> keyStrategyMap.getOrDefault(key, KeyStrategy.REPLACE).getClass() == ReplaceStrategy.class)
 					.collect(Collectors.toSet());
 				ParallelStepJournal.omitReviewedKeys(runtime, replaced);
+				ParallelStepJournal.recordMessageEdits(runtime, source.getState(), checkpointValues(values), keyStrategyMap);
 			}
 			if (Boolean.TRUE.equals(runtime.get(GraphRunnerContext.SUBGRAPH_PAUSED))
 					&& values != null && !checkpointValues(values).isEmpty()) {

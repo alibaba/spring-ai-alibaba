@@ -19,9 +19,12 @@ import com.alibaba.cloud.ai.graph.action.AsyncNodeAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptableAction;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
+import com.alibaba.cloud.ai.graph.state.RemoveMessage;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.EdgeMappings;
 
@@ -37,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.chat.messages.UserMessage;
 import reactor.core.publisher.Flux;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -407,9 +411,11 @@ public class InterruptionTest {
 	@ParameterizedTest
 	@EnumSource(NodeAggregationStrategy.class)
 	void parallelInterruptAfterPreservesReviewerEdits(NodeAggregationStrategy strategy) throws Exception {
-		var graph = new StateGraph(() -> Map.of("messages", KeyStrategy.REPLACE))
+		var first = message("a", "first");
+		var reviewed = message("b", "reviewed");
+		var graph = new StateGraph(() -> Map.of("messages", KeyStrategy.REPLACE, "history", new MessageIdStrategy()))
 			.addNode("left", new InterruptableAfterNodeAction())
-			.addNode("right", new InterruptableAfterNodeAction())
+			.addNode("right", draftHistory(List.of(first, message("b", "draft"), message("c", "discard"))))
 			.addEdge(START, "left").addEdge(START, "right")
 			.addEdge("left", END).addEdge("right", END)
 			.compile();
@@ -418,7 +424,9 @@ public class InterruptionTest {
 				graph.stream(Map.of("trigger_interrupt_after", true), run).blockLast());
 		var pending = pause.pendingInterruptions();
 		assertEquals(2, pending.size());
-		var edited = graph.updateState(run, Map.of("messages", "reviewed"));
+		var edited = graph.updateState(run, Map.of("messages", "reviewed", "history", reviewed));
+		edited = graph.updateState(edited, Map.of("history", new RemoveMessage("c")));
+		assertEquals(List.of(reviewed), graph.getState(edited).state().value("history").orElseThrow());
 		var result = graph.stream(Map.of(), edited.withResumeIfPending(pending.get(1).interruptionId().orElseThrow()))
 			.blockLast();
 		if (strategy == NodeAggregationStrategy.ALL_OF) {
@@ -428,6 +436,47 @@ public class InterruptionTest {
 		}
 		assertEquals(END, result.node());
 		assertEquals("reviewed", result.state().value("messages").orElseThrow());
+		assertEquals(List.of(first, reviewed), result.state().value("history").orElseThrow());
+	}
+
+	@Test
+	void parallelReviewCanBeRevisedWhileAnotherBranchIsPaused() throws Exception {
+		var attempts = new AtomicInteger();
+		var graph = new StateGraph(() -> Map.of("history", new MessageIdStrategy()))
+			.addNode("draft", draftHistory(List.of(message("a", "draft"))))
+			.addNode("other", node_async((state, config) -> attempts.incrementAndGet() == 1
+					? new NodePause(InterruptionMetadata.builder("other", state).build()).withUpdates(Map.of())
+					: Map.of("seen", state.value("history").orElseThrow())))
+			.addEdge(START, "draft").addEdge(START, "other")
+			.addEdge("draft", END).addEdge("other", END)
+			.compile();
+		var run = RunnableConfig.builder().threadId("revise").build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				graph.stream(Map.of("trigger_interrupt_after", true), run).blockLast());
+		var edited = graph.updateState(run, Map.of("history", message("a", "first edit")));
+		var draftId = pause.pendingInterruptions().get(0).interruptionId().orElseThrow();
+		var followUp = new UserMessage("follow-up");
+		var other = assertInstanceOf(InterruptionMetadata.class,
+				graph.stream(Map.of("history", followUp), edited.withResumeIfPending(draftId)).blockLast());
+		var revised = message("a", "final edit");
+		var latest = graph.updateState(run, Map.of("history", revised));
+		var result = graph.stream(Map.of(), latest.withResumeIfPending(other.interruptionId().orElseThrow()))
+			.blockLast();
+		assertEquals(List.of(revised, followUp), result.state().value("seen").orElseThrow());
+		assertEquals(List.of(revised, followUp), result.state().value("history").orElseThrow());
+	}
+
+	private static InterruptableAfterNodeAction draftHistory(List<UserMessage> history) {
+		return new InterruptableAfterNodeAction() {
+			@Override
+			public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config) {
+				return CompletableFuture.completedFuture(Map.of("messages", "B", "history", history));
+			}
+		};
+	}
+
+	private static UserMessage message(String id, String text) {
+		return UserMessage.builder().text(text).metadata(Map.of(MessageIdStrategy.MESSAGE_ID, id)).build();
 	}
 
 	// ==================== Streaming Node Tests ====================
