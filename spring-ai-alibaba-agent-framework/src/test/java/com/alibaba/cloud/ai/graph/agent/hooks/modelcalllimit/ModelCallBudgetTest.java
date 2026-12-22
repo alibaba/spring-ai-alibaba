@@ -20,7 +20,12 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
+import com.alibaba.cloud.ai.graph.agent.flow.agent.LoopAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
+import com.alibaba.cloud.ai.graph.agent.flow.agent.loop.LoopMode;
+import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
+import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
@@ -30,6 +35,8 @@ import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -227,6 +234,80 @@ class ModelCallBudgetTest {
 		var flow = SequentialAgent.builder().name("flow").subAgents(List.of(child)).hooks(List.of(hook)).build();
 		flow.getGraph();
 		assertEquals("flow", hook.getAgentName());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void loopEndsBeforeTheNextChildCallAndRunsCleanup(boolean stream) throws Exception {
+		var limit = ModelCallLimitHook.builder().runLimit(1).build();
+		var cleanup = new AtomicInteger();
+		var dispatched = new AtomicInteger();
+		var observer = new ModelHook() {
+			@Override
+			public String getName() {
+				return "observer";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
+				dispatched.incrementAndGet();
+				return CompletableFuture.completedFuture(Map.of());
+			}
+		};
+		var lifecycle = new AgentHook() {
+			@Override
+			public String getName() {
+				return "lifecycle";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> afterAgent(OverAllState state, RunnableConfig config) {
+				cleanup.incrementAndGet();
+				return CompletableFuture.completedFuture(Map.of());
+			}
+		};
+		var child = ReactAgent.builder().name("worker").model(model).build();
+		var loop = LoopAgent.builder().name("loop").subAgent(child).loopStrategy(LoopMode.count(3))
+			.hooks(List.of(lifecycle, limit, observer)).build();
+
+		var state = stream ? loop.stream("work").blockLast(Duration.ofSeconds(10)).state()
+				: loop.invoke("work").orElseThrow();
+
+		assertEquals(1, calls.get());
+		assertEquals(1, dispatched.get());
+		assertEquals(1, cleanup.get());
+		assertTrue(state.value("jump_to").isEmpty());
+		var messages = state.<List<Message>>value("messages").orElseThrow();
+		assertEquals("Model call limits exceeded: run limit (1/1)", messages.get(messages.size() - 1).getText());
+	}
+
+	@Test
+	void arrayLoopOnlyHonorsAnEndRequestedByTheCurrentHook() throws Exception {
+		var lifecycle = new AgentHook() {
+			@Override
+			public String getName() {
+				return "lifecycle";
+			}
+		};
+		var previous = new ModelHook() {
+			@Override
+			public String getName() {
+				return "previous";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
+				return CompletableFuture.completedFuture(Map.of("jump_to", JumpTo.end));
+			}
+		};
+		var limit = ModelCallLimitHook.builder().runLimit(1).build();
+		var child = ReactAgent.builder().name("worker").model(model).build();
+		var loop = LoopAgent.builder().name("items").subAgent(child).loopStrategy(LoopMode.array())
+			.hooks(List.of(lifecycle, previous, limit)).build();
+
+		loop.invoke("[\"first\",\"second\",\"third\"]").orElseThrow();
+
+		assertEquals(1, calls.get());
 	}
 
 	private ReactAgent retryingAgent(ModelCallLimitHook hook, int failures) {
