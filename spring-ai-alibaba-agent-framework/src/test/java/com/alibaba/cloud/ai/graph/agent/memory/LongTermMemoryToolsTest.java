@@ -103,6 +103,29 @@ class LongTermMemoryToolsTest {
 	}
 
 	@Test
+	void keepsMemoryToolsAvailableWithoutToolCallingOptions() throws Exception {
+		var store = new MemoryStore();
+		var namespace = List.of("profiles", "alice");
+		store.putItem(StoreItem.of(namespace, "profile", Map.of("preference", "tea")));
+		var tools = LongTermMemoryTools.builder().namespace(config -> namespace).build();
+		var step = new AtomicInteger();
+		ChatModel model = prompt -> switch (step.getAndIncrement()) {
+			case 0 -> call("search", "search_memory", "{\"query\":\"preference\"}");
+			case 1 -> {
+				assertThat(lastResult(prompt)).isEqualTo("[\"profile\"]");
+				yield call("read", "read_memory", "{\"key\":\"profile\"}");
+			}
+			default -> answer(lastResult(prompt));
+		};
+		var selector = ToolSelectionInterceptor.builder().maxTools(1)
+			.selectionModel(prompt -> answer("{\"tools\":[\"search_memory\"]}")).build();
+		var agent = ReactAgent.builder().name("memory").model(model).tools(tools.tools()).interceptors(selector).build();
+		var config = RunnableConfig.builder().threadId("memory").store(store).build();
+
+		assertThat(agent.call("Retrieve my preference", config).getText()).contains("tea");
+	}
+
+	@Test
 	void rejectsMissingScopeAndCannotReadAnItemFromAnotherNamespace() {
 		var store = spy(new MemoryStore());
 		store.putItem(StoreItem.of(List.of("profiles", "bob"), "profile", Map.of("secret", "private")));
