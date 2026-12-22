@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.AsyncMultiCommandAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.MultiCommand;
@@ -58,9 +59,13 @@ public class RoutingGraphBuildingStrategy extends AbstractFlowGraphBuildingStrat
 		// Step 1: Add routing node (where LLM makes routing decision)
 		String routingNodeName = rootAgent.name() + "_routing";
 		String selectionKey = RoutingNode.selectionKey(rootAgent.name());
+		String pendingKey = "_ROUTING_PENDING_:" + rootAgent.name();
 		RoutingNode routingNode = new RoutingNode(config.getChatModel(), rootAgent, config.getSubAgents());
-		graph.addNode(routingNodeName, AsyncNodeActionWithConfig.node_async(
-				(state, run) -> routingNode.apply(state, run).update()));
+		graph.addNode(routingNodeName, AsyncNodeActionWithConfig.node_async((state, run) -> {
+			var update = new HashMap<>(routingNode.apply(state, run).update());
+			update.put(pendingKey, true);
+			return update;
+		}));
 
 		// Step 2: Connect beforeModel hooks to routing node (if any)
 		// The hook nodes are already added by parent class, we just need to connect edges
@@ -102,13 +107,14 @@ public class RoutingGraphBuildingStrategy extends AbstractFlowGraphBuildingStrat
 		}
 		graph.addEdge(mergeNodeName, this.exitNode);
 
-		// Step 6: Dispatch the selection saved before the after-model hooks without rerunning the model.
-		graph.addParallelConditionalEdges(
-				routingExitNode,
-				AsyncMultiCommandAction.node_async((state, run) ->
-						new MultiCommand(state.<List<String>>value(selectionKey).orElseThrow())),
-				edgeRoutingMap
-		);
+		// Step 6: Legacy checkpoints after the transparent routing node may still hold last turn's selection.
+		graph.addParallelConditionalEdges(routingExitNode, AsyncMultiCommandAction.node_async((state, run) -> {
+			if (state.value(pendingKey).isEmpty()) {
+				return routingNode.apply(state, run);
+			}
+			return new MultiCommand(state.<List<String>>value(selectionKey).orElseThrow(),
+					Map.of(pendingKey, OverAllState.MARK_FOR_REMOVAL));
+		}), edgeRoutingMap);
 	}
 
 	@Override
