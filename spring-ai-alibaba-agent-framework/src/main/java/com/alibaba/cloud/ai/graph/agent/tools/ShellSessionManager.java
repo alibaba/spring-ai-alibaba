@@ -32,13 +32,18 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
@@ -436,6 +441,9 @@ public class ShellSessionManager {
 	 * their own and then discard the thread, such as sub-agent tasks: without a
 	 * {@code ShellToolAgentHook}, {@link #executeCommand} starts a session for the thread
 	 * on first use and nothing else stops it.
+	 * <p>Unlike {@code cleanup}, this also stops the processes that the session's shell
+	 * started and that still run: a command that is running or that outlived its timeout,
+	 * and background jobs. Nothing is left to use or stop them once the thread is gone.</p>
 	 * <p>If such a start is in flight, for example because a parallel tool call timed out
 	 * while the startup commands ran, this waits for it and stops the session it started.
 	 * Calls of the thread that wait for that start fail instead of starting another.</p>
@@ -514,6 +522,7 @@ public class ShellSessionManager {
 	private static void releaseRegisteredSession(String threadId) {
 		SessionEntry entry = SESSION_REGISTRY.get(threadId);
 		if (entry != null) {
+			entry.session().stopDescendantsOnClose = true;
 			try {
 				entry.owner().cleanup(RunnableConfig.builder().threadId(threadId).build());
 			}
@@ -566,7 +575,14 @@ public class ShellSessionManager {
 		private BlockingQueue<OutputLine> outputQueue;
 		private volatile boolean terminated;
 		private volatile boolean closed;
+		private volatile boolean stopDescendantsOnClose;
 		private final Object lifecycleLock = new Object();
+
+		/**
+		 * The processes that the stopped shells of this session had started and that ran on
+		 * when their shell was stopped. Guarded by {@link #lifecycleLock}.
+		 */
+		private final Set<ProcessHandle> leftRunning = new LinkedHashSet<>();
 
 		ShellSession(Path workspace, List<String> command, Map<String, String> env, long terminationTimeout) {
 			this.workspace = workspace;
@@ -639,13 +655,52 @@ public class ShellSessionManager {
 
 		/**
 		 * Stop the shell for good. A command still running on the session does not
-		 * restart it when it times out.
+		 * restart it when it times out. If the thread of the session is being released,
+		 * the processes that the shells of the session left running are stopped too.
 		 */
 		void close(long timeoutMs) {
 			synchronized (lifecycleLock) {
 				closed = true;
 				stop(timeoutMs);
+				if (stopDescendantsOnClose) {
+					stopLeftRunning(timeoutMs);
+				}
 			}
+		}
+
+		private void stopLeftRunning(long timeoutMs) {
+			// Collected before any of them is stopped: the processes that a stopped one had
+			// started can no longer be found through it.
+			Set<ProcessHandle> running = new LinkedHashSet<>();
+			for (ProcessHandle left : leftRunning) {
+				if (left.isAlive()) {
+					running.add(left);
+					left.descendants().forEach(running::add);
+				}
+			}
+			leftRunning.clear();
+			CompletableFuture<?>[] exits = running.stream()
+				.filter(ProcessHandle::destroyForcibly)
+				.map(ProcessHandle::onExit)
+				.toArray(CompletableFuture[]::new);
+			try {
+				// They exit promptly. Waiting for it lets the caller delete the workspace,
+				// which on Windows fails while it is the working directory of a process.
+				CompletableFuture.allOf(exits).get(Math.min(timeoutMs, 1000), TimeUnit.MILLISECONDS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			} catch (ExecutionException | TimeoutException e) {
+				log.debug("Processes started by the shell have not exited yet", e);
+			}
+		}
+
+		/**
+		 * Remember the processes started by the shell while it still runs: once it has
+		 * exited, they can no longer be found through it.
+		 */
+		private void rememberDescendants() {
+			leftRunning.removeIf(left -> !left.isAlive());
+			process.descendants().forEach(leftRunning::add);
 		}
 
 		void stop(long timeoutMs) {
@@ -654,6 +709,7 @@ public class ShellSessionManager {
 			}
 
 			terminated = true;
+			rememberDescendants();
 			try {
 				stdin.write("exit\n");
 				stdin.flush();
@@ -663,10 +719,12 @@ public class ShellSessionManager {
 
 			try {
 				if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+					rememberDescendants();
 					process.destroyForcibly();
 				}
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
+				rememberDescendants();
 				process.destroyForcibly();
 			}
 

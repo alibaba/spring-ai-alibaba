@@ -37,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -46,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -784,6 +786,71 @@ class ShellSessionManagerTest {
 	}
 
 	/**
+	 * A released thread is discarded, so nothing its shell started may outlive it: here a
+	 * command that is still running, and the process that command started.
+	 */
+	@Test
+	@Timeout(value = 90, unit = TimeUnit.SECONDS)
+	void releaseStopsTheProcessesOfACommandStillRunning() throws Exception {
+		ProcessHandle shell = startShell(30000);
+		Set<ProcessHandle> before = shell.descendants().collect(Collectors.toSet());
+		Running<ShellSessionManager.CommandResult> call = startCall("running call", longCommand(), config);
+		List<ProcessHandle> started = awaitDescendants(shell, before, 2);
+		try {
+			ShellSessionManager.releaseSession(threadId);
+
+			assertExited(started);
+		}
+		finally {
+			started.forEach(ProcessHandle::destroyForcibly);
+			call.thread().interrupt();
+		}
+	}
+
+	/**
+	 * A command that times out gets its shell restarted, which stops only the old shell.
+	 * The release stops what that shell left running as well.
+	 */
+	@Test
+	@Timeout(value = 90, unit = TimeUnit.SECONDS)
+	void releaseStopsTheProcessesOfACommandThatTimedOutEarlier() throws Exception {
+		ProcessHandle shell = startShell(5000);
+		Set<ProcessHandle> before = shell.descendants().collect(Collectors.toSet());
+		Running<ShellSessionManager.CommandResult> call = startCall("timed-out call", longCommand(), config);
+		List<ProcessHandle> started = awaitDescendants(shell, before, 2);
+		try {
+			assertTrue(resultOf(call).isTimedOut());
+
+			ShellSessionManager.releaseSession(threadId);
+
+			assertExited(started);
+		}
+		finally {
+			started.forEach(ProcessHandle::destroyForcibly);
+		}
+	}
+
+	/** A background job does not keep the shell from exiting, so it is not stopped with it. */
+	@Test
+	@Timeout(value = 90, unit = TimeUnit.SECONDS)
+	void releaseStopsABackgroundJob() throws Exception {
+		ProcessHandle shell = startShell(30000);
+		Set<ProcessHandle> before = shell.descendants().collect(Collectors.toSet());
+		assertFalse(sessionManager.executeCommand(isWindows()
+				? "Start-Process -NoNewWindow ping.exe -ArgumentList '-n','60','127.0.0.1'" : "sleep 60 &", config)
+			.isTimedOut());
+		List<ProcessHandle> started = awaitDescendants(shell, before, 1);
+		try {
+			ShellSessionManager.releaseSession(threadId);
+
+			assertExited(started);
+		}
+		finally {
+			started.forEach(ProcessHandle::destroyForcibly);
+		}
+	}
+
+	/**
 	 * A call of a released run can pass the release check of executeCommand just before
 	 * the release, and reach the start lock of the thread only once a later run on the
 	 * same threadId holds it to start its shell. Rejecting the late call must leave that
@@ -991,6 +1058,52 @@ class ShellSessionManagerTest {
 			Thread.sleep(20);
 		}
 		assertTrue(Files.exists(file), () -> file + " was not created");
+	}
+
+	/** Starts the session of {@link #config} and returns its shell, ready for a command. */
+	private ProcessHandle startShell(long commandTimeout) {
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.commandTimeout(commandTimeout)
+				.startupTimeout(30000)
+				.terminationTimeout(1000)
+				.addStartupCommand("echo ready")
+				.build();
+		Set<ProcessHandle> before = ProcessHandle.current().children().collect(Collectors.toSet());
+		sessionManager.initialize(config);
+		List<ProcessHandle> shells = ProcessHandle.current()
+			.children()
+			.filter(child -> !before.contains(child))
+			.toList();
+		assertEquals(1, shells.size(), "shells started");
+		return shells.get(0);
+	}
+
+	/** A command that runs for a minute in a process that the command's own process starts. */
+	private static String longCommand() {
+		return isWindows() ? "cmd.exe /c \"ping -n 60 127.0.0.1 > nul\"" : "sh -c 'sleep 60; true'";
+	}
+
+	private static List<ProcessHandle> awaitDescendants(ProcessHandle shell, Set<ProcessHandle> before, int count)
+			throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		List<ProcessHandle> started;
+		do {
+			Thread.sleep(20);
+			started = shell.descendants().filter(process -> !before.contains(process)).toList();
+		}
+		while (started.size() < count && System.nanoTime() < deadline);
+		assertEquals(count, started.size(), "processes started by the command");
+		return started;
+	}
+
+	private static void assertExited(List<ProcessHandle> processes) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (processes.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
+			Thread.sleep(20);
+		}
+		assertEquals(List.of(), processes.stream().filter(ProcessHandle::isAlive).toList(),
+				"processes left after the release");
 	}
 
 	private static long liveChildProcesses() {
