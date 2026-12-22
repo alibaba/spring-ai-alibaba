@@ -1133,8 +1133,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 		});
 
 		return processedFlux
-				.concatWith(updateContextMono.thenMany(Flux
-					.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	private Map<String, Object> graphFluxResultState(GraphFlux<?> graphFlux, Object lastData) {
@@ -1287,8 +1288,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 		});
 
 		return mergedFlux
-				.concatWith(updateContextMono.thenMany(Flux
-					.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	/**
