@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -30,6 +31,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -231,6 +233,76 @@ class QuestionClassifierCategoryMatchTest {
 		assertEquals("shipping", classify(billingAndShipping(), "{\"category_name\":\"Shipping\",\"category_name\":\"Billing\"}"));
 		assertEquals("shipping",
 				classify(billingAndShipping(), "{\"result\":{\"category_name\":\"Shipping\"},\"category_name\":\"Billing\"}"));
+	}
+
+	@Test
+	@Timeout(10)
+	void skipsAQuotedKeyMentionWithoutAValue() {
+		Map<String, String> categories = billingAndShipping();
+		// The keywords name Shipping, the longer name, so a search of the text would not give Billing.
+		String strict = "{\"keywords\":[\"Shipping\"],\"category_name\":\"Billing\"}";
+		String fewShot = "```json\n{\"keywords\": [\"Shipping\"]\n\"category_name\": \"Billing\"}\n```";
+
+		assertAll(
+				() -> assertEquals("billing",
+						classify(categories, "The \"category_name\": field is set below.\n{\"category_name\":\"Billing\"}")),
+				() -> assertEquals("billing", classify(categories, "The \"category_name\": field is set below.\n" + fewShot)),
+				() -> assertEquals("billing",
+						classify(categories, "<think>I must fill the \"category_name\": field.</think>\n" + strict)),
+				() -> assertEquals("billing",
+						classify(categories, "<think>I must fill the \"category_name\": field.</think>\n" + fewShot)),
+				() -> assertEquals("billing",
+						classify(categories, "Here is the JSON with \"keywords\" and \"category_name\":\n" + fewShot)));
+	}
+
+	@Test
+	@Timeout(10)
+	void usesALaterKeyWhenAnEarlierOneHasANonStringValue() {
+		Map<String, String> categories = billingAndShipping();
+
+		assertAll(
+				() -> assertEquals("billing", classify(categories,
+						"{\"category_name\":[\"Shipping\"],\"result\":{\"keywords\":[\"Shipping\"],\"category_name\":\"Billing\"}}")),
+				() -> assertEquals("billing", classify(categories,
+						"{\"category_name\": null\n\"keywords\": [\"Shipping\"]\n\"category_name\": \"Billing\"}")));
+	}
+
+	@Test
+	@Timeout(10)
+	void stopsAtTheFirstKeyWithAStringValueAfterAMention() {
+		Map<String, String> categories = billingAndShipping();
+		String mention = "The \"category_name\": field is set below.\n";
+
+		assertAll(
+				() -> assertEquals("shipping",
+						classify(categories, mention + "{\"category_name\":\"Shipping\",\"category_name\":\"Billing\"}")),
+				() -> assertEquals("shipping", classify(categories,
+						mention + "{\"result\":{\"category_name\":\"Shipping\"},\"category_name\":\"Billing\"}")),
+				() -> assertRejected(categories, mention + "{\"category_name\":\"Unknown\",\"category_name\":\"Billing\"}"));
+	}
+
+	@Test
+	@Timeout(10)
+	void aStringValueBeforeTheAnswerStillDecides() throws Exception {
+		Map<String, String> categories = billingAndShipping();
+		String strict = "{\"keywords\":[\"refund\"],\"category_name\":\"Billing\"}";
+
+		assertEquals("shipping", classify(categories,
+				"<think>Draft: {\"category_name\": \"Shipping\"}. Wait, it is a refund.</think>\n" + strict));
+		assertRejected(categories, "<think>Draft: {\"category_name\": \"\"}</think>\n" + strict);
+		assertRejected(categories, "The \"category_name\": \"?\" is set below.\n" + strict);
+	}
+
+	@Test
+	@Timeout(10)
+	void stillRejectsWhenNoCategoryNameKeyHasAStringValue() {
+		Map<String, String> categories = billingAndShipping();
+
+		assertRejected(categories, "{\"category_name\": [\"Billing\"], \"keywords\": [\"Billing\"]}");
+		assertRejected(categories, "The \"category_name\": field is missing. It is about Billing.");
+		assertRejected(categories, "The \"category_name\": field is set below.\n{\"category_name\": [\"Billing\"]}");
+		assertRejected(categories, "{\"category_name\": null}\n{\"category_name\": Billing}");
+		assertRejected(categories, "<think>The \"category_name\": field.</think>\n{\"category_name\":\"Billing");
 	}
 
 	@Test

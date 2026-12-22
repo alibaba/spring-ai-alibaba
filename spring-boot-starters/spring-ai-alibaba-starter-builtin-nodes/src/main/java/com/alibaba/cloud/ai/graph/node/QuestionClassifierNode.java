@@ -205,9 +205,17 @@ public class QuestionClassifierNode implements NodeAction {
 	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
 		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
 		if (matcher.find()) {
-			// The decoded value decides; if it is invalid or names no category, the raw text does.
-			return matchCategoryName(decodeJsonString(matcher.group(1)), categories)
-				.or(() -> matchCategoryName(matcher.group(2), categories));
+			// The first key with a string value (group 2 set) decides; a key without one,
+			// such as a mention in prose, gives way to the next. If none has one, nothing matches.
+			do {
+				if (matcher.group(2) != null) {
+					// The decoded value decides; if it is invalid or names no category, the raw text does.
+					return matchCategoryName(decodeJsonString(matcher.group(1)), categories)
+						.or(() -> matchCategoryName(matcher.group(2), categories));
+				}
+			}
+			while (matcher.find());
+			return Optional.empty();
 		}
 		return categories.entrySet()
 			.stream()
