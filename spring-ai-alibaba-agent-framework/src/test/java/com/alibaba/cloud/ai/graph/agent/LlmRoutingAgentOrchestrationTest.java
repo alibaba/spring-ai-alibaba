@@ -24,14 +24,88 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LlmRoutingAgentOrchestrationTest {
+
+	private static final String DUPLICATE_ROUTE = """
+			{"agents":[{"agent":"weather","query":"Tokyo"},{"agent":"weather","query":"Kyoto"}]}
+			""";
+
+	@Test
+	void retriesDuplicateNamesBeforeDispatchingTheCorrectedQuery() throws Exception {
+		var routes = new AtomicInteger();
+		var calls = new CopyOnWriteArrayList<Prompt>();
+		ChatModel model = prompt -> {
+			if (routes.incrementAndGet() == 1) {
+				return response(DUPLICATE_ROUTE);
+			}
+			String feedback = prompt.getUserMessage().getText();
+			assertTrue(feedback.contains("weather") && feedback.contains("once"));
+			return response("""
+					{"agents":[{"agent":"weather","query":"Tokyo and Kyoto"}]}
+					""");
+		};
+		var router = LlmRoutingAgent.builder().name("router").model(model)
+				.subAgents(List.of(specialist("weather", calls))).build();
+
+		var result = router.invoke("Compare the forecasts").orElseThrow();
+
+		assertEquals(2, routes.get());
+		assertEquals(1, calls.size());
+		assertTrue(calls.get(0).getInstructions().stream().map(Message::getText).anyMatch("Tokyo and Kyoto"::equals));
+		assertEquals("weather answer", result.value("merged_result").orElseThrow());
+	}
+
+	@Test
+	void rejectsPersistentDuplicatesWithoutCallingTheSpecialist() {
+		var routes = new AtomicInteger();
+		var calls = new CopyOnWriteArrayList<Prompt>();
+		var router = LlmRoutingAgent.builder().name("router").model(prompt -> {
+			routes.incrementAndGet();
+			return response(DUPLICATE_ROUTE);
+		}).subAgents(List.of(specialist("weather", calls))).build();
+
+		assertThrows(IllegalStateException.class, () -> router.invoke("Compare the forecasts"));
+		assertEquals(3, routes.get());
+		assertTrue(calls.isEmpty());
+	}
+
+	@Test
+	void routesTheOriginalRequestToFallbackAfterPersistentDuplicates() throws Exception {
+		var routes = new AtomicInteger();
+		var weatherCalls = new CopyOnWriteArrayList<Prompt>();
+		var fallbackCalls = new CopyOnWriteArrayList<Prompt>();
+		var router = LlmRoutingAgent.builder().name("router").model(prompt -> {
+			routes.incrementAndGet();
+			return response(DUPLICATE_ROUTE);
+		}).subAgents(List.of(specialist("weather", weatherCalls), specialist("general", fallbackCalls)))
+				.fallbackAgent("general").build();
+
+		var result = router.invoke("Compare Tokyo and Kyoto").orElseThrow();
+
+		assertEquals(3, routes.get());
+		assertTrue(weatherCalls.isEmpty());
+		assertEquals(1, fallbackCalls.size());
+		assertEquals("Compare Tokyo and Kyoto", result.value("general_input").orElseThrow());
+		assertEquals("general answer", result.value("merged_result").orElseThrow());
+	}
+
+	private static ReactAgent specialist(String name, List<Prompt> calls) {
+		return ReactAgent.builder().name(name).description(name).instruction("{" + name + "_input}")
+				.outputKey(name + "_result").model(prompt -> {
+					calls.add(prompt);
+					return response(name + " answer");
+				}).build();
+	}
 
 	@Test
 	void combinesTheCurrentTurnParallelResultsAndSkipsStaleOutputOnTheNextTurn() throws Exception {

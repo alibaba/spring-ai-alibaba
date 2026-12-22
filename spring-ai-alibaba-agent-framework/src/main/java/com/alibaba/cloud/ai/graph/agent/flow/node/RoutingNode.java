@@ -50,6 +50,8 @@ import java.util.stream.Collectors;
 public class RoutingNode implements MultiCommandAction {
 	private static final Logger logger = LoggerFactory.getLogger(RoutingNode.class);
 	private static final int DEFAULT_MAX_RETRIES = 2;
+	private static final String UNIQUE_AGENT_INSTRUCTION =
+			"List each agent only once. Combine all questions for the same agent into one query.";
 
 	private final ChatClient chatClient;
 	private final BeanOutputConverter<RoutingDecision> outputConverter;
@@ -83,6 +85,7 @@ public class RoutingNode implements MultiCommandAction {
 			sb.append("\n");
 			sb.append("Return ONLY the agents that are relevant to the query. Each agent should have a targeted sub-question.\n");
 			sb.append("You can return one or multiple agents. If multiple agents are returned, they will execute in parallel.\n");
+			sb.append(UNIQUE_AGENT_INSTRUCTION).append("\n");
 			sb.append("Available names: ");
 			sb.append(String.join(", ", subAgents.stream().map(Agent::name).toList()));
 			sb.append("\n\n");
@@ -217,8 +220,8 @@ public class RoutingNode implements MultiCommandAction {
 				}
 				else {
 					String errorFeedback = String.format(
-							"Previous attempt returned invalid agent names: %s. " +
-									"Please choose from the available agents: %s.",
+							"Previous attempt returned an invalid agent selection: %s. " +
+									"Please choose from the available agents: %s. " + UNIQUE_AGENT_INSTRUCTION,
 							lastInvalidDecision != null ? String.join(", ", lastInvalidDecision) : "[]",
 							String.join(", ", subAgents.stream().map(Agent::name).toList()));
 
@@ -250,6 +253,14 @@ public class RoutingNode implements MultiCommandAction {
 				List<String> decisionValues = decision.getAgentNames();
 
 				if (decisionValues != null && !decisionValues.isEmpty()) {
+					// Each agent has a single input key, so repeated names would share the first query.
+					if (decisionValues.stream().distinct().count() != decisionValues.size()) {
+						lastInvalidDecision = decisionValues;
+						logger.warn("RoutingAgent {} attempt {}/{} returned duplicate agent names: {}",
+								rootAgent.name(), attempt, maxRetries, decisionValues);
+						continue;
+					}
+
 					// Validate all agent names
 					List<String> invalidAgents = decisionValues.stream()
 							.filter(agentName -> subAgents.stream().noneMatch(agent -> agent.name().equals(agentName)))
