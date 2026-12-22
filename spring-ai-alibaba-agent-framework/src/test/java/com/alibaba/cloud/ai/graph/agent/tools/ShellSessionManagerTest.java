@@ -830,6 +830,36 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	/**
+	 * A session whose startup fails is never registered, so the release cannot find it.
+	 * What its startup commands left running is stopped when the start fails.
+	 */
+	@Test
+	@Timeout(value = 90, unit = TimeUnit.SECONDS)
+	void failedStartupStopsTheProcessesOfItsCommands() throws Exception {
+		sessionManager = ShellSessionManager.builder()
+				.workspaceRoot(tempDir)
+				.startupTimeout(10000)
+				.terminationTimeout(1000)
+				.addStartupCommand(longCommand())
+				.build();
+		ShellSessionManager.prepareForRelease(config);
+		Set<ProcessHandle> before = ProcessHandle.current().children().collect(Collectors.toSet());
+		Running<ShellSessionManager.CommandResult> call = startCall("first call", "echo hello", config);
+		List<ProcessHandle> started = awaitGrandchild(before);
+		try {
+			ExecutionException failure = assertThrows(ExecutionException.class,
+					() -> call.result().get(60, TimeUnit.SECONDS));
+			assertEquals("Failed to initialize shell session", failure.getCause().getMessage());
+			ShellSessionManager.releaseSession(config);
+
+			assertExited(started);
+		}
+		finally {
+			started.forEach(ProcessHandle::destroyForcibly);
+		}
+	}
+
 	/** A background job does not keep the shell from exiting, so it is not stopped with it. */
 	@Test
 	@Timeout(value = 90, unit = TimeUnit.SECONDS)
@@ -1095,6 +1125,23 @@ class ShellSessionManagerTest {
 		while (started.size() < count && System.nanoTime() < deadline);
 		assertEquals(count, started.size(), "processes started by the command");
 		return started;
+	}
+
+	/**
+	 * Waits until a process started by a new shell has started one itself, and returns
+	 * everything that shell started.
+	 */
+	private static List<ProcessHandle> awaitGrandchild(Set<ProcessHandle> before) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (System.nanoTime() < deadline) {
+			for (ProcessHandle shell : ProcessHandle.current().children().toList()) {
+				if (!before.contains(shell) && shell.children().anyMatch(child -> child.children().count() > 0)) {
+					return shell.descendants().toList();
+				}
+			}
+			Thread.sleep(20);
+		}
+		throw new AssertionError("the command did not start its processes");
 	}
 
 	private static void assertExited(List<ProcessHandle> processes) throws InterruptedException {

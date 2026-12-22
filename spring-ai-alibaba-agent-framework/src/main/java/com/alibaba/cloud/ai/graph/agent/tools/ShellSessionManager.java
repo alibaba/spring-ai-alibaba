@@ -159,6 +159,8 @@ public class ShellSessionManager {
 				// The session is not published, so cleanup(config) cannot find it: run the
 				// shutdown commands here, as cleanup would, to undo what the startup did.
 				runShutdownCommands(session);
+				// Neither can a release, so what the startup left running is stopped here.
+				session.stopDescendantsOnClose = true;
 				session.close(terminationTimeout);
 				throw e;
 			}
@@ -655,8 +657,9 @@ public class ShellSessionManager {
 
 		/**
 		 * Stop the shell for good. A command still running on the session does not
-		 * restart it when it times out. If the thread of the session is being released,
-		 * the processes that the shells of the session left running are stopped too.
+		 * restart it when it times out. If the thread of the session is being released or
+		 * the startup failed, the processes that the shells of the session left running are
+		 * stopped too.
 		 */
 		void close(long timeoutMs) {
 			synchronized (lifecycleLock) {
