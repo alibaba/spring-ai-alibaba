@@ -26,6 +26,7 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.loop.LoopStrategy;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.enums.FlowAgentEnum;
 import com.alibaba.cloud.ai.graph.agent.flow.node.TransparentNode;
+import com.alibaba.cloud.ai.graph.agent.hook.Hook;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
@@ -47,6 +48,12 @@ import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
  * @since 2025/8/25
  */
 public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy {
+
+	@Override
+	protected String determineEntryNode(Agent rootAgent, List<Hook> beforeAgentHooks, List<Hook> beforeModelHooks) {
+		// Model hooks belong to dispatched iterations, so entering through them would skip loop initialization.
+		return super.determineEntryNode(rootAgent, beforeAgentHooks, List.of());
+	}
 
 	@Override
 	protected void buildCoreGraph(FlowGraphBuilder.FlowGraphConfig config) throws GraphStateException {
