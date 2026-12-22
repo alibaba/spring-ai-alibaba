@@ -27,9 +27,11 @@ import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 
 import java.util.HashMap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.function.UnaryOperator;
 
@@ -63,6 +65,18 @@ public final class ParallelStepJournal {
 
 	public static boolean hasPendingApproval(Map<String, Object> runtime) {
 		return !runtime.containsKey(WINNING_WRITES) && !interruptedTasks(runtime).isEmpty();
+	}
+
+	/** Keep completed branch writes from overwriting reviewer edits at the join. */
+	public static void omitReviewedKeys(Map<String, Object> runtime, Set<String> keys) {
+		var completed = completedTasks(runtime);
+		// Only after-action pauses have a task that is both completed and interrupted.
+		if (keys.isEmpty() || Collections.disjoint(completed.keySet(), interruptedTasks(runtime).keySet())) {
+			return;
+		}
+		var retained = new HashMap<>(completed);
+		retained.replaceAll((id, writes) -> mapWrites(writes, write -> CheckpointWrite.omitKeys(write, keys)));
+		runtime.put(COMPLETED_TASKS, retained);
 	}
 
 	public static Map<String, Object> copyForFork(Checkpoint source, String targetId, ForkChild forkChild) throws Exception {

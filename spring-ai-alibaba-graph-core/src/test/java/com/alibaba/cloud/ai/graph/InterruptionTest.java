@@ -406,8 +406,8 @@ public class InterruptionTest {
 
 	@ParameterizedTest
 	@EnumSource(NodeAggregationStrategy.class)
-	void parallelInterruptAfterOnlyResumesTheSelectedTask(NodeAggregationStrategy strategy) throws Exception {
-		var graph = new StateGraph()
+	void parallelInterruptAfterPreservesReviewerEdits(NodeAggregationStrategy strategy) throws Exception {
+		var graph = new StateGraph(() -> Map.of("messages", KeyStrategy.REPLACE))
 			.addNode("left", new InterruptableAfterNodeAction())
 			.addNode("right", new InterruptableAfterNodeAction())
 			.addEdge(START, "left").addEdge(START, "right")
@@ -418,7 +418,8 @@ public class InterruptionTest {
 				graph.stream(Map.of("trigger_interrupt_after", true), run).blockLast());
 		var pending = pause.pendingInterruptions();
 		assertEquals(2, pending.size());
-		var result = graph.stream(Map.of(), run.withResumeIfPending(pending.get(1).interruptionId().orElseThrow()))
+		var edited = graph.updateState(run, Map.of("messages", "reviewed"));
+		var result = graph.stream(Map.of(), edited.withResumeIfPending(pending.get(1).interruptionId().orElseThrow()))
 			.blockLast();
 		if (strategy == NodeAggregationStrategy.ALL_OF) {
 			var remaining = assertInstanceOf(InterruptionMetadata.class, result);
@@ -426,6 +427,7 @@ public class InterruptionTest {
 			result = graph.stream(Map.of(), run.withResumeIfPending(remaining.interruptionId().orElseThrow())).blockLast();
 		}
 		assertEquals(END, result.node());
+		assertEquals("reviewed", result.state().value("messages").orElseThrow());
 	}
 
 	// ==================== Streaming Node Tests ====================

@@ -45,6 +45,7 @@ import com.alibaba.cloud.ai.graph.scheduling.ScheduleConfig;
 import com.alibaba.cloud.ai.graph.scheduling.ScheduledAgentTask;
 import com.alibaba.cloud.ai.graph.state.StateSnapshot;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.RunStream;
@@ -466,6 +467,12 @@ public class CompiledGraph {
 		if (asNode == null || resumable) {
 			var runtime = fork == null ? new HashMap<>(source.runtimeData())
 					: forkRuntime(fork, source, routed.getId(), config, config);
+			if (values != null && ParallelStepJournal.hasPendingApproval(runtime)) {
+				var replaced = values.keySet().stream()
+					.filter(key -> keyStrategyMap.getOrDefault(key, KeyStrategy.REPLACE).getClass() == ReplaceStrategy.class)
+					.collect(Collectors.toSet());
+				ParallelStepJournal.omitReviewedKeys(runtime, replaced);
+			}
 			if (Boolean.TRUE.equals(runtime.get(GraphRunnerContext.SUBGRAPH_PAUSED))
 					&& values != null && !checkpointValues(values).isEmpty()) {
 				runtime.put(GraphRunnerContext.SUBGRAPH_PARENT_EDIT, true);
