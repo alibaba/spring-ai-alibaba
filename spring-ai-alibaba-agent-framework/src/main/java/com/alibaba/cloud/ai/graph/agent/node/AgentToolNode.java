@@ -318,7 +318,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 		for (var dispatch : toolCalls) {
 			Map<String, Object> toolSpecificUpdate = new ConcurrentHashMap<>();
 			var outcome = executeToolCallWithInterceptors(dispatch, state, config, toolSpecificUpdate,
-					false, execution, null, -1);
+					null, execution, null, -1);
 			outcomes.put(dispatch.key(), outcome);
 			mergedUpdates.putAll(toolSpecificUpdate);
 		}
@@ -389,6 +389,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 		List<CompletableFuture<Void>> futures = IntStream.range(0, toolCalls.size()).mapToObj(index -> {
 			var dispatch = toolCalls.get(index);
 			var toolCall = dispatch.call();
+			var events = new ParallelToolEvents();
 			Map<String, Object> toolSpecificUpdate = stateCollector.createToolUpdateMap(index);
 			Executor dispatchExecutor = AgentTool.isAgentTool(execution.resolve().apply(toolCall.name()))
 					? Schedulers.boundedElastic()::schedule : executor;
@@ -403,7 +404,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 						}
 						var response = executeToolCallWithInterceptors(dispatch,
 								state.snapShot().orElseThrow(), config,
-								toolSpecificUpdate, true, execution, cancellationTokens, index);
+								toolSpecificUpdate, events, execution, cancellationTokens, index);
 						// CAS: only set if still null (not already timed out)
 						orderedResponses.compareAndSet(index, null, response);
 					}
@@ -420,13 +421,18 @@ public class AgentToolNode implements NodeActionWithConfig {
 				}
 			}, dispatchExecutor)
 				.orTimeout(toolExecutionTimeout.toMillis(), TimeUnit.MILLISECONDS)
-				.exceptionally(ex -> {
+				.handle((ignored, ex) -> {
+					if (ex == null) {
+						return events.finish();
+					}
 					// CAS: only set error if still null (tool hasn't completed successfully)
 					Throwable cause = ex instanceof CompletionException ? ex.getCause() : ex;
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
+						failures.add(ex);
 						if (cause instanceof TimeoutException) {
+							var terminal = events.stop(RunEvent.Type.TOOL_FAILED, errorResponse.getResult());
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
 							DefaultCancellationToken token = cancellationTokens.get(index);
@@ -435,13 +441,17 @@ public class AgentToolNode implements NodeActionWithConfig {
 								logger.debug("Cancelled tool {} at index {} due to outer timeout",
 										toolCall.name(), index);
 							}
+							return terminal;
 						}
-						failures.add(ex);
 					}
-					return null;
+					return events.finish();
 				});
 			execution.cancellation().onCancel(() -> task.cancel(true));
-			return task;
+			return task.whenComplete((ignored, error) -> {
+				if (task.isCancelled()) {
+					events.stop(RunEvent.Type.TOOL_CANCELLED, null);
+				}
+			}).thenCompose(Function.identity());
 		}).toList();
 
 		// Wait for all tools to complete
@@ -554,8 +564,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param state the current state
 	 * @param config the runtime configuration
 	 * @param extraStateFromToolCall map to collect state updates from tool execution
-	 * @param inParallelExecution true if called from parallel execution context, false
-	 * for sequential
+	 * @param parallelEvents coordinates attempt events with the outer timeout, null for sequential calls
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution (may be null)
 	 * @param toolIndex the index of this tool in the parallel execution (used as key in
@@ -563,7 +572,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolOutcome executeToolCallWithInterceptors(ToolDispatch dispatch, OverAllState state,
-			RunnableConfig config, Map<String, Object> extraStateFromToolCall, boolean inParallelExecution,
+			RunnableConfig config, Map<String, Object> extraStateFromToolCall, ParallelToolEvents parallelEvents,
 			ToolExecution execution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
 
 		var toolCall = dispatch.call();
@@ -656,14 +665,19 @@ public class AgentToolNode implements NodeActionWithConfig {
 			var toolEvents = new ToolEvents(scope, req, dispatch.index());
 			if (scope != null) {
 				toolContextMap.put(AGENT_CONFIG_CONTEXT_KEY, scopedConfig);
-				toolEvents.emit(RunEvent.Type.TOOL_STARTED, scope.options().includeToolArguments() ? req.getArguments() : null);
+				if (parallelEvents == null) {
+					toolEvents.start();
+				}
+				else if (!parallelEvents.start(toolEvents)) {
+					throw new ToolCancelledException("Tool dispatch stopped before callback invocation");
+				}
 			}
 			try {
 				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig,
-						inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
+						parallelEvents != null, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
 				boolean cancelled = execution.cancellation().isCancelled() || Thread.currentThread().isInterrupted();
 				boolean failed = response.isError() || toolEvents.failure != null;
-				toolEvents.emit(cancelled ? RunEvent.Type.TOOL_CANCELLED
+				toolEvents.terminal(cancelled ? RunEvent.Type.TOOL_CANCELLED
 						: failed ? RunEvent.Type.TOOL_FAILED : RunEvent.Type.TOOL_COMPLETED,
 						cancelled ? null : toolEvents.failure == null ? response.getResult() : toolEvents.failure);
 				if (!failed && !cancelled) {
@@ -674,16 +688,16 @@ public class AgentToolNode implements NodeActionWithConfig {
 			catch (AgentTool.Interrupted interrupted) {
 				pause.set(AgentToolContinuations.PausedCall.from(interrupted, req.getToolName(), req.getArguments()));
 				pauseSignal.set(interrupted);
-				toolEvents.emit(RunEvent.Type.TOOL_PAUSED, interrupted.interruption().interruptionId().orElse(null));
+				toolEvents.terminal(RunEvent.Type.TOOL_PAUSED, interrupted.interruption().interruptionId().orElse(null));
 				throw interrupted;
 			}
 			catch (RuntimeException error) {
-				toolEvents.emit(RunEvent.Type.TOOL_FAILED, RunEventContext.failure(error));
+				toolEvents.terminal(RunEvent.Type.TOOL_FAILED, RunEventContext.failure(error));
 				throw error;
 			}
 			finally {
-				if (scope != null) {
-					scope.close();
+				if (scope != null && parallelEvents == null) {
+					toolEvents.finish();
 				}
 			}
 		};
@@ -1055,12 +1069,65 @@ public class AgentToolNode implements NodeActionWithConfig {
 			AgentToolContinuations continuations, CancellationToken cancellation) {
 	}
 
+	// An interceptor may retry or keep processing a result until the outer timeout wins.
+	// Publish the previous attempt before a retry, but settle the last one with the dispatch.
+	private static final class ParallelToolEvents {
+
+		private CompletableFuture<ToolEvents> current;
+		private boolean stopped;
+
+		private boolean start(ToolEvents attempt) {
+			// A retry follows a completed handler invocation. Its terminal subscriber
+			// may cancel the dispatch before we register the next attempt.
+			finish();
+			var started = new CompletableFuture<ToolEvents>();
+			synchronized (this) {
+				if (stopped) {
+					attempt.scope.close();
+					return false;
+				}
+				current = started;
+			}
+			try {
+				attempt.start();
+			}
+			finally {
+				started.complete(attempt);
+			}
+			synchronized (this) {
+				return current == started;
+			}
+		}
+
+		// Delivery can synchronously cancel other dispatches. Never publish or wait
+		// under this monitor, including when TOOL_STARTED is still being delivered.
+		private synchronized CompletableFuture<ToolEvents> detach(boolean stop) {
+			stopped |= stop;
+			var attempt = current;
+			current = null;
+			return attempt;
+		}
+
+		private CompletableFuture<Void> stop(RunEvent.Type type, Object value) {
+			var attempt = detach(true);
+			return attempt == null ? CompletableFuture.completedFuture(null)
+					: attempt.thenAccept(events -> events.finish(type, value));
+		}
+
+		private CompletableFuture<Void> finish() {
+			var attempt = detach(false);
+			return attempt == null ? CompletableFuture.completedFuture(null) : attempt.thenAccept(ToolEvents::finish);
+		}
+	}
+
 	private static final class ToolEvents {
 
 		private final RunEventContext scope;
 		private final ToolCallRequest request;
 		private final int index;
 		private RunEvent.Failure failure;
+		private RunEvent.Type terminalType;
+		private Object terminalValue;
 
 		private ToolEvents(RunEventContext scope, ToolCallRequest request, int index) {
 			this.scope = scope;
@@ -1068,10 +1135,25 @@ public class AgentToolNode implements NodeActionWithConfig {
 			this.index = index;
 		}
 
-		private void emit(RunEvent.Type type, Object value) {
-			if (scope != null) {
+		private void start() {
+			var arguments = scope.options().includeToolArguments() ? request.getArguments() : null;
+			scope.emit(RunEvent.Type.TOOL_STARTED, payload(arguments));
+		}
+
+		private void terminal(RunEvent.Type type, Object value) {
+			terminalType = type;
+			terminalValue = value;
+		}
+
+		private void finish() {
+			finish(terminalType, terminalValue);
+		}
+
+		private void finish(RunEvent.Type type, Object value) {
+			if (type != null) {
 				scope.emit(type, payload(value));
 			}
+			scope.close();
 		}
 
 		private Mono<Void> delta(Object value) {
