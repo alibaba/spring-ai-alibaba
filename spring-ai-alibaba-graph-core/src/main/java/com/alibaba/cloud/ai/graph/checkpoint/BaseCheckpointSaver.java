@@ -70,6 +70,23 @@ public interface BaseCheckpointSaver {
 
 	RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception;
 
+	/**
+	 * Appends {@code checkpoint} only if the current latest checkpoint for the thread is
+	 * still {@code expectedCheckpointId}. Implementations that support conditional
+	 * writes must evaluate the condition atomically with the append; the default falls
+	 * back to an unconditional {@link #put} for savers that do not override it.
+	 * @param config the thread to append to
+	 * @param expectedCheckpointId the id of the latest checkpoint this append was based on
+	 * @param checkpoint the checkpoint to append
+	 * @return the config carrying the new checkpoint id
+	 * @throws IllegalStateException if the latest checkpoint no longer matches
+	 * {@code expectedCheckpointId}
+	 */
+	default RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint)
+			throws Exception {
+		return put(config, checkpoint);
+	}
+
 	Tag release(RunnableConfig config) throws Exception;
 
 	/**
