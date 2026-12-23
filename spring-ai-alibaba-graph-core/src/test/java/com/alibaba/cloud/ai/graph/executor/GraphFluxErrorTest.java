@@ -99,11 +99,28 @@ class GraphFluxErrorTest {
 		assertEquals("done", saver.get(config).orElseThrow().getState().get("report"));
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void mapperFailureStopsBeforeCommittingTheNode(boolean parallel) throws Exception {
+		var documents = GraphFlux.of("retrieve", "doc", Flux.just("partial", "bad"), item -> {
+			if (item.equals("bad")) {
+				throw failure;
+			}
+			return item;
+		}, null);
+
+		assertFailedRetrieval(graph(parallel, documents).invokeAndGetResponse(Map.of(), config));
+		assertFalse(saver.get(config).orElseThrow().getState().containsKey("doc"));
+	}
+
 	private CompiledGraph graph(boolean parallel, Flux<String> source) throws Exception {
+		return graph(parallel, GraphFlux.of("retrieve", "doc", source));
+	}
+
+	private CompiledGraph graph(boolean parallel, GraphFlux<String> documents) throws Exception {
 		return new StateGraph(() -> Map.of("doc", new ReplaceStrategy(), "right", new ReplaceStrategy(), "report",
 				new ReplaceStrategy()))
 			.addNode("retrieve", node_async(state -> {
-				var documents = GraphFlux.of("retrieve", "doc", source);
 				if (parallel) {
 					var side = GraphFlux.of("side", "right", Flux.just("good"));
 					return Map.of("streams", ParallelGraphFlux.of(List.of(documents, side)));
