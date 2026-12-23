@@ -80,12 +80,9 @@ public class ToolCallLimitHook extends ModelHook {
 
 	@Override
 	public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
-		long threadCount = state.<Number>value(getThreadCountKey()).map(Number::longValue).orElse(0L);
-		long runCount = runCount(state);
-		if ((threadLimit != null && threadCount >= threadLimit) || (runLimit != null && runCount >= runLimit)) {
-			return CompletableFuture.completedFuture(limitExceeded(threadCount, runCount, List.of()));
-		}
-
+		// Tool call limits are enforced in afterModel once the model actually requests
+		// matching tool calls, so reaching the limit still allows the model to synthesize
+		// a final answer (or invoke other unrestricted tools).
 		return CompletableFuture.completedFuture(Map.of());
 	}
 
