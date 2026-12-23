@@ -16,8 +16,14 @@
 package com.alibaba.cloud.ai.graph.agent.tools;
 
 import java.lang.reflect.Field;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +34,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
 
@@ -36,6 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class WebFetchToolTest {
@@ -162,6 +171,101 @@ class WebFetchToolTest {
 		ChatClient chatClient = ChatClient.builder(chatModel).build();
 		var toolCallback = WebFetchTool.builder(chatClient).build();
 		assertNotNull(toolCallback);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void testSummarizationExceptionIsNotCachedAndSubsequentCallRecovers() throws Exception {
+		ChatModel chatModel = mockChatModel();
+		ChatResponse successResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage("Recovered summary"))));
+		when(chatModel.call(any(Prompt.class)))
+			.thenThrow(new RuntimeException("rate limited"))
+			.thenReturn(successResponse);
+
+		HttpClient httpClient = mockHtmlHttpClient("<html><body><p>Hello world</p></body></html>");
+		WebFetchTool tool = new WebFetchTool(ChatClient.builder(chatModel).build(), 100_000, 100, 0, httpClient);
+		WebFetchTool.Request request = new WebFetchTool.Request("https://example.com/article", "Summarize");
+		ToolContext toolContext = new ToolContext(Collections.emptyMap());
+
+		String first = tool.apply(request, toolContext);
+		assertEquals("Error summarizing content: rate limited", first);
+
+		String second = tool.apply(request, toolContext);
+		assertEquals("Recovered summary", second);
+
+		String third = tool.apply(request, toolContext);
+		assertEquals("Recovered summary", third);
+
+		verify(chatModel, times(2)).call(any(Prompt.class));
+		verify(httpClient, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void testEmptyModelResponseIsNotCachedAndSubsequentCallRecovers() throws Exception {
+		ChatModel chatModel = mockChatModel();
+		ChatResponse emptyResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage((String) null))));
+		ChatResponse successResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage("Valid summary"))));
+		when(chatModel.call(any(Prompt.class))).thenReturn(emptyResponse, successResponse);
+
+		HttpClient httpClient = mockHtmlHttpClient("<html><body><p>Hello world</p></body></html>");
+		WebFetchTool tool = new WebFetchTool(ChatClient.builder(chatModel).build(), 100_000, 100, 0, httpClient);
+		WebFetchTool.Request request = new WebFetchTool.Request("https://example.com/empty", "Summarize");
+		ToolContext toolContext = new ToolContext(Collections.emptyMap());
+
+		String first = tool.apply(request, toolContext);
+		assertEquals("Error: Received empty response from AI model", first);
+
+		String second = tool.apply(request, toolContext);
+		assertEquals("Valid summary", second);
+
+		String third = tool.apply(request, toolContext);
+		assertEquals("Valid summary", third);
+
+		verify(chatModel, times(2)).call(any(Prompt.class));
+		verify(httpClient, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void testSuccessfulSummaryStartingWithErrorIsStillCached() throws Exception {
+		ChatModel chatModel = mockChatModel();
+		String legitimateSummary = "Error handling best practices in HTTP APIs";
+		ChatResponse successResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage(legitimateSummary))));
+		when(chatModel.call(any(Prompt.class))).thenReturn(successResponse);
+
+		HttpClient httpClient = mockHtmlHttpClient("<html><body><p>Error handling guide</p></body></html>");
+		WebFetchTool tool = new WebFetchTool(ChatClient.builder(chatModel).build(), 100_000, 100, 0, httpClient);
+		WebFetchTool.Request request = new WebFetchTool.Request("https://example.com/errors", "Summarize");
+		ToolContext toolContext = new ToolContext(Collections.emptyMap());
+
+		assertEquals(legitimateSummary, tool.apply(request, toolContext));
+		assertEquals(legitimateSummary, tool.apply(request, toolContext));
+
+		verify(chatModel, times(1)).call(any(Prompt.class));
+		verify(httpClient, times(1)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+	}
+
+	private static ChatModel mockChatModel() {
+		ChatModel chatModel = mock(ChatModel.class);
+		when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
+		return chatModel;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static HttpClient mockHtmlHttpClient(String html) throws Exception {
+		HttpClient httpClient = mock(HttpClient.class);
+		HttpResponse<byte[]> httpResponse = mock(HttpResponse.class);
+		when(httpResponse.statusCode()).thenReturn(200);
+		when(httpResponse.body()).thenReturn(html.getBytes(StandardCharsets.UTF_8));
+		when(httpResponse.headers())
+			.thenReturn(HttpHeaders.of(Map.of("Content-Type", List.of("text/html; charset=UTF-8")), (a, b) -> true));
+		when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(httpResponse);
+		return httpClient;
 	}
 
 }
