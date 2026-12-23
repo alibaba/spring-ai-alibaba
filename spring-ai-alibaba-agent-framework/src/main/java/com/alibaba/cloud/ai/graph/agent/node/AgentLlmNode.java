@@ -481,9 +481,12 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		this.advisors = advisors;
 	}
 
-	private List<Message> appendSystemPromptIfNeeded(ModelRequest modelRequest) {
-		// Create a new list and copy messages from modelRequest
+	private List<Message> prepareModelMessages(ModelRequest modelRequest) {
 		List<Message> messages = new ArrayList<>(modelRequest.getMessages());
+		// Keep graph instruction markers in state, but expose standard USER messages to model providers.
+		messages.replaceAll(message -> message instanceof AgentInstructionMessage instruction
+				? UserMessage.builder().parts(instruction.getParts()).metadata(instruction.getMetadata()).build()
+				: message);
 
 		// FIXME, there should have only one SystemMessage.
 		//  Users may have added SystemMessages in hooks or somewhere else, simply remove will cause unexpected agent behaviour.
@@ -595,7 +598,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		var selection = request.hasToolSelection() ? request.getTools() : null;
 
 		var promptSpec = this.chatClient.prompt()
-				.messages(appendSystemPromptIfNeeded(request))
+				.messages(prepareModelMessages(request))
 				.advisors(advisorSpec -> advisorSpec.param(
 						ChatClientAttributes.TOOL_CALLING_ADVISOR_AUTO_REGISTER.getKey(), false))
 				.advisors(this.advisors);
