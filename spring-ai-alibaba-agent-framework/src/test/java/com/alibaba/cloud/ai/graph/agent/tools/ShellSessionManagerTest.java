@@ -550,4 +550,61 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void exitCommandReturnsPromptlyWithOutputExitCodeAndRestartedSession() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			// `exit` ends the shell itself, so the completion marker is never
+			// printed. The command must return promptly with the output printed
+			// before `exit` and the shell's exit code, instead of waiting for
+			// the full command timeout and reporting a timeout.
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("echo before; exit 4", cfg);
+
+			assertFalse(result.isTimedOut(), "exit command should not time out");
+			assertEquals("before", result.getOutput());
+			assertEquals(4, result.getExitCode());
+			assertTrue(result.isSessionRestarted(),
+					"session should be reported as restarted after the shell ended");
+
+			// The next command runs in the restarted session.
+			ShellSessionManager.CommandResult next = manager.executeCommand("echo after", cfg);
+			assertFalse(next.isTimedOut(), "command after restart should not time out");
+			assertEquals("after", next.getOutput());
+			assertEquals(0, next.getExitCode());
+			assertFalse(next.isSessionRestarted());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void exitCommandKeepsStderrWrittenBeforeShellEnded() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("echo out; echo errline >&2; exit 3", cfg);
+
+			assertFalse(result.isTimedOut(), "exit command should not time out");
+			assertTrue(result.getOutput().contains("out"),
+					"stdout before exit should be kept: " + result.getOutput());
+			assertTrue(result.getOutput().contains("[stderr] errline"),
+					"stderr before exit should be kept: " + result.getOutput());
+			assertEquals(3, result.getExitCode());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
 }

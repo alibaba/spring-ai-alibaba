@@ -292,7 +292,8 @@ public class ShellSessionManager {
 
 		return new CommandResult(output, result.getExitCode(), result.isTimedOut(),
 			result.isTruncatedByLines(), result.isTruncatedByBytes(),
-			result.getTotalLines(), result.getTotalBytes(), allMatches);
+			result.getTotalLines(), result.getTotalBytes(), allMatches,
+			result.isSessionRestarted());
 	}
 
 	/**
@@ -398,18 +399,24 @@ public class ShellSessionManager {
 
 			process = pb.start();
 			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
+			terminated = false;
+			// Fresh queue per process generation: reader threads of a previous
+			// process may still offer their EOF markers after a restart, and those
+			// stale markers must not leak into the new session's command output.
+			outputQueue = new LinkedBlockingQueue<>();
+			BlockingQueue<OutputLine> queue = outputQueue;
 
 			// Start stdout reader thread
 			new Thread(() -> {
 				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
-						outputQueue.offer(new OutputLine("stdout", line));
+						queue.offer(new OutputLine("stdout", line));
 					}
 				} catch (IOException e) {
 					log.debug("Stdout reader terminated", e);
 				} finally {
-					outputQueue.offer(new OutputLine("stdout", null)); // EOF marker
+					queue.offer(new OutputLine("stdout", null)); // EOF marker
 				}
 			}, "shell-stdout-reader").start();
 
@@ -418,12 +425,12 @@ public class ShellSessionManager {
 				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
-						outputQueue.offer(new OutputLine("stderr", line));
+						queue.offer(new OutputLine("stderr", line));
 					}
 				} catch (IOException e) {
 					log.debug("Stderr reader terminated", e);
 				} finally {
-					outputQueue.offer(new OutputLine("stderr", null)); // EOF marker
+					queue.offer(new OutputLine("stderr", null)); // EOF marker
 				}
 			}, "shell-stderr-reader").start();
 		}
@@ -521,26 +528,56 @@ public class ShellSessionManager {
 			boolean truncatedByBytes = false;
 			Integer exitCode = null;
 			boolean timedOut = false;
+			boolean sessionRestarted = false;
+			// Set when stdout reaches EOF: the shell itself has ended (e.g. the
+			// command ran `exit`), so the completion marker will never be printed.
+			boolean shellEnded = false;
+			boolean stderrEnded = false;
+			long shellEndedDeadline = Long.MAX_VALUE;
 
 			while (true) {
-				long remaining = deadline - System.currentTimeMillis();
+				long remaining = Math.min(deadline, shellEndedDeadline) - System.currentTimeMillis();
 				if (remaining <= 0) {
-					timedOut = true;
-					log.warn("Command timed out, restarting session");
-					restart();
+					if (!shellEnded) {
+						timedOut = true;
+						log.warn("Command timed out, restarting session");
+						restart();
+						sessionRestarted = true;
+					}
 					break;
 				}
 
 				try {
 					OutputLine outputLine = outputQueue.poll(remaining, TimeUnit.MILLISECONDS);
 					if (outputLine == null) {
-						timedOut = true;
-						restart();
+						if (!shellEnded) {
+							timedOut = true;
+							restart();
+							sessionRestarted = true;
+						}
 						break;
 					}
 
-					// Skip EOF markers
 					if (outputLine.content == null) {
+						// EOF marker. Stdout EOF means the shell process ended or
+						// closed its stdout, so no completion marker can arrive:
+						// stop waiting instead of running into the full timeout,
+						// but briefly keep draining stderr lines that were
+						// written before the shell ended. Stderr EOF alone does
+						// not end the command (the marker still arrives on stdout).
+						if ("stdout".equals(outputLine.source) && !shellEnded) {
+							shellEnded = true;
+							if (stderrEnded) {
+								break;
+							}
+							shellEndedDeadline = System.currentTimeMillis() + 200;
+						}
+						else if ("stderr".equals(outputLine.source)) {
+							stderrEnded = true;
+							if (shellEnded) {
+								break;
+							}
+						}
 						continue;
 					}
 
@@ -607,9 +644,40 @@ public class ShellSessionManager {
 				}
 			}
 
+			if (shellEnded && !timedOut) {
+				// The shell ended before printing the completion marker (e.g. the
+				// command ran `exit 4`). Report the process exit code when the
+				// process has actually exited, and restart so the next command
+				// runs in a fresh session instead of a dead one.
+				exitCode = awaitProcessExitCode();
+				log.warn("Shell session ended during command execution, restarting session");
+				restart();
+				sessionRestarted = true;
+			}
+
 			String output = String.join("\n", lines);
 			return new CommandResult(output, exitCode, timedOut, truncatedByLines,
-				truncatedByBytes, totalLines, totalBytes);
+				truncatedByBytes, totalLines, totalBytes, sessionRestarted);
+		}
+
+		/**
+		 * Exit code of the shell process once it has exited, waiting briefly for it
+		 * to finish after its stdout reached EOF. Returns {@code null} when the
+		 * process is still alive (it only closed stdout) so no code is available.
+		 */
+		private Integer awaitProcessExitCode() {
+			if (process == null) {
+				return null;
+			}
+			try {
+				if (process.waitFor(1, TimeUnit.SECONDS)) {
+					return process.exitValue();
+				}
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return process.isAlive() ? null : process.exitValue();
 		}
 
 		/**
@@ -656,17 +724,33 @@ public class ShellSessionManager {
 		private final int totalLines;
 		private final long totalBytes;
 		private final Map<String, List<String>> redactionMatches;
+		private final boolean sessionRestarted;
 
 		public CommandResult(String output, Integer exitCode, boolean timedOut,
 					  boolean truncatedByLines, boolean truncatedByBytes,
 					  int totalLines, long totalBytes) {
 			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
-				 totalLines, totalBytes, new HashMap<>());
+				 totalLines, totalBytes, new HashMap<>(), false);
+		}
+
+		public CommandResult(String output, Integer exitCode, boolean timedOut,
+					  boolean truncatedByLines, boolean truncatedByBytes,
+					  int totalLines, long totalBytes, boolean sessionRestarted) {
+			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
+				 totalLines, totalBytes, new HashMap<>(), sessionRestarted);
 		}
 
 		public CommandResult(String output, Integer exitCode, boolean timedOut,
 					  boolean truncatedByLines, boolean truncatedByBytes,
 					  int totalLines, long totalBytes, Map<String, List<String>> redactionMatches) {
+			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
+				 totalLines, totalBytes, redactionMatches, false);
+		}
+
+		public CommandResult(String output, Integer exitCode, boolean timedOut,
+					  boolean truncatedByLines, boolean truncatedByBytes,
+					  int totalLines, long totalBytes, Map<String, List<String>> redactionMatches,
+					  boolean sessionRestarted) {
 			this.output = output;
 			this.exitCode = exitCode;
 			this.timedOut = timedOut;
@@ -675,11 +759,18 @@ public class ShellSessionManager {
 			this.totalLines = totalLines;
 			this.totalBytes = totalBytes;
 			this.redactionMatches = new HashMap<>(redactionMatches);
+			this.sessionRestarted = sessionRestarted;
 		}
 
 		public String getOutput() { return output; }
 		public Integer getExitCode() { return exitCode; }
 		public boolean isTimedOut() { return timedOut; }
+		/**
+		 * Whether the shell session was restarted while running this command, so
+		 * shell state (working directory, environment variables) was reset. This
+		 * happens when the command ends the shell itself (e.g. `exit`) or times out.
+		 */
+		public boolean isSessionRestarted() { return sessionRestarted; }
 		public boolean isTruncatedByLines() { return truncatedByLines; }
 		public boolean isTruncatedByBytes() { return truncatedByBytes; }
 		public int getTotalLines() { return totalLines; }
