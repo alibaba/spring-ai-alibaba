@@ -192,11 +192,12 @@ public class KeyStrategyFactoryBuilder {
 	}
 
 	/**
-	 * Build the KeyStrategyFactory
+	 * Build a KeyStrategyFactory from the current mappings.
 	 * @return A new KeyStrategyFactory instance
 	 */
 	public KeyStrategyFactory build() {
-		return () -> new HashMap<>(strategies);
+		var snapshot = new HashMap<>(strategies);
+		return () -> new HashMap<>(snapshot);
 	}
 
 }

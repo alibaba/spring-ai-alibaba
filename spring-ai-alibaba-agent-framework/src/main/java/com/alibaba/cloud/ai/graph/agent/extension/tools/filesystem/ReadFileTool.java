@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.filesystem;
 
+import com.alibaba.cloud.ai.graph.agent.extension.interceptor.FilesystemInterceptor;
+
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
@@ -64,6 +66,9 @@ Usage:
 	@Override
 	public String apply(ReadFileRequest request, ToolContext toolContext) {
 		try {
+			// Reject traversal segments before any I/O. validatePath() normalizes to a
+			// platform-specific string, so the caller's path is kept unchanged.
+			FilesystemInterceptor.validatePath(request.filePath, null);
 			Path path = Paths.get(request.filePath);
 			return readFileContent(path, request.offset, request.limit, true);
 		}

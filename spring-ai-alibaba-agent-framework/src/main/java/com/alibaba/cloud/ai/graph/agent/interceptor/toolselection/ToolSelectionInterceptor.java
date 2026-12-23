@@ -102,6 +102,9 @@ public class ToolSelectionInterceptor extends ModelInterceptor {
 		callbacks.forEach(tool -> definitions.put(tool.getToolDefinition().name(), tool.getToolDefinition()));
 		var context = request.getContext();
 		var discovery = new LinkedHashSet<String>();
+		if (options == null) {
+			discovery.addAll(request.getContextSourceTools());
+		}
 		if (context != null && Boolean.TRUE.equals(context.get(DeferredToolCatalog.DISCOVERY_CONTEXT_KEY))) {
 			discovery.addAll(DeferredToolCatalog.DISCOVERY_TOOLS);
 		}

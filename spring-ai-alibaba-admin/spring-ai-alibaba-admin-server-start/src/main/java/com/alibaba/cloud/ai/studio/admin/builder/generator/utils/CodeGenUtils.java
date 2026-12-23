@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.studio.admin.builder.generator.utils;
 
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
+
 /**
  * 代码生成工具类，提供代码生成过程中常用的字符串处理和类型转换方法
  *
@@ -38,13 +40,13 @@ public final class CodeGenUtils {
 
 	/**
 	 * 转义字符串用于 Java 代码生成。
-	 * 主要用于生成 Java 字符串字面量，会转义反斜杠和双引号。
+	 * 主要用于生成 Java 字符串字面量，会转义反斜杠、双引号和控制字符。
 	 *
 	 * @param s 输入字符串
 	 * @return 转义后的字符串
 	 */
 	public static String esc(String s) {
-		return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+		return s == null ? "" : new String(JsonStringEncoder.getInstance().quoteAsString(s));
 	}
 
 	/**

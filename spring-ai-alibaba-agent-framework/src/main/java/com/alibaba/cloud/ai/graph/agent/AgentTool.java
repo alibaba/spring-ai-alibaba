@@ -23,9 +23,9 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.agent.context.AgentToolContext;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
+import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
-import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -71,13 +71,20 @@ public class AgentTool {
 	public record Continuation(String threadId, InterruptionMetadata feedback) {
 	}
 
+	/**
+	 * A callback that can pause and consume a continuation. On resume the tool node
+	 * passes the already intercepted arguments and the original continuation key.
+	 */
+	public interface Resumable extends StateAwareToolCallback {
+	}
+
 	public static final class Interrupted extends RuntimeException {
 
 		private final String threadId;
 
 		private final InterruptionMetadata interruption;
 
-		Interrupted(String threadId, InterruptionMetadata interruption) {
+		public Interrupted(String threadId, InterruptionMetadata interruption) {
 			super("Agent tool paused for feedback");
 			this.threadId = threadId;
 			this.interruption = interruption;
@@ -310,10 +317,9 @@ public class AgentTool {
 		}
 
 		private Map<String, Object> childInputs(String actualInput, String stateJson) {
+			// The sub-agent injects its own instruction through InstructionAgentHook before every run, so adding
+			// it here as well sends two instruction messages and leaves the first one unrendered.
 			List<Message> messages = new ArrayList<>();
-			if (StringUtils.hasLength(agent.instruction())) {
-				messages.add(AgentInstructionMessage.builder().text(agent.instruction()).build());
-			}
 			if (!stateJson.isEmpty()) {
 				messages.add(new UserMessage("Delegated reference data (JSON):\n" + stateJson));
 			}

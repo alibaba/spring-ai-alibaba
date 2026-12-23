@@ -99,11 +99,12 @@ public class EdgeMappings {
 		}
 
 		/**
-		 * Builds and returns an unmodifiable map of the current mappings.
+		 * Builds and returns an unmodifiable snapshot of the current mappings. Later
+		 * changes to this builder do not affect a map returned by an earlier build.
 		 * @return an unmodifiable map representing the edge mappings
 		 */
 		public Map<String, String> build() {
-			return Collections.unmodifiableMap(mappings);
+			return Collections.unmodifiableMap(new LinkedHashMap<>(mappings));
 		}
 
 	}

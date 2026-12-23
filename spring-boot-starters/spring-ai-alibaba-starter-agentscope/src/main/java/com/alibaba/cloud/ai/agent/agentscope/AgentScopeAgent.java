@@ -15,130 +15,139 @@
  */
 package com.alibaba.cloud.ai.agent.agentscope;
 
-import com.alibaba.cloud.ai.graph.GraphResponse;
+import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
-import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
-import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.Node;
-import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SpringAIJacksonStateSerializer;
-import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
-import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
-import com.alibaba.cloud.ai.graph.streaming.RunEvent;
-import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.agent.Event;
-import io.agentscope.core.agent.EventType;
-import io.agentscope.core.agent.StreamOptions;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.AgentRun;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.message.Msg;
-import io.agentscope.core.message.ToolUseBlock;
-import io.agentscope.core.session.Session;
-import io.agentscope.core.state.SessionKey;
-import io.agentscope.core.state.SimpleSessionKey;
-import io.agentscope.core.tool.ToolExecutionContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.harness.agent.HarnessAgent;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.ai.util.JsonHelper;
+import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-import reactor.core.publisher.SignalType;
 
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async;
-import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY;
-import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_STATE_CONTEXT_KEY;
-import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_STATE_FOR_UPDATE_CONTEXT_KEY;
-import static java.lang.String.format;
 
-/**
- * Spring AI Alibaba agent that proxies an AgentScope {@link ReActAgent}.
- * <p>
- * AgentScopeAgent uses an {@link ReActAgent.Builder} to create a new ReActAgent instance
- * for each invocation, so that stateful agent state is correctly isolated per call.
- * When a {@link Session} is configured, state is loaded from the session before each run
- * and saved in {@link Flux#doFinally} after the run completes.
- * <p>
- * This agent can be used as a {@link BaseAgent} in graph workflows. Call, invoke, and
- * stream are delegated to the underlying graph (START → self → END), whose single node
- * delegates to a freshly built ReActAgent per apply.
- */
-public class AgentScopeAgent extends BaseAgent {
+/** A native AgentScope agent embedded in a graph, or invoked through a single-node graph. */
+public class AgentScopeAgent extends BaseAgent implements AutoCloseable {
 
-	private static final Logger logger = LoggerFactory.getLogger(AgentScopeAgent.class);
-
+	private static final JsonHelper JSON = new JsonHelper();
 	private static final String AGENT_NODE_ID = "agent";
 
-	private static final String DEFAULT_SESSION_ID = "default";
-
-	private final ReActAgent.Builder reactAgentBuilder;
-
-	private final Session session;
-
-	private final String defaultSessionId;
-
+	private final NativeAgent nativeAgent;
+	private final ReActAgent ownedAgent;
 	private final StateSerializer stateSerializer;
+	private final AgentScopeInput input;
+	private final boolean agentManagedHistory;
+	private final String defaultSessionId;
+	private final String namespace;
+	private final boolean publishMessages;
+	private final Map<String, BinaryOperator<Object>> reducers;
+	private final Function<Msg, ?> outputMapper;
 
-	private final String instruction;
-
-	AgentScopeAgent(ReActAgent.Builder reactAgentBuilder, AgentScopeAgentBuilder builder) {
-		super(
-				builder.name != null ? builder.name : "AgentScopeAgent",
+	private AgentScopeAgent(AgentScopeAgentBuilder builder) {
+		super(builder.name != null ? builder.name : "AgentScopeAgent",
 				builder.description != null ? builder.description : "",
-				builder.includeContents,
-				builder.returnReasoningContents,
-				builder.outputKey,
+				builder.includeContents, builder.returnReasoningContents, builder.outputKey,
 				builder.outputKeyStrategy != null ? builder.outputKeyStrategy : KeyStrategy.REPLACE);
-		this.reactAgentBuilder = Objects.requireNonNull(reactAgentBuilder, "reactAgentBuilder must not be null");
-		this.session = builder.session;
-		this.defaultSessionId = StringUtils.hasText(builder.defaultSessionId) ? builder.defaultSessionId : DEFAULT_SESSION_ID;
+		// The outer graph or native agent owns history. A second default MemorySaver here
+		// would replay inputs and bind all anonymous callers to the same graph thread.
+		this.compileConfig = CompileConfig.builder().saverConfig(SaverConfig.builder().build()).build();
 		this.stateSerializer = builder.stateSerializer != null
-				? builder.stateSerializer
-				: new SpringAIJacksonStateSerializer(OverAllState::new);
-		this.instruction = builder.instruction;
+				? builder.stateSerializer : new SpringAIJacksonStateSerializer(OverAllState::new);
+		this.input = new AgentScopeInput(name, builder.inputKey, builder.inputMapper, builder.instruction);
+		Assert.isTrue(builder.inputKey == null || builder.inputMapper == null, "Choose inputKey or inputMapper");
+		Assert.isTrue(builder.outputType == null || builder.outputMapper == null, "Choose outputType or outputMapper");
+		this.agentManagedHistory = builder.agentManagedHistory;
+		this.defaultSessionId = builder.defaultSessionId;
+		this.namespace = builder.namespace == null ? name : builder.namespace;
+		Assert.hasText(namespace, "session namespace is required");
+		this.publishMessages = builder.publishMessages;
+		this.outputType = builder.outputType;
+		this.outputMapper = builder.outputMapper;
+		this.reducers = Map.copyOf(builder.reducers);
+		if (!hasOutputKey() && (!publishMessages || outputType != null || outputMapper != null)) {
+			throw new IllegalArgumentException(name + " requires a separate outputKey");
+		}
+		this.ownedAgent = builder.reactAgentBuilder == null ? null : builder.reactAgentBuilder.build();
+		Agent agent = ownedAgent == null ? builder.agent : ownedAgent;
+		this.nativeAgent = agent instanceof ReActAgent react
+				? new NativeAgent(react::prepareRun, react)
+				: HarnessSupport.adapt(agent);
 	}
 
-	/**
-	 * Create a builder that uses the given AgentScope ReActAgent.Builder to instantiate
-	 * a new ReActAgent for each invocation. When {@link AgentScopeAgentBuilder#session(Session)}
-	 * is set, state is loaded before and saved after each run.
-	 * @param reactAgentBuilder the AgentScope ReActAgent.Builder
-	 * @return a new builder
-	 */
-	public static AgentScopeAgentBuilder fromBuilder(ReActAgent.Builder reactAgentBuilder) {
-		return new AgentScopeAgentBuilder(reactAgentBuilder);
+	record NativeAgent(BiFunction<List<Msg>, RuntimeContext, AgentRun<AgentEvent>> prepare,
+			ReActAgent delegate) {
 	}
 
-	// ------------------- Call / Invoke / Stream (delegate to Graph) -------------------
-	// BaseAgent extends Agent; invoke(), stream() use doInvoke/doStream which use
-	// getAndCompileGraph() and run the graph. So call/invoke/stream are already
-	// provided by Agent and work via our initGraph(). We only need call() that
-	// returns AssistantMessage: Agent has invoke() returning OverAllState but
-	// BaseAgent/ReactAgent also expose call() returning AssistantMessage. So we
-	// add call overloads that extract the assistant message from the graph result.
+	// Keep the optional harness dependency out of the ReAct-only class loading path.
+	private static final class HarnessSupport {
+		static NativeAgent adapt(Agent agent) {
+			if (agent instanceof HarnessAgent harness) {
+				return new NativeAgent(harness::prepareRun, harness.getDelegate());
+			}
+			throw new IllegalArgumentException("Expected a ReActAgent or HarnessAgent");
+		}
+	}
+
+	/** Resolve the 2.x session address for offline migration and state inspection. */
+	public static String sessionId(String threadId, String namespace) {
+		Assert.hasText(threadId, "threadId is required");
+		Assert.hasText(namespace, "session namespace is required");
+		var encoder = Base64.getUrlEncoder().withoutPadding();
+		return "saa-" + encoder.encodeToString(threadId.getBytes(StandardCharsets.UTF_8)) + "."
+				+ encoder.encodeToString(namespace.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** Wrap an existing ReActAgent or HarnessAgent. Its owner remains responsible for closing it. */
+	public static AgentScopeAgentBuilder from(Agent agent) {
+		return new AgentScopeAgentBuilder(Objects.requireNonNull(agent), null).name(agent.getName());
+	}
+
+	/** Build one reusable ReActAgent. Close the wrapper when the application shuts down. */
+	public static AgentScopeAgentBuilder fromBuilder(ReActAgent.Builder builder) {
+		return new AgentScopeAgentBuilder(null, Objects.requireNonNull(builder));
+	}
+
+	@Override
+	public void close() {
+		if (ownedAgent != null) {
+			ownedAgent.close();
+		}
+	}
 
 	/**
 	 * Call the agent with the given message and return the assistant response.
@@ -189,329 +198,91 @@ public class AgentScopeAgent extends BaseAgent {
 		Map<String, Object> inputs = input instanceof Map
 				? (Map<String, Object>) input
 				: buildMessageInput(input);
-		RunnableConfig runnableConfig = config != null ? config : RunnableConfig.builder().build();
-		var stateOpt = invoke(inputs, runnableConfig);
-		return stateOpt
-				.flatMap(s -> s.value("messages"))
-				.filter(List.class::isInstance)
-				.map(list -> (List<?>) list)
-				.filter(list -> !list.isEmpty())
-				.map(list -> list.get(list.size() - 1))
-				.filter(AssistantMessage.class::isInstance)
-				.map(AssistantMessage.class::cast)
-				.orElseThrow(() -> new GraphRunnerException("No AssistantMessage in graph result"));
+		// Consume the same terminal event as outputKey, even if parent history is disabled.
+		var output = getAndCompileGraph().stream(inputs, buildNonStreamConfig(config))
+				.filter(item -> item instanceof InterruptionMetadata || item instanceof StreamingOutput<?> stream
+						&& stream.getOutputType() == OutputType.AGENT_MODEL_FINISHED)
+				.blockLast();
+		if (output instanceof InterruptionMetadata interruption) {
+			throw new GraphRunnerException(name + " suspended: " + interruption.metadata("reason").orElse("unknown"));
+		}
+		if (output instanceof StreamingOutput<?> stream && stream.message() instanceof AssistantMessage answer) {
+			return answer;
+		}
+		throw new GraphRunnerException(name + " returned no assistant response");
 	}
 
 	@Override
 	public Node asNode(boolean includeContents, boolean returnReasoningContents) {
-		return new Node(this.name, (config) -> node_async(new ReActAgentNodeAction(
-				reactAgentBuilder, session, defaultSessionId,
-				outputKey, returnReasoningContents, includeContents, instruction, this.name, this.name, true)));
+		return new Node(name, config -> node_async(action(true, includeContents, returnReasoningContents)));
 	}
 
-	/**
-	 * Build the internal graph (START → ReActAgentNodeAction → END) for standalone
-	 * call/invoke/stream. Note: this graph is not used when the agent is embedded as a
-	 * node via {@link #asNode(boolean, boolean)} — asNode returns a Node that directly
-	 * wraps ReActAgentNodeAction without going through SubCompiledGraphNode.
-	 */
 	@Override
 	protected StateGraph initGraph() throws GraphStateException {
-		StateGraph graph = new StateGraph(name, buildKeyStrategyFactory(), stateSerializer);
-		graph.addNode(AGENT_NODE_ID, node_async(new ReActAgentNodeAction(
-				reactAgentBuilder, session, defaultSessionId,
-				outputKey, returnReasoningContents, includeContents, instruction, AGENT_NODE_ID, this.name, false)));
+		var graph = new StateGraph(name, () -> {
+			Map<String, KeyStrategy> strategies = new HashMap<>();
+			strategies.put("messages", new MessageIdStrategy());
+			if (hasOutputKey()) {
+				strategies.put(outputKey, outputKeyStrategy);
+			}
+			return strategies;
+		}, stateSerializer);
+		graph.addNode(AGENT_NODE_ID, node_async(action(false, includeContents, returnReasoningContents)));
 		graph.addEdge(START, AGENT_NODE_ID);
 		graph.addEdge(AGENT_NODE_ID, END);
 		return graph;
 	}
 
-	private KeyStrategyFactory buildKeyStrategyFactory() {
-		return () -> {
-			Map<String, KeyStrategy> map = new HashMap<>();
-			map.put("messages", new AppendStrategy());
-			if (outputKey != null && !outputKey.isEmpty()) {
-				map.put(outputKey, outputKeyStrategy != null ? outputKeyStrategy : KeyStrategy.REPLACE);
-			}
-			return map;
+	private boolean hasOutputKey() {
+		return StringUtils.hasText(outputKey) && !"messages".equals(outputKey);
+	}
+
+	private NodeActionWithConfig action(boolean embedded, boolean history, boolean reasoning) {
+		return (state, config) -> {
+			String user = config.metadata("userId").filter(String.class::isInstance).map(String.class::cast).orElse(null);
+			String thread = config.threadId().orElse(defaultSessionId);
+			boolean continuous = agentManagedHistory && StringUtils.hasText(user) && StringUtils.hasText(thread);
+			var messages = input.resolve(state, history && !continuous);
+			String key = hasOutputKey() ? outputKey : null;
+			var run = new AgentScopeRun(nativeAgent, name, embedded ? name : AGENT_NODE_ID, state, config,
+					embedded, reasoning, publishMessages, key, this::output, reducers);
+			return Map.of(key == null ? "messages" : key,
+					run.stream(messages, user, continuous ? thread : null, namespace));
 		};
 	}
 
-	/**
-	 * Node action that runs the AgentScope ReActAgent via stream and returns a Flux of
-	 * GraphResponse. For each apply(), a new ReActAgent is obtained from the supplier,
-	 * state is loaded from the session (if present), the agent runs, and state is saved
-	 * in Flux doFinally. Uses returnReasoningContents to decide whether to emit all isLast
-	 * events as messages or only the final AGENT_RESULT.
-	 */
-	private static final class ReActAgentNodeAction implements NodeActionWithConfig {
-
-		private final ReActAgent.Builder reactAgentBuilder;
-		private final Session session;
-		private final String defaultSessionId;
-		private final String outputKey;
-		private final boolean returnReasoningContents;
-		private final boolean includeContents;
-		private final String instruction;
-		private final String nodeId;
-		private final String agentName;
-		private final boolean embedded;
-
-		ReActAgentNodeAction(ReActAgent.Builder reactAgentBuilder, Session session, String defaultSessionId,
-				String outputKey, boolean returnReasoningContents, boolean includeContents, String instruction,
-				String nodeId, String agentName, boolean embedded) {
-			this.reactAgentBuilder = Objects.requireNonNull(reactAgentBuilder, "reactAgentBuilder must not be null");
-			this.session = session;
-			this.defaultSessionId = defaultSessionId != null ? defaultSessionId : DEFAULT_SESSION_ID;
-			this.outputKey = StringUtils.hasLength(outputKey) ? outputKey : "messages";
-			this.returnReasoningContents = returnReasoningContents;
-			this.includeContents = includeContents;
-			this.instruction = instruction;
-			this.nodeId = nodeId;
-			this.agentName = agentName != null ? agentName : "";
-			this.embedded = embedded;
+	private Object output(Msg msg, AssistantMessage message) {
+		if (outputMapper != null) {
+			return Objects.requireNonNull(outputMapper.apply(msg), name + " output mapper returned null");
 		}
-
-		/**
-		 * Build the message list to send to ReActAgent: render instruction template
-		 * via AgentInstructionMessage; if includeContents is false only the instruction
-		 * message is used, otherwise instruction (if set) is prepended to state messages.
-		 */
-		private List<Message> buildMessagesForAgent(OverAllState state, List<Message> stateMessages) {
-			Message instructionMessage = null;
-			if (StringUtils.hasLength(instruction)) {
-				String renderedText = renderInstructionTemplate(instruction, state);
-				instructionMessage = new UserMessage(renderedText);
-			}
-
-			if (!includeContents) {
-				return instructionMessage != null ? List.of(instructionMessage) : List.of();
-			}
-
-			List<Message> out = new ArrayList<>(stateMessages);
-			if (instructionMessage != null) {
-				out.add(instructionMessage);
-			}
-			return out;
+		if (outputType == null || outputType == AssistantMessage.class || outputType == Message.class) {
+			return message;
 		}
-
-		private static String renderInstructionTemplate(String template, OverAllState state) {
-			Map<String, Object> params = buildTemplateParamsFromState(state);
-			return PromptTemplate.builder().template(template).build().render(params);
+		if (outputType == String.class) {
+			return Objects.requireNonNull(message.getText(), name + " returned no text");
 		}
-
-		private static Map<String, Object> buildTemplateParamsFromState(OverAllState state) {
-			Map<String, Object> data = state.data();
-			Map<String, Object> processed = new HashMap<>();
-			if (data == null) {
-				return processed;
-			}
-			for (Map.Entry<String, Object> entry : data.entrySet()) {
-				if ("messages".equals(entry.getKey())) {
-					continue;
-				}
-				Object value = entry.getValue();
-				if (value instanceof List) {
-					continue;
-				}
-				if (value instanceof Message message) {
-					processed.put(entry.getKey(), message.getText() != null ? message.getText() : "");
-				}
-				else {
-					processed.put(entry.getKey(), value);
-				}
-			}
-			return processed;
+		try {
+			return Objects.requireNonNull(msg.hasStructuredData() ? msg.getStructuredData(outputType)
+					: JSON.fromJson(message.getText(), outputType));
 		}
-
-		@Override
-		public Map<String, Object> apply(OverAllState state, RunnableConfig config) throws Exception {
-			var events = config.eventContext().map(scope -> embedded
-					? scope.child(RunEvent.ScopeKind.AGENT, agentName) : scope).orElse(null);
-			var toolConfig = events != null && embedded ? config.withEventContext(events) : config;
-			var modelEvents = new AtomicReference<ModelEvents>();
-			// Build ToolContext with OverAllState, RunnableConfig, and stateForUpdate map (per ToolContextHelper pattern)
-			Map<String, Object> stateForUpdate = new HashMap<>();
-			Map<String, Object> contextMap = new HashMap<>();
-			contextMap.put(AGENT_STATE_CONTEXT_KEY, state);
-			contextMap.put(AGENT_CONFIG_CONTEXT_KEY, toolConfig);
-			contextMap.put(AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, stateForUpdate);
-			ToolContext toolContext = new ToolContext(contextMap);
-
-			ToolExecutionContext agentScopeCtx = ToolExecutionContext.builder()
-					.register(toolContext)
-					.build();
-			ReActAgent reactAgent = reactAgentBuilder.toolExecutionContext(agentScopeCtx).build();
-
-			// Derive sessionId from threadId + agentName to isolate each AgentScopeAgent in a graph
-			// (same pattern as ReactAgent.MainAgentNodeAction / getSubGraphRunnableConfig)
-			String sessionId = config.threadId()
-					.map(threadId -> format("%s_%s", threadId, agentName))
-					.orElse(defaultSessionId);
-			SessionKey sessionKey = SimpleSessionKey.of(sessionId);
-			if (session != null && session.exists(sessionKey)) {
-				reactAgent.loadFrom(session, sessionKey);
-			}
-
-			@SuppressWarnings("unchecked")
-			List<Message> stateMessages = (List<Message>) state.value("messages").orElse(List.of());
-			List<Message> messages = buildMessagesForAgent(state, stateMessages);
-			List<Msg> agentScopeMsgs = AgentScopeMessageUtils.toAgentScopeMessages(messages);
-			Flux<Event> eventFlux = reactAgent.stream(agentScopeMsgs, StreamOptions.defaults());
-
-			// Collect isLast events for building final done state
-			List<Event> isLastEvents = new ArrayList<>();
-
-			Flux<GraphResponse<NodeOutput>> responseFlux = eventFlux
-					.concatMap(event -> observeModel(event, events, modelEvents).thenReturn(event), 1)
-					.doFinally(signalType -> {
-						// Save on error/cancel only; normal completion saves in Flux.defer before emitting done.
-						// Root cause: (1) Reactor FluxDoFinally forwards onComplete BEFORE running callback, so
-						// block() can return before this runs; (2) graph executor may consider node done when it
-						// receives GraphResponse.done() and proceed to END, completing the stream early.
-						// Must not rely on doFinally for normal completion.
-						if (session != null && signalType != SignalType.ON_COMPLETE) {
-							reactAgent.saveTo(session, sessionKey);
-						}
-					})
-					.concatMap(event -> {
-						if (!event.isLast()) {
-							// Not isLast: skip messages containing toolUseBlocks; convert others to stream output
-							Msg agentScopeMsg = event.getMessage();
-							if (agentScopeMsg != null && !agentScopeMsg.getContentBlocks(ToolUseBlock.class).isEmpty()) {
-								return Flux.empty();
-							}
-							Message msg = AgentScopeMessageUtils.toMessage(agentScopeMsg);
-							if (msg == null) {
-								return Flux.empty();
-							}
-							StreamingOutput<?> so = new StreamingOutput<>(msg, nodeId, agentName, state,
-									OutputType.AGENT_MODEL_STREAMING);
-							return Flux.just(GraphResponse.of((NodeOutput) so));
-						}
-						// isLast: skip if not tool call, not tool response, and not from AGENT_RESULT
-						isLastEvents.add(event);
-						Msg agentScopeMsg = event.getMessage();
-						Message msg = agentScopeMsg != null ? AgentScopeMessageUtils.toMessage(event) : null;
-						if (msg == null) {
-							return Flux.empty();
-						}
-
-						OutputType outputType = msg instanceof ToolResponseMessage
-								? OutputType.AGENT_TOOL_FINISHED
-								: OutputType.AGENT_MODEL_FINISHED;
-						StreamingOutput<?> so = new StreamingOutput<>(msg, nodeId, agentName, state, outputType);
-						return Flux.just(GraphResponse.of((NodeOutput) so));
-					})
-					.concatWith(Flux.defer(() -> {
-						// Save ReActAgent state before emitting done. Must run here (not in doFinally) because
-						// doFinally forwards onComplete before its callback runs, and the graph executor may
-						// proceed to END when it receives GraphResponse.done(), so block() can return before
-						// doFinally's callback finishes.
-						if (session != null) {
-							reactAgent.saveTo(session, sessionKey);
-						}
-						// Build final done state from collected isLast events
-						if (isLastEvents.isEmpty()) {
-							logger.debug("isLastEvents is empty, skipping done state build from events");
-							return Flux.just(GraphResponse.done(stateForUpdate));
-						}
-
-						Map<String, Object> doneState = new HashMap<>();
-
-						List<Message> allMessages = new ArrayList<>(messages);
-						for (Event e : isLastEvents) {
-							Message m = AgentScopeMessageUtils.toMessage(e);
-							if (m == null) {
-								continue;
-							}
-							// Skip duplicate AGENT_RESULT: same type and content as previous message
-							if (e.getType() == EventType.AGENT_RESULT && !allMessages.isEmpty()) {
-								Message last = allMessages.get(allMessages.size() - 1);
-								if (Objects.equals(m.getMessageType(), last.getMessageType())
-										&& Objects.equals(m.getText(), last.getText())) {
-									continue;
-								}
-							}
-							allMessages.add(m);
-						}
-
-						if (allMessages.isEmpty()) {
-							logger.debug("No valid messages from isLastEvents, skipping done state build");
-							return Flux.just(GraphResponse.done(stateForUpdate));
-						}
-
-						Message lastResultMessage = allMessages.get(allMessages.size() - 1);
-						if (!"messages".equals(outputKey)) {
-							doneState.put(outputKey, lastResultMessage);
-							// If outputKey is not "messages" and messages is not already in doneState,
-							// make sure messages updated for consistent context for next agent node.
-						}
-						if (!returnReasoningContents) {
-							Message firstUserOrInstruction = null;
-							for (Message m : allMessages) {
-								if (m instanceof UserMessage || m instanceof AgentInstructionMessage) {
-									firstUserOrInstruction = m;
-									break;
-								}
-							}
-							List<Message> resultMessages = new ArrayList<>();
-							if (firstUserOrInstruction != null && firstUserOrInstruction != lastResultMessage) {
-								resultMessages.add(firstUserOrInstruction);
-							}
-							resultMessages.add(lastResultMessage);
-							doneState.put("messages", resultMessages);
-						} else {
-							doneState.put("messages", allMessages);
-						}
-
-						// Flatten stateForUpdate (updated by tools via ToolContextHelper) into doneState
-						doneState.putAll(stateForUpdate);
-
-						return Flux.just(GraphResponse.done(doneState));
-					}));
-
-			if (events != null && embedded) {
-				var lifecycle = new RunEvent.Lifecycle(config.threadId().orElse(null), config.checkPointId().orElse(null), null);
-				responseFlux = responseFlux.doFirst(() -> events.emit(RunEvent.Type.RUN_STARTED, lifecycle))
-						.doOnNext(response -> completeScope(response, events))
-						.doOnError(error -> events.emit(RunEvent.Type.RUN_FAILED, RunEventContext.failure(error)))
-						.doOnCancel(() -> events.emit(RunEvent.Type.RUN_CANCELLED, lifecycle))
-						.doFinally(signal -> events.close());
-			}
-			Map<String, Object> result = new HashMap<>();
-			result.put(outputKey, responseFlux);
-			return result;
-		}
-
-		private static Mono<Void> observeModel(Event event, RunEventContext events, AtomicReference<ModelEvents> current) {
-			if (events == null || !events.enabled(RunEvent.Channel.MESSAGES) || event.getType() != EventType.REASONING
-					|| event.getMessage() == null) {
-				return Mono.empty();
-			}
-			var message = AgentScopeMessageUtils.toAssistantMessage(event.getMessage());
-			var model = current.updateAndGet(active -> active == null ? new ModelEvents(events) : active);
-			if (event.isLast()) {
-				current.set(null);
-				return model.completedAsync(message, null);
-			}
-			return model.chunk(message);
-		}
-
-		@SuppressWarnings("unchecked")
-		private static void completeScope(GraphResponse<NodeOutput> response, RunEventContext events) {
-			if (response.isDone() && response.resultValue().orElse(null) instanceof Map<?, ?> state) {
-				events.completed((Map<String, Object>) state);
-			}
+		catch (RuntimeException ex) {
+			throw new IllegalArgumentException(name + " invalid " + outputKey + " for " + outputType.getName(), ex);
 		}
 	}
 
-
 	public static final class AgentScopeAgentBuilder {
 
+		private final Agent agent;
 		private final ReActAgent.Builder reactAgentBuilder;
-		private Session session;
+		private final Map<String, BinaryOperator<Object>> reducers = new HashMap<>();
+		private boolean agentManagedHistory;
 		private String defaultSessionId;
+		private String namespace;
+		private String inputKey;
+		private Function<OverAllState, List<Message>> inputMapper;
+		private boolean publishMessages = true;
+		private Class<?> outputType;
+		private Function<Msg, ?> outputMapper;
 		private String name;
 		private String description;
 		private String instruction;
@@ -521,16 +292,59 @@ public class AgentScopeAgent extends BaseAgent {
 		private KeyStrategy outputKeyStrategy = KeyStrategy.REPLACE;
 		private StateSerializer stateSerializer;
 
-		private AgentScopeAgentBuilder(ReActAgent.Builder reactAgentBuilder) {
-			this.reactAgentBuilder = Objects.requireNonNull(reactAgentBuilder, "reactAgentBuilder must not be null");
+
+		private AgentScopeAgentBuilder(Agent agent, ReActAgent.Builder builder) {
+			this.agent = agent;
+			this.reactAgentBuilder = builder;
 		}
 
-		/**
-		 * Set the session for loading and saving ReActAgent state per run. When set,
-		 * state is loaded before each invocation and saved in doFinally after the run.
-		 */
-		public AgentScopeAgentBuilder session(Session session) {
-			this.session = session;
+		/** Configure a 2.x store on a builder-owned agent and enable native history. */
+		public AgentScopeAgentBuilder session(AgentStateStore store) {
+			if (reactAgentBuilder == null) {
+				throw new IllegalStateException("Configure the stateStore before building the native agent");
+			}
+			reactAgentBuilder.stateStore(Objects.requireNonNull(store));
+			return agentManagedHistory(true);
+		}
+
+		public AgentScopeAgentBuilder agentManagedHistory(boolean enabled) {
+			this.agentManagedHistory = enabled;
+			return this;
+		}
+
+		public AgentScopeAgentBuilder sessionNamespace(String namespace) {
+			this.namespace = Objects.requireNonNull(namespace);
+			return this;
+		}
+
+		public AgentScopeAgentBuilder inputKey(String key) {
+			this.inputKey = Objects.requireNonNull(key);
+			return this;
+		}
+
+		public AgentScopeAgentBuilder inputMapper(Function<OverAllState, List<Message>> mapper) {
+			this.inputMapper = Objects.requireNonNull(mapper);
+			return this;
+		}
+
+		public AgentScopeAgentBuilder outputType(Class<?> type) {
+			this.outputType = Objects.requireNonNull(type);
+			return this;
+		}
+
+		public AgentScopeAgentBuilder outputMapper(Function<Msg, ?> mapper) {
+			this.outputMapper = Objects.requireNonNull(mapper);
+			return this;
+		}
+
+		/** Control whether the node appends its new messages to graph state. */
+		public AgentScopeAgentBuilder publishMessages(boolean enabled) {
+			this.publishMessages = enabled;
+			return this;
+		}
+
+		public AgentScopeAgentBuilder toolReducer(String key, BinaryOperator<Object> reducer) {
+			reducers.put(key, reducer);
 			return this;
 		}
 
@@ -587,7 +401,7 @@ public class AgentScopeAgent extends BaseAgent {
 		}
 
 		public AgentScopeAgent build() {
-			return new AgentScopeAgent(reactAgentBuilder, this);
+			return new AgentScopeAgent(this);
 		}
 	}
 }

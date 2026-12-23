@@ -96,6 +96,7 @@ public abstract class FlowAgent extends Agent {
 
 		// Set hooks if available
 		if (this.hooks != null && !this.hooks.isEmpty()) {
+			this.hooks.forEach(hook -> hook.setAgentName(name()));
 			config.hooks(this.hooks);
 		}
 

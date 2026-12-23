@@ -34,6 +34,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.permission.ToolPermissionPolicy.Decision;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallResults;
 import com.alibaba.cloud.ai.graph.state.RemoveLastByValue;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -159,7 +160,11 @@ public class HumanInTheLoopHook extends ModelHook implements AsyncNodeActionWith
 			updates.add(AssistantMessage.builder().parts(parts).properties(assistantMessage.getMetadata()).build());
 		}
 		if (!settled.isEmpty()) {
-			updates.add(ToolResponseMessage.builder().results(settled).build());
+			var response = ToolResponseMessage.builder().results(settled);
+			if (settled.size() < assistantMessage.getToolCalls().size()) {
+				response.metadata(Map.of(MessageIdStrategy.MESSAGE_ID, UUID.randomUUID().toString()));
+			}
+			updates.add(response.build());
 		}
 		if (!updates.isEmpty()) {
 			stateUpdate.put("messages", updates);

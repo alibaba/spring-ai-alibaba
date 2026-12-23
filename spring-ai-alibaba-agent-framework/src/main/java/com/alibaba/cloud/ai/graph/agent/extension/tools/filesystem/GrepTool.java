@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.filesystem;
 
+import com.alibaba.cloud.ai.graph.agent.extension.interceptor.FilesystemInterceptor;
+
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
@@ -58,6 +60,12 @@ public class GrepTool implements BiFunction<GrepTool.GrepRequest, ToolContext, S
 	@Override
 	public String apply(GrepRequest request, ToolContext toolContext) {
 		try {
+			// Reject traversal segments before the walk. validatePath() normalizes to a
+			// platform-specific string, so the caller's path is kept unchanged.
+			if (request.path != null) {
+				FilesystemInterceptor.validatePath(request.path, null);
+			}
+
 			Path searchPath = request.path != null ?
 					Paths.get(request.path) :
 					Paths.get(System.getProperty("user.dir"));

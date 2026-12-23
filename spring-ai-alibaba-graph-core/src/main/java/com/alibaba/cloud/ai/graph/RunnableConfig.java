@@ -50,6 +50,15 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 	public static final String AGENT_NAME_KEY = "_AGENT_";
 
+	/** Conditional resume guard, checked against the latest checkpoint under the execution lease. */
+	public record ResumeIfPending(String interruptionId) {
+		public ResumeIfPending {
+			if (interruptionId == null || interruptionId.isBlank()) {
+				throw new IllegalArgumentException("Missing interruption ID");
+			}
+		}
+	}
+
 	public static final String HUMAN_FEEDBACK_METADATA_KEY = "HUMAN_FEEDBACK";
 
 	public static final String STATE_UPDATE_METADATA_KEY = "STATE_UPDATE";
@@ -101,11 +110,11 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 	private final String eventAgentName;
 
 	/**
-	 * Creates a new instance of {@code RunnableConfig} as a copy of the provided
-	 * {@code config}.
+	 * Creates a configuration with the given execution context.
 	 * @param builder The configuration builder.
+	 * @param context The context for this run or its event scope.
 	 */
-	private RunnableConfig(Builder builder) {
+	private RunnableConfig(Builder builder, ConcurrentMap<String, Object> context) {
 		this.threadId = builder.threadId;
 		this.checkPointId = builder.checkPointId;
 		this.nextNode = builder.nextNode;
@@ -113,7 +122,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		this.metadata = ofNullable(builder.metadata()).map(HashMap::new).orElse(null);
 		this.interruptedNodes = new ConcurrentHashMap<>();
 		this.store = builder.store;
-		this.context = builder.context;
+		this.context = context;
 		this.eventContext = builder.eventContext;
 		this.eventAgentName = builder.eventAgentName;
 	}
@@ -128,9 +137,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 	/** Attaches an event scope to this action's existing execution context. */
 	public RunnableConfig withEventContext(RunEventContext events) {
-		var builder = builder(this);
-		builder.context = context;
-		return builder.eventContext(events).build();
+		return new RunnableConfig(builder(this).eventContext(events), context);
 	}
 
 	/**
@@ -297,6 +304,15 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 	}
 
 	/**
+	 * Resume only if the specified interruption is still pending. A delayed notification
+	 * must not advance an unrelated node on the same thread.
+	 */
+	public RunnableConfig withResumeIfPending(String interruptionId) {
+		return RunnableConfig.builder(this).checkPointId(null)
+				.addMetadata(HUMAN_FEEDBACK_METADATA_KEY, new ResumeIfPending(interruptionId)).build();
+	}
+
+	/**
 	 * Returns whether reasoning content in streamed assistant message metadata should be
 	 * merged across chunks. When true, last and current chunk metadata (including
 	 * reasoning content) are merged; when false or unset, only current message metadata
@@ -407,7 +423,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 		private Store store;
 
-		private ConcurrentMap<String, Object> context;
+		private final ConcurrentMap<String, Object> context;
 
 		private RunEventContext eventContext;
 
@@ -608,7 +624,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		 * @return the configured {@code RunnableConfig} object
 		 */
 		public RunnableConfig build() {
-			return new RunnableConfig(this);
+			return new RunnableConfig(this, new ConcurrentHashMap<>(context));
 		}
 
 	}

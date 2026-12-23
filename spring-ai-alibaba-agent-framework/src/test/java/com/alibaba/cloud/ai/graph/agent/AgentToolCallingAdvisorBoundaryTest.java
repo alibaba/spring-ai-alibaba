@@ -49,6 +49,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
@@ -264,6 +265,68 @@ class AgentToolCallingAdvisorBoundaryTest {
 		assertEquals(1, parentTools.agentToolNodeExecutions.get());
 		assertEquals(2, parentCalls.get());
 		assertTrue(parent.getPendingInterruption(run).isEmpty());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void resumingAgentToolPreservesIdenticalResultsFromEarlierCalls(boolean parallel, @TempDir Path directory)
+			throws Exception {
+		var childTools = new BoundaryTools();
+		var parentTools = new BoundaryTools();
+		var childModel = new ScriptedToolModel(List.of(List.of(toolCall("review", "boundary_tool"))));
+		var sibling = toolCall("sibling", "boundary_tool");
+		var worker = new AssistantMessage.ToolCall("worker-call", "function", "worker", "{\"input\":\"review\"}");
+		var parentModel = new ScriptedToolModel(List.of(List.of(sibling), List.of(worker, sibling)));
+		var run = RunnableConfig.builder().threadId("repeated-sibling").build();
+		var parent = directAgentToolParent(directory, parallel, childModel, parentModel, childTools, parentTools);
+		var pause = assertInstanceOf(InterruptionMetadata.class, parent.invokeAndGetOutput("start", run).orElseThrow());
+		assertEquals(2, parentTools.agentToolNodeExecutions.get());
+
+		parent = directAgentToolParent(directory, parallel, childModel, parentModel, childTools, parentTools);
+		var saved = parent.getCurrentState(run).state().<List<?>>value("messages").orElseThrow();
+		var partial = assertInstanceOf(ToolResponseMessage.class, saved.get(4));
+		assertEquals(toolResults(parentModel, 1), partial.getResults());
+		var resumed = parent.invokeAndGetOutput(Map.of(), approve(run, pause)).orElseThrow();
+		var history = resumed.state().<List<?>>value("messages").orElseThrow();
+		var prompt = parentModel.prompts.get(2).getInstructions();
+		assertEquals(5, prompt.size());
+		assertEquals(prompt, history.subList(0, history.size() - 1));
+		assertEquals(saved.subList(0, 4), prompt.subList(0, 4));
+		assertEquals(List.of(worker, sibling), assertInstanceOf(AssistantMessage.class, prompt.get(3)).getToolCalls());
+		var complete = assertInstanceOf(ToolResponseMessage.class, prompt.get(4));
+		assertEquals(List.of("worker-call", "sibling"), complete.getResults().stream().map(ToolResultPart::id).toList());
+		assertEquals(partial.getMetadata().get(MessageIdStrategy.MESSAGE_ID),
+				complete.getMetadata().get(MessageIdStrategy.MESSAGE_ID));
+		assertEquals(2, parentTools.agentToolNodeExecutions.get());
+		assertEquals(1, childTools.agentToolNodeExecutions.get());
+	}
+
+	@Test
+	void resumingMixedReviewPreservesThePreviousHumanResponse() throws Exception {
+		var tools = new BoundaryTools();
+		var human = toolCall("human", "boundary_tool");
+		var model = new ScriptedToolModel(List.of(List.of(human),
+				List.of(toolCall("approved", "boundary_tool"), human)));
+		var policy = ToolConfig.builder().allowedDecisions(FeedbackResult.RESPONDED, FeedbackResult.APPROVED).build();
+		var approval = HumanInTheLoopHook.builder().approvalOn("boundary_tool", policy).build();
+		var agent = ReactAgent.builder().name("review-history").model(model).tools(ToolCallbacks.from(tools))
+				.hooks(approval).saver(new MemorySaver()).build();
+		var config = RunnableConfig.builder().threadId("review-history").build();
+		var initial = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("start", config).orElseThrow());
+		var answer = ToolFeedback.builder(initial.toolFeedbacks().get(0)).type("respond").response("done").build();
+		var batch = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("", review(config, initial, answer)).orElseThrow());
+		var calls = batch.toolFeedbacks();
+		agent.invokeAndGetOutput("", review(config, batch,
+				ToolFeedback.builder(calls.get(0)).result(FeedbackResult.APPROVED).build(),
+				ToolFeedback.builder(calls.get(1)).type("respond").response("done").build())).orElseThrow();
+
+		var messages = model.prompts.get(2).getInstructions();
+		assertEquals(5, messages.size());
+		assertEquals(toolResults(model, 1), assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults());
+		assertEquals(List.of("approved", "human"), toolResults(model, 2).stream().map(ToolResultPart::id).toList());
+		assertEquals(1, tools.agentToolNodeExecutions.get());
 	}
 
 	private static RunnableConfig approve(RunnableConfig run, InterruptionMetadata interruption) {
@@ -678,15 +741,70 @@ class AgentToolCallingAdvisorBoundaryTest {
 				.toolFeedbacks(List.of(decisions)).build()).build();
 	}
 
-	@Test
-	void reportsAnOverBudgetBatchWithErrorBehavior() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void reportsAnOverBudgetBatchWithErrorBehavior(boolean resume) throws Exception {
 		var tools = new BoundaryTools();
+		var model = new BatchToolChatModel();
 		var hook = ToolCallLimitHook.builder().threadLimit(1)
 				.exitBehavior(ToolCallLimitHook.ExitBehavior.ERROR).build();
-		var agent = ReactAgent.builder().name("limit-error").model(new BatchToolChatModel())
+		var agent = ReactAgent.builder().name("limit-error").model(model)
 				.tools(ToolCallbacks.from(tools)).hooks(List.of(hook)).saver(new MemorySaver()).build();
 		var config = RunnableConfig.builder().threadId("limit-error").addMetadata("_stream_", false).build();
 		assertThrows(ToolCallLimitExceededException.class, () -> agent.call("request two calls", config));
+		assertEquals(0, tools.agentToolNodeExecutions.get());
+
+		if (resume) {
+			agent.invokeAndGetOutput("", config.withResume()).orElseThrow();
+		}
+		else {
+			agent.call("next", RunnableConfig.builder().threadId("limit-error").addMetadata("_stream_", false).build());
+		}
+		var messages = model.followup.get().getInstructions();
+		assertEquals(resume ? 3 : 4, messages.size());
+		if (!resume) {
+			assertEquals("next", assertInstanceOf(UserMessage.class, messages.get(3)).getText());
+		}
+		assertInstanceOf(AssistantMessage.class, messages.get(1));
+		var results = assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults();
+		assertEquals(List.of("first", "second"), results.stream().map(ToolResultPart::id).toList());
+		assertTrue(results.stream().allMatch(ToolResultPart::isError));
+		assertEquals(0, tools.agentToolNodeExecutions.get());
+	}
+
+	@Test
+	void preservesHumanResponsesWhenTheRemainingCallsExceedTheRunLimit(@TempDir Path directory) throws Exception {
+		var tools = new BoundaryTools();
+		var human = toolCall("human", "boundary_tool");
+		var model = new ScriptedToolModel(List.of(List.of(human),
+				List.of(toolCall("first", "boundary_tool"), human, toolCall("last", "boundary_tool"))));
+		var policy = ToolConfig.builder().allowedDecisions(FeedbackResult.RESPONDED, FeedbackResult.APPROVED).build();
+		var approval = HumanInTheLoopHook.builder().approvalOn("boundary_tool", policy).build();
+		var limit = ToolCallLimitHook.builder().runLimit(1).exitBehavior(ToolCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("review-limit").model(model).tools(ToolCallbacks.from(tools))
+				.hooks(List.of(approval, limit)).saver(FileSystemSaver.builder().targetFolder(directory).build()).build();
+		var config = RunnableConfig.builder().threadId("review-limit").addMetadata("_stream_", false).build();
+
+		var initial = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("start", config).orElseThrow());
+		var answer = ToolFeedback.builder(initial.toolFeedbacks().get(0)).type("respond").response("done").build();
+		var batch = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("", review(config, initial, answer)).orElseThrow());
+		var calls = batch.toolFeedbacks();
+		var decisions = review(config, batch,
+				ToolFeedback.builder(calls.get(0)).result(FeedbackResult.APPROVED).build(),
+				ToolFeedback.builder(calls.get(1)).type("respond").response("done").build(),
+				ToolFeedback.builder(calls.get(2)).result(FeedbackResult.APPROVED).build());
+		assertThrows(ToolCallLimitExceededException.class, () -> agent.invokeAndGetOutput("", decisions));
+
+		agent.call("next", config);
+		var messages = model.prompts.get(2).getInstructions();
+		assertEquals(6, messages.size());
+		assertEquals(toolResults(model, 1), assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults());
+		var results = assertInstanceOf(ToolResponseMessage.class, messages.get(4)).getResults();
+		assertEquals(List.of("first", "human", "last"), results.stream().map(ToolResultPart::id).toList());
+		assertEquals(List.of(true, false, true), results.stream().map(ToolResultPart::isError).toList());
+		assertEquals("done", results.get(1).toToolResponse().responseData());
 		assertEquals(0, tools.agentToolNodeExecutions.get());
 	}
 

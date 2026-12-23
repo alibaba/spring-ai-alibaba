@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.interceptor.modelretry;
 
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
@@ -25,6 +26,7 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -127,8 +129,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return modelResponse;
 
 			} catch (Exception e) {
-				if (e instanceof ContextWindowExceededException exceeded) {
-					throw exceeded;
+				RuntimeException limit = findLimitException(e);
+				if (limit != null) {
+					throw limit;
 				}
 				lastException = e;
 				log.warn("Model call failed (attempted {}/{}): {}", attempt, maxAttempts, e.getMessage());
@@ -169,7 +172,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		return Flux.defer(() -> {
 			AtomicBoolean chunkEmitted = new AtomicBoolean(false);
 			return responseFlux.doOnNext(response -> chunkEmitted.set(true)).onErrorResume(error -> {
-				if (chunkEmitted.get() || error instanceof ContextWindowExceededException) {
+				if (chunkEmitted.get()) {
 					// Retrying after partial output would duplicate chunks downstream.
 					return Flux.error(error);
 				}
@@ -180,6 +183,10 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
+		RuntimeException limit = findLimitException(error);
+		if (limit != null) {
+			return Flux.error(limit);
+		}
 		Exception exception = toException(error);
 		log.warn("Streaming model call failed (attempted {}/{}): {}", failedAttempt, maxAttempts, exception.getMessage());
 
@@ -240,6 +247,16 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private long nextDelay(long currentDelay) {
 		return Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
+	}
+
+	// Advisors can wrap a terminal limit failure before it reaches the retry policy.
+	private static RuntimeException findLimitException(Throwable error) {
+		for (Throwable cause : ExceptionUtils.getThrowableList(error)) {
+			if (cause instanceof ContextWindowExceededException || cause instanceof ModelCallLimitExceededException) {
+				return (RuntimeException) cause;
+			}
+		}
+		return null;
 	}
 
 	private Exception toException(Throwable error) {

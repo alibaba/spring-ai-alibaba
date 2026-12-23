@@ -42,10 +42,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentCaptor.forClass;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -167,6 +170,33 @@ class NacosAgentPromptBuilderObservationMetadataTest {
 				requestOptions);
 		assertEquals(Map.of("promptKey", "test-prompt", "promptVersion", "v2"),
 				observationOptions.getObservationMetadata());
+	}
+
+	@Test
+	void promptListenerUsesEncryptedDataIdWhenPromptEncrypted() throws Exception {
+		reset(this.nacosConfigService);
+		when(this.nacosOptions.isPromptEncrypted()).thenReturn(true);
+		PromptVO promptVO = new PromptVO();
+		promptVO.setPromptKey("test-prompt");
+		promptVO.setVersion("v1");
+		promptVO.setTemplate("You are a test assistant");
+		when(this.nacosConfigService.getConfig(eq("cipher-kms-aes-256-prompt-test-prompt.json"), anyString(), anyLong()))
+				.thenReturn(JSON.toJSONString(promptVO));
+
+		ChatModel chatModel = new TestChatModel(DashScopeChatOptions.builder()
+				.model("qwen-plus")
+				.temperature(0.2)
+				.build());
+
+		new NacosAgentPromptBuilder()
+				.nacosOptions(this.nacosOptions)
+				.name("test-agent")
+				.model(chatModel)
+				.build();
+
+		verify(this.nacosConfigService).addListener(eq("cipher-kms-aes-256-prompt-test-prompt.json"),
+				eq("nacos-ai-meta"), any());
+		verify(this.nacosConfigService, never()).addListener(eq("prompt-test-prompt.json"), anyString(), any());
 	}
 
 	private void setupPromptConfig() throws NacosException {

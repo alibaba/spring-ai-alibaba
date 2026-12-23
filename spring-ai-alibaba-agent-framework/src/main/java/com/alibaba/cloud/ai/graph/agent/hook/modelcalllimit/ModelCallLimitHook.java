@@ -15,14 +15,17 @@
  */
 package com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit;
 
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
 import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
+import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,12 +39,20 @@ import java.util.concurrent.CompletableFuture;
  * This hook monitors the number of model calls made during agent execution
  * and can terminate the agent when specified limits are reached. It supports
  * both thread-level and run-level call counting with configurable exit behaviors.
+ * A thread budget spans invocations when a checkpoint saver restores the same
+ * thread. A run budget belongs to the current invocation only.
+ * Each request dispatched by the agent consumes one slot, including retries,
+ * structured output corrections and fallbacks, even if the provider fails
+ * or the final answer fails validation. Retries within a provider SDK are
+ * outside the agent's control.
  */
 @HookPositions({HookPosition.BEFORE_MODEL, HookPosition.AFTER_MODEL})
 public class ModelCallLimitHook extends ModelHook {
 
 	private static final String THREAD_COUNT_KEY = "__model_call_limit_thread_count__";
 	private static final String RUN_COUNT_KEY = "__model_call_limit_run_count__";
+	private static final String TURN_KEY = "__model_call_limit_turn__";
+	private static final String RETRY_KEY = "__model_call_limit_retry__";
 
 	private final Integer threadLimit;
 	private final Integer runLimit;
@@ -57,65 +68,166 @@ public class ModelCallLimitHook extends ModelHook {
 		return new Builder();
 	}
 
+	private String counterKey(String prefix) {
+		return prefix + getAgentName() + "_" + getName();
+	}
+
+	@Override
+	public Map<String, KeyStrategy> getKeyStrategys() {
+		return threadLimit == null ? Map.of(counterKey(TURN_KEY), new ReplaceStrategy())
+				: Map.of(counterKey(THREAD_COUNT_KEY), new ReplaceStrategy(), counterKey(TURN_KEY), new ReplaceStrategy());
+	}
+
+	private int threadCount(OverAllState state) {
+		var pending = state.<Map<String, Object>>value(counterKey(TURN_KEY));
+		if (pending.isPresent()) {
+			return ((Number) pending.get().get("threadCalls")).intValue();
+		}
+		return state.<Number>value(counterKey(THREAD_COUNT_KEY)).map(Number::intValue).orElse(0);
+	}
+
+	private int runCount(RunnableConfig config) {
+		return (int) config.context().getOrDefault(counterKey(RUN_COUNT_KEY), 0);
+	}
+
 	@Override
 	public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
+		int runModelCallCount = runCount(config);
+		int threadModelCallCount = threadLimit == null ? runModelCallCount : threadCount(state);
 
-		// Check if limits are already exceeded (before making the call)
-		boolean threadLimitExceeded = threadLimit != null && threadModelCallCount >= threadLimit;
-		boolean runLimitExceeded = runLimit != null && runModelCallCount >= runLimit;
-
-		if (threadLimitExceeded || runLimitExceeded) {
-			if (exitBehavior == ExitBehavior.ERROR) {
-				throw new ModelCallLimitExceededException(
-						threadModelCallCount,
-						runModelCallCount,
-						threadLimit,
-						runLimit
-				);
+		var answer = checkLimit(threadModelCallCount, runModelCallCount);
+		Map<String, Object> updates = new HashMap<>();
+		if (state.value(counterKey(TURN_KEY)).isPresent()) {
+			updates.put(counterKey(TURN_KEY), OverAllState.MARK_FOR_REMOVAL);
+			if (threadLimit != null) {
+				updates.put(counterKey(THREAD_COUNT_KEY), threadModelCallCount);
 			}
-			else if (exitBehavior == ExitBehavior.END) {
-				// Add message indicating limit was exceeded and jump to end
-				String message = buildLimitExceededMessage(
-						threadModelCallCount,
-						runModelCallCount,
-						threadLimit,
-						runLimit
-				);
+		}
+		if (answer == null) {
+			return CompletableFuture.completedFuture(updates);
+		}
+		updates.put("messages", List.of(answer));
+		updates.put("jump_to", JumpTo.end);
+		// A restored output key otherwise takes precedence over the new message.
+		String outputKey = getAgent() == null ? null : getAgent().getOutputKey();
+		if (outputKey != null && !outputKey.isEmpty()) {
+			updates.put(outputKey, answer);
+		}
+		return CompletableFuture.completedFuture(updates);
+	}
 
-				List<Message> messages = new ArrayList<>();
-				messages.add(new AssistantMessage(message));
+	private AssistantMessage checkLimit(int threadCalls, int runCalls) {
+		if ((threadLimit == null || threadCalls < threadLimit) && (runLimit == null || runCalls < runLimit)) {
+			return null;
+		}
+		if (exitBehavior == ExitBehavior.ERROR) {
+			throw new ModelCallLimitExceededException(threadCalls, runCalls, threadLimit, runLimit);
+		}
+		return new AssistantMessage(buildLimitExceededMessage(threadCalls, runCalls));
+	}
 
-				Map<String, Object> updates = new HashMap<>();
-				updates.put("messages", messages);
-				updates.put("jump_to", JumpTo.end);
-				return CompletableFuture.completedFuture(updates);
+	public StructuredTurn startStructuredTurn(OverAllState state, RunnableConfig config, Map<String, Object> updates) {
+		// A fresh invocation clears this marker in beforeModel. A resume after
+		// terminal validation or limit failure must not repeat the request.
+		var pending = state.<Map<String, Object>>value(counterKey(TURN_KEY)).orElse(null);
+		if (pending != null && pending.containsKey("limitExceeded")) {
+			if (Boolean.TRUE.equals(pending.get("limitExceeded"))) {
+				int failedRun = ((Number) pending.get("runCalls")).intValue();
+				throw new ModelCallLimitExceededException(threadCount(state), failedRun, threadLimit, runLimit);
+			}
+			throw new StructuredOutputException("Cannot resume a failed structured output turn");
+		}
+		int run = runCount(config);
+		var previous = (Counts) config.context().remove(counterKey(RETRY_KEY));
+		var turn = previous == null ? new StructuredTurn(threadLimit == null ? run : threadCount(state), run)
+				: new StructuredTurn(previous.threadCalls(), previous.runCalls());
+		config.context().put(counterKey(TURN_KEY), turn);
+		// The graph merges this update after consuming the stream. Even without
+		// a thread limit, a resumed after-model hook must recognize an earlier turn.
+		updates.put(counterKey(TURN_KEY), turn.checkpoint);
+		return turn;
+	}
+
+	private record Counts(int threadCalls, int runCalls) {
+	}
+
+	/** One model node may issue several requests before its after-model hook runs. */
+	public final class StructuredTurn {
+
+		private int threadCalls;
+		private int runCalls;
+		private final Map<String, Object> checkpoint = new HashMap<>();
+
+		private StructuredTurn(int threadCalls, int runCalls) {
+			this.threadCalls = threadCalls;
+			this.runCalls = runCalls;
+			if (threadLimit != null) {
+				checkpoint.put("threadCalls", threadCalls);
 			}
 		}
 
-		return CompletableFuture.completedFuture(Map.of());
+		/** Reserves a request or returns the terminal message for an exhausted END budget. */
+		public AssistantMessage beforeRequest() {
+			var limit = checkLimit(threadCalls, runCalls);
+			if (limit != null) {
+				checkpoint.put("ended", true);
+				return limit;
+			}
+			threadCalls++;
+			if (threadLimit != null) {
+				checkpoint.put("threadCalls", threadCalls);
+			}
+			runCalls++;
+			return null;
+		}
+
+		public boolean ended() {
+			return Boolean.TRUE.equals(checkpoint.get("ended"));
+		}
+
+		// Retry interceptors may wrap a terminal failure. Preserve other model errors.
+		public RuntimeException failed(RuntimeException error) {
+			RuntimeException failure = error;
+			for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+				if (cause instanceof StructuredOutputException || cause instanceof ModelCallLimitExceededException) {
+					failure = (RuntimeException) cause;
+					break;
+				}
+			}
+			if (runCalls == 0) {
+				return failure;
+			}
+			if (threadLimit != null && (failure instanceof StructuredOutputException
+					|| failure instanceof ModelCallLimitExceededException)) {
+				checkpoint.put("limitExceeded", failure instanceof ModelCallLimitExceededException);
+				checkpoint.put("runCalls", runCalls);
+			}
+			Map<String, Object> writes = threadLimit == null ? Map.of() : Map.of(counterKey(TURN_KEY), checkpoint);
+			return new DeferredNodeFailure(failure, Map.of(counterKey(RETRY_KEY), new Counts(threadCalls, runCalls)), writes);
+		}
 	}
 
 	@Override
 	public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
-		// Read current counts from context
-		int threadModelCallCount = config.context().containsKey(THREAD_COUNT_KEY)
-				? (int) config.context().get(THREAD_COUNT_KEY) : 0;
-		int runModelCallCount = config.context().containsKey(RUN_COUNT_KEY)
-				? (int) config.context().get(RUN_COUNT_KEY) : 0;
-
-		// Increment counters after the model call in context
-		config.context().put(THREAD_COUNT_KEY, threadModelCallCount + 1);
-		config.context().put(RUN_COUNT_KEY, runModelCallCount + 1);
-
-		return CompletableFuture.completedFuture(Map.of());
+		var turn = (StructuredTurn) config.context().remove(counterKey(TURN_KEY));
+		var pending = state.<Map<String, Object>>value(counterKey(TURN_KEY)).orElse(null);
+		if (turn != null || pending == null) {
+			config.context().put(counterKey(RUN_COUNT_KEY), turn == null ? runCount(config) + 1 : turn.runCalls);
+		}
+		Map<String, Object> updates = new HashMap<>();
+		if (pending != null) {
+			updates.put(counterKey(TURN_KEY), OverAllState.MARK_FOR_REMOVAL);
+		}
+		if (threadLimit != null) {
+			updates.put(counterKey(THREAD_COUNT_KEY), pending == null ? threadCount(state) + 1 : threadCount(state));
+		}
+		if (turn != null ? turn.ended() : pending != null && Boolean.TRUE.equals(pending.get("ended"))) {
+			updates.put("jump_to", JumpTo.end);
+		}
+		return CompletableFuture.completedFuture(updates);
 	}
 
-	private String buildLimitExceededMessage(int threadCount, int runCount, Integer threadLimit, Integer runLimit) {
+	private String buildLimitExceededMessage(int threadCount, int runCount) {
 		List<String> exceededLimits = new ArrayList<>();
 		if (threadLimit != null && threadCount >= threadLimit) {
 			exceededLimits.add(String.format("thread limit (%d/%d)", threadCount, threadLimit));

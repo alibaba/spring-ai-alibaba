@@ -40,9 +40,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -285,10 +287,10 @@ class RunEventTest {
 		var graph = new StateGraph()
 			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
 					Flux.range(0, 20).map(index -> reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
-			.addNode("loser", (state, run) -> completedFuture(Map.of("answer", Flux.defer(() -> {
-				loserStarted.countDown();
-				return Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never().doOnCancel(loserCancelled::countDown));
-			}))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never()
+						.doOnCancel(loserCancelled::countDown)
+						.doOnRequest(demand -> loserStarted.countDown())))))
 			.addEdge(START, "winner").addEdge(START, "loser")
 			.addEdge("winner", END).addEdge("loser", END).compile();
 		var config = RunnableConfig.builder(runConfig()).defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
@@ -309,6 +311,87 @@ class RunEventTest {
 		assertThat(events.stream().filter(event -> event.type() == Type.MODEL_DELTA || event.type() == Type.MODEL_COMPLETED))
 				.allSatisfy(event -> assertThat(event.scope().nodeId()).isEqualTo("winner"));
 		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void anyOfCancelsLosingBranchesWhenTheWinnerIsSelected() throws Exception {
+		var readyToWin = new CompletableFuture<ChatResponse>();
+		var loserReady = new CompletableFuture<Void>();
+		var loserCancelledAt = new AtomicLong();
+		var afterCompletedAt = new AtomicLong();
+		var graph = new StateGraph()
+			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose"))
+						.concatWith(Flux.<ChatResponse>never()
+							.doOnSubscribe(subscription -> loserReady.complete(null))
+							.doOnCancel(() -> loserCancelledAt.compareAndSet(0, System.nanoTime()))))))
+			.addNode("after", (state, run) -> {
+				try {
+					Thread.sleep(300);
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				afterCompletedAt.set(System.nanoTime());
+				return completedFuture(Map.of("after", "done"));
+			})
+			.addEdge(START, "winner").addEdge(START, "loser")
+			.addEdge("winner", "after").addEdge("loser", "after")
+			.addEdge("after", END).compile();
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		var options = new StreamOptions(Set.of(RunEvent.Channel.MESSAGES, RunEvent.Channel.LIFECYCLE),
+				true, false, false, 8, 8192).withCandidateLifecycle(true);
+		var future = graph.streamEvents(Map.of(), config, options).collectList().toFuture();
+		loserReady.get(5, TimeUnit.SECONDS);
+		readyToWin.complete(reply("done"));
+		var events = future.get(5, TimeUnit.SECONDS);
+		assertThat(loserCancelledAt.get()).isPositive().isLessThan(afterCompletedAt.get());
+		assertThat(events).filteredOn(event -> event.type() == Type.CANDIDATE)
+				.extracting(event -> ((RunEvent.CandidateStatus) event.data()).phase())
+				.containsExactly(RunEvent.CandidateStatus.Phase.STARTED, RunEvent.CandidateStatus.Phase.STARTED,
+						RunEvent.CandidateStatus.Phase.SELECTED, RunEvent.CandidateStatus.Phase.CANCELLED);
+		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void cancellingLosingBranchesDoesNotNotifyAFinishedPauseBranchAgain() throws Exception {
+		var afterCounts = new ConcurrentHashMap<String, AtomicInteger>();
+		var pauseFinished = new CountDownLatch(1);
+		var graph = new StateGraph(() -> Map.of())
+			.addNode("pause", (state, run) -> completedFuture(new NodePause(
+					InterruptionMetadata.builder("pause", state).build()).withUpdates(Map.of())))
+			.addNode("winner", (state, run) -> {
+				try {
+					if (!pauseFinished.await(5, TimeUnit.SECONDS)) {
+						throw new IllegalStateException("pause branch did not finish");
+					}
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				return completedFuture(Map.of("result", "winner"));
+			})
+			.addEdge(START, "pause").addEdge(START, "winner")
+			.addEdge("pause", END).addEdge("winner", END)
+			.compile(CompileConfig.builder()
+				.saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.withLifecycleListener(new GraphLifecycleListener() {
+					@Override
+					public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long curTime) {
+						afterCounts.computeIfAbsent(nodeId, key -> new AtomicInteger()).incrementAndGet();
+						if ("pause".equals(nodeId)) {
+							pauseFinished.countDown();
+						}
+					}
+				})
+				.build());
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		graph.stream(Map.of(), config).blockLast(TIMEOUT);
+		assertThat(afterCounts.get("pause")).hasValue(1);
 	}
 
 	private static RunnableConfig runConfig() {

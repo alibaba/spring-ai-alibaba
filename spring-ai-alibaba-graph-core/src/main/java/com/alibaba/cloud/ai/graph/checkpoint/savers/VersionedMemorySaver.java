@@ -16,13 +16,15 @@
 package com.alibaba.cloud.ai.graph.checkpoint.savers;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
-import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobStore;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.HasVersions;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -32,11 +34,11 @@ import static java.lang.String.format;
 import static java.util.Optional.ofNullable;
 
 /**
- * VersionedMemorySaver is a class that implements {@link BaseCheckpointSaver} and
- * {@link HasVersions}. It provides methods to save checkpoints with versioning and
- * retrieve them based on thread IDs and versions. Experimental feature
+ * Experimental in-memory saver that archives a version on each thread release. Like
+ * {@link MemorySaver}, it rejects overlapping graph executions for the same explicit
+ * thread ID.
  */
-public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
+public class VersionedMemorySaver implements ManagedCheckpointSaver, HasVersions {
 
 	final Map<String, TreeMap<Integer, Tag>> _checkpointsHistoryByThread = new HashMap<>();
 
@@ -57,6 +59,21 @@ public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
 	 */
 	public static Builder builder() {
 		return new Builder();
+	}
+
+	@Override
+	public boolean requiresExecutionLease(RunnableConfig config) {
+		return noVersionSaver.requiresExecutionLease(config);
+	}
+
+	@Override
+	public ExecutionLease acquireExecutionLease(RunnableConfig config) throws Exception {
+		return noVersionSaver.acquireExecutionLease(config);
+	}
+
+	@Override
+	public CheckpointStorage checkpointStorage(CheckpointBlobStore blobStore) {
+		return noVersionSaver.checkpointStorage(blobStore);
 	}
 
 	/**
@@ -114,16 +131,22 @@ public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
 	}
 
 	/**
-	 * Returns a collection of versions associated with the specified thread ID.
+	 * Returns an immutable snapshot of the versions associated with the specified thread ID.
 	 * @param threadId the ID of the thread to retrieve versions for; if {@code null},
 	 * uses a default value
 	 * @return a collection of versions, or an empty collection if no versions are found
 	 */
 	@Override
 	public Collection<Integer> versionsByThreadId(String threadId) {
-		return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
-				.map(history -> (Collection<Integer>) history.keySet())
-				.orElse(Collections.emptyList());
+		_lock.lock();
+		try {
+			return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
+				.map(history -> List.copyOf(history.keySet()))
+				.orElseGet(List::of);
+		}
+		finally {
+			_lock.unlock();
+		}
 	}
 
 	/**
@@ -135,7 +158,15 @@ public class VersionedMemorySaver implements BaseCheckpointSaver, HasVersions {
 	 */
 	@Override
 	public Optional<Integer> lastVersionByThreadId(String threadId) {
-		return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT)).map(TreeMap::lastKey);
+		_lock.lock();
+		try {
+			return getCheckpointHistoryByThread(ofNullable(threadId).orElse(THREAD_ID_DEFAULT))
+				.map(TreeMap::lastEntry)
+				.map(Map.Entry::getKey);
+		}
+		finally {
+			_lock.unlock();
+		}
 	}
 
 	/**
