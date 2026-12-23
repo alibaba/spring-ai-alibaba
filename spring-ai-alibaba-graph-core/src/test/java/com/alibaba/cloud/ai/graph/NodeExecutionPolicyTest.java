@@ -21,6 +21,8 @@ import com.alibaba.cloud.ai.graph.serializer.std.SpringAIStateSerializer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -135,6 +137,40 @@ class NodeExecutionPolicyTest {
 		assertEquals(Boolean.TRUE, last.state().value("sibling").orElseThrow());
 		assertEquals(List.of(1, 2), attempts);
 		assertEquals(identity.get(0), identity.get(1));
+	}
+
+	@ParameterizedTest(name = "explicitCheckpoint={0}, nullUpdate={1}")
+	@CsvSource({ "false, false", "true, false", "false, true", "true, true" })
+	void emptyUpdatePreservesFailedTaskOnResume(boolean explicitCheckpoint, boolean nullUpdate, @TempDir Path folder)
+			throws Exception {
+		var ids = new ArrayList<String>();
+		var attempts = new ArrayList<Integer>();
+		var graph = new StateGraph()
+				.addNode("prepare", (state, run) -> CompletableFuture.completedFuture(Map.of("ready", true)))
+				.addNode("worker", (state, run) -> {
+					ids.add(run.taskId().orElseThrow());
+					attempts.add(run.taskAttempt().orElseThrow());
+					if (ids.size() == 1) {
+						throw new IllegalStateException("temporary failure");
+					}
+					return CompletableFuture.completedFuture(Map.of("done", true));
+				})
+				.addEdge(START, "prepare").addEdge("prepare", "worker").addEdge("worker", END);
+		var thread = RunnableConfig.builder().threadId("empty-update").build();
+		assertThrows(IllegalStateException.class, () -> graph.compile(config(folder))
+				.stream(Map.of(), thread).blockLast(Duration.ofSeconds(5)));
+
+		var reopened = graph.compile(config(folder));
+		assertTrue(reopened.getStateHistory(thread).size() > 1);
+		var source = explicitCheckpoint ? reopened.getState(thread).config() : thread;
+		var retained = RunnableConfig.builder(source).checkpointsNumRetained(1).build();
+		var updated = reopened.updateState(retained, nullUpdate ? null : Map.of());
+		assertEquals(1, reopened.getStateHistory(thread).size());
+		var last = reopened.stream(Map.of(), updated).blockLast(Duration.ofSeconds(5));
+
+		assertEquals(Boolean.TRUE, last.state().value("done").orElseThrow());
+		assertEquals(List.of(1, 2), attempts);
+		assertEquals(ids.get(0), ids.get(1));
 	}
 
 	private static CompileConfig config(Path folder) {

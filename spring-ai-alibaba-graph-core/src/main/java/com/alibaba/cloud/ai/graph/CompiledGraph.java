@@ -433,7 +433,12 @@ public class CompiledGraph {
 			var run = claim == null ? config : claim.lease().configure(config);
 			var source = loadCheckpoint(saver, run).map(this::restoreCheckpoint)
 					.orElseThrow(() -> new IllegalStateException("Missing Checkpoint!"));
-			var checkpoint = updatedCheckpoint(source, run, values, asNode, forkPlan);
+			// Keep the task ID for an empty update, but let the saver apply its retention policy.
+			boolean emptyUpdate = !fork && asNode == null && (values == null || values.isEmpty());
+			boolean reuse = emptyUpdate && compileConfig.taskCheckpoints() && !StateGraph.END.equals(source.getNextNodeId())
+					&& (run.checkPointId().isEmpty() || loadCheckpoint(saver, run.withCheckPointId(null))
+							.map(latest -> latest.getId().equals(source.getId())).orElse(false));
+			var checkpoint = reuse ? source : updatedCheckpoint(source, run, values, asNode, forkPlan);
 			if (forkPlan != null) {
 				forkPlan.stage(this, saver, run, checkpoint);
 				forkPlan.commit(checkpointStorage);
