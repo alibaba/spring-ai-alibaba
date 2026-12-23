@@ -378,20 +378,18 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		 */
 		private static boolean isRetryableException(Exception e) {
 			String message = e.getMessage();
-			if (message == null) {
-				return false;
-			}
+			if (message != null) {
+				String lowerMessage = message.toLowerCase();
 
-			String lowerMessage = message.toLowerCase();
-
-			// Network-related exceptions
-			if (lowerMessage.contains("i/o error") ||
-					lowerMessage.contains("remote host terminated") ||
-					lowerMessage.contains("connection") ||
-					lowerMessage.contains("timeout") ||
-					lowerMessage.contains("handshake") ||
-					lowerMessage.contains("socket")) {
-				return true;
+				// Network-related exceptions
+				if (lowerMessage.contains("i/o error") ||
+						lowerMessage.contains("remote host terminated") ||
+						lowerMessage.contains("connection") ||
+						lowerMessage.contains("timeout") ||
+						lowerMessage.contains("handshake") ||
+						lowerMessage.contains("socket")) {
+					return true;
+				}
 			}
 
 			// Spring WebClient related exceptions
@@ -400,8 +398,8 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return true;
 			}
 
-			// Check the exception type
-			Throwable cause = e.getCause();
+			// Check the exception type and its cause chain
+			Throwable cause = e;
 			while (cause != null) {
 				String causeClassName = cause.getClass().getName();
 				if (causeClassName.contains("IOException") ||
