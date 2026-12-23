@@ -607,4 +607,31 @@ class ShellSessionManagerTest {
 			manager.cleanup(cfg);
 		}
 	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void execRedirectThenExitReportsShellExitCode() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			// `exec >run.log` closes the captured stdout without ending the
+			// shell, so stdout EOF arrives while `sleep 2; exit 7` is still
+			// queued. The result must carry the shell's real exit code, not
+			// exitCode == null (which isSuccess() treats as success).
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("exec >run.log; sleep 2; exit 7", cfg);
+
+			assertFalse(result.isTimedOut(), "exec-redirect command should not time out");
+			assertEquals(7, result.getExitCode());
+			assertFalse(result.isSuccess(), "exit 7 must not be reported as success");
+			assertTrue(result.isSessionRestarted(),
+					"session should be reported as restarted after the shell ended");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
 }

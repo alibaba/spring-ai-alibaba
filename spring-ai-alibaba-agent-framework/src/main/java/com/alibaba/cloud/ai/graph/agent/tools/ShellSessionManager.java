@@ -405,10 +405,14 @@ public class ShellSessionManager {
 			// stale markers must not leak into the new session's command output.
 			outputQueue = new LinkedBlockingQueue<>();
 			BlockingQueue<OutputLine> queue = outputQueue;
+			// Capture this generation's process as well: a reader thread that
+			// is only scheduled after a restart must not read the replacement
+			// shell's streams into this generation's queue.
+			Process currentProcess = process;
 
 			// Start stdout reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getInputStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stdout", line));
@@ -422,7 +426,7 @@ public class ShellSessionManager {
 
 			// Start stderr reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getErrorStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stderr", line));
@@ -435,18 +439,22 @@ public class ShellSessionManager {
 			}, "shell-stderr-reader").start();
 		}
 
-		void restart() {
-			stop(this.terminationTimeout);
+		Integer restart() {
+			Integer exitCode = stop(this.terminationTimeout);
 			try {
 				start();
 			} catch (IOException e) {
 				throw new RuntimeException("Failed to restart shell session", e);
 			}
+			return exitCode;
 		}
 
-		void stop(long timeoutMs) {
-			if (process == null || !process.isAlive()) {
-				return;
+		Integer stop(long timeoutMs) {
+			if (process == null) {
+				return null;
+			}
+			if (!process.isAlive()) {
+				return process.exitValue();
 			}
 
 			terminated = true;
@@ -471,6 +479,10 @@ public class ShellSessionManager {
 			} catch (IOException e) {
 				log.debug("Failed to close stdin", e);
 			}
+			// The shell may only exit while stop() waits (e.g. a queued
+			// `exit 7` after `exec >run.log` closed stdout): report that
+			// code instead of discarding it. Null when it never exited.
+			return process.isAlive() ? null : process.exitValue();
 		}
 
 		synchronized CommandResult execute(String command, long timeoutMs, int maxOutputLines, Long maxOutputBytes) {
@@ -651,7 +663,15 @@ public class ShellSessionManager {
 				// runs in a fresh session instead of a dead one.
 				exitCode = awaitProcessExitCode();
 				log.warn("Shell session ended during command execution, restarting session");
-				restart();
+				Integer stoppedExitCode = restart();
+				if (exitCode == null) {
+					// Stdout EOF does not prove the shell exited: `exec >run.log`
+					// closes stdout while the shell keeps running, and its real
+					// exit code only becomes observable while restart() waits
+					// for it. Never report success (exitCode == null) for a
+					// command whose outcome was not observed.
+					exitCode = stoppedExitCode != null ? stoppedExitCode : -1;
+				}
 				sessionRestarted = true;
 			}
 
