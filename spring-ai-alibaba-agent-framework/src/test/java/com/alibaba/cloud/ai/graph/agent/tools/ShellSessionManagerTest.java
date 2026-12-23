@@ -634,4 +634,90 @@ class ShellSessionManagerTest {
 			manager.cleanup(cfg);
 		}
 	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void execRedirectThenFailureDoesNotReportTeardownExitCode() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			// `exec >run.log; false` redirects the completion marker into
+			// run.log, so the command outcome is never observed and the shell
+			// stays alive. Tearing the session down must not borrow the
+			// teardown exit status (the marker printf succeeded) and report
+			// exitCode 0 for a failing command: unknown (-1), not success.
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("exec >run.log; false", cfg);
+
+			assertFalse(result.isTimedOut(), "exec-redirect command should not time out");
+			assertEquals(-1, result.getExitCode(),
+					"unobserved outcome should be reported as unknown, not the teardown status");
+			assertFalse(result.isSuccess(), "unobserved outcome must not be reported as success");
+			assertTrue(result.isSessionRestarted(),
+					"session should be reported as restarted after stdout was redirected away");
+
+			ShellSessionManager.CommandResult next = manager.executeCommand("echo after", cfg);
+			assertEquals("after", next.getOutput());
+			assertEquals(0, next.getExitCode());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void execRedirectSleepPastTimeoutIsTimedOut() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(100)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			// Stdout EOF from `exec >run.log` must not suppress the command
+			// deadline: the shell is still running `sleep 2` when the 100 ms
+			// timeout expires, so the result is a timeout, not a success
+			// after waiting for the sleep to finish.
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("exec >run.log; sleep 2; exit 0", cfg);
+
+			assertTrue(result.isTimedOut(), "command past its deadline should time out");
+			assertFalse(result.isSuccess(), "timed-out command must not be reported as success");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void execRedirectKeepsStderrWrittenBeforeShellExits() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
+		manager.initialize(cfg);
+		try {
+			// Stdout EOF arrives immediately, but the diagnostic is only
+			// written to stderr one second later. Draining must continue
+			// until the shell actually exits so the diagnostic is kept.
+			ShellSessionManager.CommandResult result = manager
+					.executeCommand("exec >run.log; sleep 1; echo diagnostic >&2; exit 7", cfg);
+
+			assertFalse(result.isTimedOut(), "exec-redirect command should not time out");
+			assertEquals(7, result.getExitCode());
+			assertTrue(result.getOutput().contains("[stderr] diagnostic"),
+					"stderr written after stdout EOF should be kept: " + result.getOutput());
+			assertFalse(result.isSuccess(), "exit 7 must not be reported as success");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
 }
