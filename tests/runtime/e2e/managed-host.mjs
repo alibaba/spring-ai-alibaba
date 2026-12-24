@@ -18,9 +18,9 @@ const rt = new DurableRuntime(
   1600,
 );
 const host = httpHost(rt, {
-  platformKey: process.env.SAA_PLATFORM_KEY,
+  platformKey: process.env.AGENTRT_PLATFORM_KEY,
   tokens: {
-    [process.env.SAA_TOKEN]: {
+    [process.env.AGENTRT_TOKEN]: {
       kind: "worker",
       tenant: "tenant",
       subject: "java",

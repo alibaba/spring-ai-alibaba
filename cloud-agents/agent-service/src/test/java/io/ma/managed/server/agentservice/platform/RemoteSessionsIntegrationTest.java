@@ -32,6 +32,8 @@ import io.agentscope.durable.DurableException;
 import io.agentscope.durable.DurableJson;
 import io.agentscope.durable.store.RecordObjectStore;
 import io.agentscope.extensions.durable.jdbc.JdbcRecordStore;
+import io.ma.managed.server.agentservice.execution.TurnAdmissions;
+import io.ma.managed.server.durable.ManagedAccess;
 import io.ma.managed.server.durable.ManagedProfile;
 import io.ma.managed.server.durable.ManagedProfileStore;
 import io.ma.managed.server.web.auth.JwtService;
@@ -65,6 +67,7 @@ class RemoteSessionsIntegrationTest {
     ManagedSessions sessions;
     String url, model;
     String harness = "spring-ai";
+    String admission = "active";
     static final String SID = "runtime-session";
 
     private Process start(String... command) throws Exception {
@@ -72,15 +75,15 @@ class RemoteSessionsIntegrationTest {
                 new ProcessBuilder(command)
                         .directory(root.toFile())
                         .redirectError(ProcessBuilder.Redirect.INHERIT);
-        proc.environment().put("SAA_PLATFORM_KEY", key);
-        proc.environment().put("SAA_TOKEN", token);
-        proc.environment().put("SAA_MODEL", "fixture");
-        proc.environment().put("SAA_STREAM", Boolean.toString("spring-ai".equals(harness)));
+        proc.environment().put("AGENTRT_PLATFORM_KEY", key);
+        proc.environment().put("AGENTRT_TOKEN", token);
+        proc.environment().put("AGENTRT_MODEL", "fixture");
+        proc.environment().put("AGENTRT_STREAM", Boolean.toString("spring-ai".equals(harness)));
         proc.environment().put("TEST_HARNESS", harness);
-        proc.environment().put("SAA_HARNESS", harness);
+        proc.environment().put("AGENTRT_HARNESS", harness);
         proc.environment().put("TEST_DATABASE", dir.resolve("runtime.db").toString());
         if (model != null) {
-            proc.environment().put("SAA_URL", url);
+            proc.environment().put("AGENTRT_URL", url);
             proc.environment().put("OPENAI_BASE_URL", model);
             proc.environment().put("OPENAI_API_KEY", "fixture");
         }
@@ -95,11 +98,8 @@ class RemoteSessionsIntegrationTest {
         var config =
                 new MockEnvironment()
                         .withProperty("MANAGED_AGENTS_RUNTIME_URL", url)
-                        .withProperty("MANAGED_AGENTS_RUNTIME_HARNESS", "spring-ai")
-                        .withProperty(
-                                "MANAGED_AGENTS_RUNTIME_HARNESSES",
-                                "spring-ai,agentscope,typescript,pi,codex")
-                        .withProperty("MANAGED_AGENTS_RUNTIME_KEY", key);
+                        .withProperty("MANAGED_AGENTS_RUNTIME_KEY", key)
+                        .withProperty("MANAGED_AGENTS_RUNTIME_ADMISSION", admission);
         bridge = new RemoteSessions(store, profiles, control, config);
         sessions =
                 new ManagedSessions(
@@ -175,7 +175,7 @@ class RemoteSessionsIntegrationTest {
 
     @Test
     @Timeout(90)
-    @EnabledIfEnvironmentVariable(named = "SAA_CODEX_BIN", matches = ".+")
+    @EnabledIfEnvironmentVariable(named = "AGENTRT_CODEX_BIN", matches = ".+")
     void codexWorkerResumesThroughSamePlatformContract() throws Exception {
         harness = "codex";
         oneAuthoritySurvivesRuntimeWorkerAndPlatformRestart();
@@ -192,6 +192,15 @@ class RemoteSessionsIntegrationTest {
         env.withProperty("MANAGED_AGENTS_RUNTIME_KEY", "short");
         assertThrows(
                 IllegalArgumentException.class, () -> new RemoteSessions(null, null, control, env));
+        env.withProperty("MANAGED_AGENTS_RUNTIME_KEY", key)
+                .withProperty("MANAGED_AGENTS_RUNTIME_HARNESSES", "typescript,pi");
+        assertThrows(
+                IllegalArgumentException.class, () -> new RemoteSessions(null, null, control, env));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        RemoteSessions.validatePublication(
+                                DurableJson.value(Map.of("harnessVersion", "latest"))));
     }
 
     @Test
@@ -203,6 +212,7 @@ class RemoteSessionsIntegrationTest {
             ObjectNode modelBinding = (ObjectNode) template.model().deepCopy();
             if ("codex".equals(harness)) modelBinding.put("api", "openai-responses");
             ObjectNode resolved = (ObjectNode) template.resolved().deepCopy();
+            resolved.put("personalExecution", "pi".equals(harness));
             ((ObjectNode) resolved.required("session")).put("agentId", "demo");
             ((ObjectNode) resolved.required("agentSnapshot"))
                     .put("harness", harness)
@@ -241,6 +251,27 @@ class RemoteSessionsIntegrationTest {
             profiles.admit(profile, policy);
             headers.setBearerAuth(jwt.generate("owner", "owner", List.of()));
             host(store, profiles);
+            boolean draining = !"pi".equals(harness);
+            if (draining) {
+                assertThrows(IllegalArgumentException.class, () -> bridge.bind(profile));
+                // An immutable binding saved before the managed engine cutover.
+                store.transaction(
+                        profile.session().key().storageKey(),
+                        tx -> {
+                            tx.put(
+                                    "platform:runtime-binding",
+                                    DurableJson.value(
+                                            Map.of(
+                                                    "harness",
+                                                    harness,
+                                                    "hands",
+                                                    "managed-tools",
+                                                    "resources",
+                                                    RuntimeDefinition.manifest(profile)
+                                                            .put("harness", harness))));
+                            return null;
+                        });
+            }
             var actor =
                     DurableJson.value(Map.of("user", "owner", "key_hash", "", "internal", false));
             var initial =
@@ -253,8 +284,13 @@ class RemoteSessionsIntegrationTest {
                                     policy,
                                     actor,
                                     DurableJson.value(Map.of("agentVersion", 1))));
-            assertEquals("saa.v1", initial.path("executionEngine").asText());
+            assertEquals("agentrt.v1", initial.path("executionEngine").asText());
             assertEquals(harness, initial.at("/executionResources/harness").asText());
+            if (draining) {
+                assertTrue(initial.at("/executionResources/harnessVersion").isMissingNode());
+            } else {
+                assertEquals("1.10.0", initial.at("/executionResources/harnessVersion").asText());
+            }
             assertThrows(
                     IllegalArgumentException.class,
                     () ->
@@ -273,6 +309,12 @@ class RemoteSessionsIntegrationTest {
                             .required("content")
                             .asText());
             var sessionKey = profile.session().key();
+            var capabilities =
+                    request("capabilities", "capabilities", Map.of()).required("commands");
+            for (String command : List.of("exportContext", "importContext", "placement"))
+                assertTrue(capabilities.toString().contains("\"" + command + "\""));
+            assertEquals(
+                    "pi".equals(harness), capabilities.toString().contains("configurePlacement"));
             var wrongUser = ((ObjectNode) actor.deepCopy()).put("user", "outsider");
             assertThrows(
                     SecurityException.class,
@@ -302,6 +344,36 @@ class RemoteSessionsIntegrationTest {
                                     Map.of(
                                             "input",
                                             Map.of("content", List.of(Map.of("type", "image"))))));
+            if (draining) {
+                // The old deployment reserved r1 but crashed before sending it to the Runtime.
+                var payload = DurableJson.value(input);
+                var run = DurableJson.hash(List.of(sessionKey, "r1"));
+                var caller = sessions.actor(sessionKey, headers);
+                var entry =
+                        DurableJson.value(
+                                new TurnAdmissions.Admission(
+                                        "r1",
+                                        RemoteSessions.textInput(payload.required("input")),
+                                        caller,
+                                        "owner",
+                                        100));
+                store.transaction(
+                        ManagedTasks.scope(sessionKey),
+                        tx -> {
+                            tx.put(
+                                    TurnAdmissions.commandPart("r1"),
+                                    DurableJson.value(
+                                            Map.of(
+                                                    "digest",
+                                                    DurableJson.hash(
+                                                            List.of("submit", payload, caller)),
+                                                    "operation",
+                                                    "submit")));
+                            tx.put(TurnAdmissions.RUN + run, entry);
+                            ManagedAccess.grant(tx, run, policy, entry);
+                            return null;
+                        });
+            }
             var turn = request("r1", "submit", input).required("runId").asText();
             assertEquals(turn, request("r1", "submit", input).path("runId").asText());
             assertThrows(
@@ -319,9 +391,24 @@ class RemoteSessionsIntegrationTest {
                             .at("/projection/interactions")
                             .fieldNames()
                             .next();
+            if (draining) {
+                var conflict =
+                        assertThrows(DurableException.class, () -> request("new", "submit", input));
+                assertEquals(DurableException.Code.CONFLICT, conflict.code());
+            }
             stop();
             assertThrows(DurableException.class, () -> request("r2", "submit", input));
+            admission = "drain";
             host(store, profiles);
+            var blocked =
+                    assertThrows(DurableException.class, () -> bridge.checkNewSession(profile));
+            assertEquals(DurableException.Code.UNAVAILABLE, blocked.code());
+            assertEquals(turn, request("r1", "submit", input).path("runId").asText());
+            var rejected =
+                    assertThrows(DurableException.class, () -> request("fresh", "submit", input));
+            assertEquals(
+                    draining ? DurableException.Code.CONFLICT : DurableException.Code.UNAVAILABLE,
+                    rejected.code());
             assertEquals(
                     turn,
                     request("read", "receipt", Map.of("requestId", "r1"))
@@ -438,6 +525,14 @@ class RemoteSessionsIntegrationTest {
             assertThrows(DurableException.class, () -> request("stale", "restore", restore));
             assertTrue(saved.get());
             assertEquals(turn, sessions.turns(sessionKey).get(0).turnId());
+            if (!draining) {
+                stop();
+                admission = "active";
+                host(store, profiles);
+                bridge.checkNewSession(profile);
+                assertEquals(turn, request("r1", "submit", input).path("runId").asText());
+                assertNotNull(request("fresh", "submit", input).required("runId"));
+            }
         }
     }
 }

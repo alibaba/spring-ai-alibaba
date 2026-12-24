@@ -40,6 +40,10 @@ Agent Service 创建并管理会话。`{"agent":"AGENT_ID"}` 选择当前发布�
 | `file.get`, `file.content`, `artifact.get`, `artifact.delete` | `id` |
 | `files`, `artifacts` | `after`, `limit`; response `{data,nextCursor}` |
 | `artifact.publish` | `fileId` |
+| `placement` | 登录的会话所有者可查看当前执行位置、修订号、支持切换的工具、在线设备和阻断条件。 |
+| `configurePlacement` | 在空闲的个人根会话传完整的 `tools` 映射、`harnessDevice` 或 null、`expectedPlacementRevision` 和 `confirmDevices`。仅具备交互权限的登录所有者可操作。 |
+| `exportContext` | 空闲私有会话的登录所有者可选择主线程最多 32 个成功的 `turnIds`，或指定 `limit`（默认 8），可另附 `summary` 和文本 `resources`。返回预览和摘要校验值。 |
+| `importContext` | 具备交互权限的登录所有者向新建私有会话提交 `context` 和 `confirmedDigest`，仅可导入一次。只带入选定文本，运行中任务和凭据保留在来源端。 |
 | `budget` | `{}` |
 | `budget.set` | `maxModelCalls`, `expectedRevision` |
 | `usage` | optional `runId` |
@@ -55,11 +59,15 @@ Agent Service 创建并管理会话。`{"agent":"AGENT_ID"}` 选择当前发布�
 
 归档拒绝新工作，删除先取消再清理 Sandbox，保留账本证据。确认审批只能回答当前待处理 interaction；已有确认回执可幂等重试。恢复要求空闲且定义版本相同；checkpoint 不撤销外部副作用。文件资源可独立管理，当前不支持在用户消息中通过 file_id 自动注入上传文件。
 
-Agent Service 在同一进程内通过一个 DurableRuntime 受理请求、运行 Harness、处理控制和订阅事件。客户端无需加载模型。控制回执是 Durable CommandReceipt，accepted 不代表
+Agent Service 负责请求授权并向独立 Durable Runtime 提交命令。受管 Pi Worker 认领 Turn 并调用模型。客户端无需持有模型密钥。控制回执是 Durable CommandReceipt，accepted 不代表
 已应用。审批由框架事务校验，不再保留平台先读后写或原始 interaction signal 接口。
 queued cancel 立即终态；活动任务取消仍需核实外部操作。关闭 SSE 不取消任务，流内 resync
 要求获取新快照并重连。事件 cursor 缺失表示从保留开头读，不能传空字符串。
 公开用户输入与控制消息记录 requestId/inputKind，响应还记录 interactionId。
+
+## 托管引擎
+
+发布和更新 Agent 时省略 `harness` 和 `harnessVersion`。控制面将受管 Pi 版本写入定义摘要，显式指定其他引擎或版本会返回 HTTP 400。读取 `GET /api/v1/agents/{agentId}/definition` 可查看已发布的引擎版本。会话的 `executionResources.harness` 和 `executionResources.harnessVersion` 表示实际绑定，升级前的记录可能没有版本号。排空中的历史会话可以继续原有审批和请求重试，提交新任务或派生会话返回 HTTP 409。全局暂停准入期间，新建会话和提交新任务返回 HTTP 503。对已受理请求，使用原请求体和原幂等键重试。
 
 ## 共享会话
 
@@ -99,6 +107,8 @@ queued cancel 立即终态；活动任务取消仍需核实外部操作。关闭
 ```
 
 角色数量为 1 至 8，名称匹配 `[a-z][a-z0-9_]{0,31}`。文件上限为 32 KiB。示例展示默认限制。一次委派的数量超过并行上限时整批失败。主任务与子任务共享模型调用额度和截止时间。`reviewSeconds` 控制批准后的等待时长，`approvalSeconds` 必须大于这个值。
+
+团队会话调用 `usage` 时指定 `runId`，统计该根 Turn 及其委派分支的模型请求次数。`teamAudit[].budget.used` 采用同一口径。已提交的回执重放不会重复计费，中断后重新发起的模型请求另占一次额度。只有平台能把子任务绑定到共享预算。
 
 通过根会话提交请求。除 `taskTree`、`respondTask`、`steerTask` 和 `cancelTask` 外，登录用户可按权限使用以下操作。
 

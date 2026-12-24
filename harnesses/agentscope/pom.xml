@@ -1,9 +1,9 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../runtime/pom.xml</relativePath></parent>
+  <parent><groupId>com.alibaba.agentrt</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../runtime/pom.xml</relativePath></parent>
   <artifactId>agentscope-adapter</artifactId>
   <dependencies>
-    <dependency><groupId>com.alibaba.cloud.ai.durable</groupId><artifactId>adapter-sdk</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.alibaba.agentrt</groupId><artifactId>adapter-sdk</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-core</artifactId><version>${agentscope.version}</version></dependency>
     <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-harness</artifactId><version>${agentscope.version}</version></dependency>
   </dependencies>

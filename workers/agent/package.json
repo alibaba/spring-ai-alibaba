@@ -1,5 +1,5 @@
 {
-  "name": "@saa/agent-worker",
+  "name": "@agentrt/agent-worker",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,14 +14,14 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/adapter-sdk": "workspace:*",
-    "@saa/ts-worker": "workspace:*",
-    "@saa/pi": "workspace:*",
-    "@saa/codex": "workspace:*",
-    "@saa/workspace": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/adapter-sdk": "workspace:*",
+    "@agentrt/ts-worker": "workspace:*",
+    "@agentrt/pi": "workspace:*",
+    "@agentrt/codex": "workspace:*",
+    "@agentrt/workspace": "workspace:*"
   },
   "bin": {
-    "saa-agent-worker": "dist/index.js"
+    "agentrt-agent-worker": "dist/index.js"
   }
 }

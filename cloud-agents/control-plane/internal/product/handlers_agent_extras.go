@@ -512,6 +512,9 @@ func (s *Server) cloneAgent(c *gin.Context) {
 			m["createdAt"] = now
 			m["updatedAt"] = now
 			m["forkOf"] = srcID
+			if m["harness"] != managedHarness || m["harnessVersion"] != managedHarnessVersion {
+				pinHarness(m)
+			}
 			snap = mustJSON(m)
 		}
 	}

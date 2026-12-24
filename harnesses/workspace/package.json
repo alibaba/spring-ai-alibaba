@@ -1,5 +1,5 @@
 {
-  "name": "@saa/workspace",
+  "name": "@agentrt/workspace",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@saa/protocol": "workspace:*",
-    "@saa/adapter-sdk": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/adapter-sdk": "workspace:*"
   }
 }

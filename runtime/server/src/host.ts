@@ -1,10 +1,15 @@
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { moveObject, s3 } from "@saa/storage";
+import { moveObject, s3 } from "@agentrt/storage";
 import { openAtStartup } from "./startup.js";
-import { DurableRuntime } from "@saa/core";
-import { JobConnector, type ConnectorConfig } from "@saa/connectors";
-import { parseStrict, type Definition } from "@saa/protocol";
+import {
+  projectDeviceWork,
+  acceptDeviceDecision,
+  validateDeviceCheckpoint,
+} from "@agentrt/pi/portable";
+import { DurableRuntime } from "@agentrt/core";
+import { JobConnector, type ConnectorConfig } from "@agentrt/connectors";
+import { parseStrict, type Definition } from "@agentrt/protocol";
 import { httpHost } from "./server.js";
 import { replaceCredentials, type Access } from "./auth.js";
 
@@ -20,33 +25,33 @@ export async function startRuntime(
   const config: RuntimeConfig =
     supplied ??
     parseStrict(
-      env.SAA_CONFIG_JSON ??
-        readFileSync(env.SAA_CONFIG ?? ".saa/config.json", "utf8"),
+      env.AGENTRT_CONFIG_JSON ??
+        readFileSync(env.AGENTRT_CONFIG ?? ".agentrt/config.json", "utf8"),
     );
-  if (env.SAA_LOCAL_JOB_URL)
+  if (env.AGENTRT_LOCAL_JOB_URL)
     for (const c of config.connectors ?? [])
       if (c.tenant === "local" && c.target === "ci")
-        c.url = env.SAA_LOCAL_JOB_URL;
+        c.url = env.AGENTRT_LOCAL_JOB_URL;
   if (!config.tokens || Object.keys(config.tokens).some((k) => k.length < 16))
     throw Error("Use unique tokens with at least 16 characters");
-  if (env.SAA_DELEGATION_KEY) config.delegationKey = env.SAA_DELEGATION_KEY;
+  if (env.AGENTRT_DELEGATION_KEY) config.delegationKey = env.AGENTRT_DELEGATION_KEY;
   if (config.delegationKey && config.delegationKey.length < 32)
     throw Error("Use at least 32 bytes for delegation");
-  if (env.SAA_PLATFORM_KEY) {
-    if (Buffer.byteLength(env.SAA_PLATFORM_KEY) < 32)
+  if (env.AGENTRT_PLATFORM_KEY) {
+    if (Buffer.byteLength(env.AGENTRT_PLATFORM_KEY) < 32)
       throw Error("Use at least 32 bytes for platform delegation");
-    config.platformKey = env.SAA_PLATFORM_KEY;
+    config.platformKey = env.AGENTRT_PLATFORM_KEY;
   }
-  if (!supplied && !env.SAA_CONFIG_JSON) {
+  if (!supplied && !env.AGENTRT_CONFIG_JSON) {
     process.on("SIGHUP", () => {
       try {
         const next = parseStrict(
-          readFileSync(env.SAA_CONFIG ?? ".saa/config.json", "utf8"),
+          readFileSync(env.AGENTRT_CONFIG ?? ".agentrt/config.json", "utf8"),
         );
         replaceCredentials(config, {
           tokens: next.tokens,
-          platformKey: env.SAA_PLATFORM_KEY || next.platformKey,
-          delegationKey: env.SAA_DELEGATION_KEY || next.delegationKey,
+          platformKey: env.AGENTRT_PLATFORM_KEY || next.platformKey,
+          delegationKey: env.AGENTRT_DELEGATION_KEY || next.delegationKey,
         });
       } catch {
         console.warn(
@@ -55,17 +60,25 @@ export async function startRuntime(
       }
     });
   }
-  const mode = env.SAA_MODE ?? "all";
+  const mode = env.AGENTRT_MODE ?? "all";
   if (mode !== "all" && mode !== "session" && mode !== "worker")
-    throw Error("Invalid SAA_MODE");
+    throw Error("Invalid AGENTRT_MODE");
   const objects = s3(env);
   const runtime = new DurableRuntime(
     await openAtStartup(env.DATABASE_URL),
     config.agents,
-    Number(env.SAA_LEASE_MS ?? 15000),
-    env.SAA_OUTBOX === "true",
+    Number(env.AGENTRT_LEASE_MS ?? 15000),
+    env.AGENTRT_OUTBOX === "true",
     objects,
   );
+  if (config.platformKey) {
+    runtime.deviceAdapters.set("pi", {
+      version: "1.10.0",
+      validate: validateDeviceCheckpoint,
+      project: projectDeviceWork,
+      accept: acceptDeviceDecision,
+    });
+  }
   const server = httpHost(runtime, config, mode, assets);
   const shutdown = new AbortController();
   let sweeping = false;
@@ -106,7 +119,7 @@ export async function startRuntime(
           new JobConnector(runtime, c).run(shutdown.signal),
         );
   const ready = once(server, "listening");
-  server.listen(Number(env.PORT ?? 8100), env.SAA_HOST ?? "127.0.0.1");
+  server.listen(Number(env.PORT ?? 8100), env.AGENTRT_HOST ?? "127.0.0.1");
   try {
     await ready;
   } catch (err) {

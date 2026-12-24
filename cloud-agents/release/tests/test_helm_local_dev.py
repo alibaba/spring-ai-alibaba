@@ -42,6 +42,8 @@ class DurableHelmTests(unittest.TestCase):
                 })
             if role == 'agent-service':
                 self.assertEqual(container['envFrom'], [{'secretRef': {'name':'service'}}])
+                self.assertEqual('pi', env['MANAGED_AGENTS_RUNTIME_HARNESS'])
+                self.assertEqual('pi', env['MANAGED_AGENTS_RUNTIME_HARNESSES'])
                 self.assertEqual('managed', env['MANAGED_DURABLE_MQ_NAMESPACE'])
                 self.assertEqual(container['ports'][0]['containerPort'], 8084)
                 self.assertIn('MANAGED_DURABLE_BRAIN_PARALLELISM', env)
@@ -56,6 +58,24 @@ class DurableHelmTests(unittest.TestCase):
         self.assertEqual(2, len(jobs))
         java_job = next(r for r in jobs if r['metadata']['name'].endswith('agent-service'))
         self.assertIn('-Dloader.main=io.ma.managed.server.durable.ManagedSchemaMain', java_job['spec']['template']['spec']['containers'][0]['command'])
+
+    def test_admission_can_pause_without_replacing_the_workers(self):
+        self.assertIn("managedAdmission", self.render("managedAdmission=offload", success=False))
+        resources = self.render("managedAdmission=drain")
+        service = next(r for r in resources if r['kind'] == 'Deployment' and r['metadata']['name'].endswith('agent-service'))
+        env = service['spec']['template']['spec']['containers'][0]['env']
+        self.assertEqual('drain', next(e['value'] for e in env if e['name']=='MANAGED_AGENTS_RUNTIME_ADMISSION'))
+
+    def test_managed_pi_has_its_own_token_and_no_harness_selection(self):
+        args = ['piWorker.enabled=true', 'piWorker.image=fixture/worker:1']
+        self.assertIn('dedicated Secret', self.render(*args, 'piWorker.existingSecret=service', success=False))
+        resources = self.render(*args, 'piWorker.existingSecret=pi')
+        worker = next(r for r in resources if r['kind'] == 'Deployment' and r['metadata']['name'].endswith('pi-worker'))
+        self.assertEqual(2, worker['spec']['replicas'])
+        container = worker['spec']['template']['spec']['containers'][0]
+        self.assertEqual([{'secretRef': {'name':'pi'}}], container['envFrom'])
+        self.assertIn("VERSION !== '1.10.0'", container['command'][-1])
+        self.assertEqual('pi', next(e['value'] for e in container['env'] if e['name']=='AGENTRT_HARNESSES'))
 
     def test_local_hands_requires_a_shared_retained_volume(self):
         resources = self.render('allowLocalEnvironment=true')
@@ -128,13 +148,19 @@ class DurableHelmTests(unittest.TestCase):
         self.assertNotIn('agent-harness-runtime', compose['services'])
         service = compose['services']['agent-service']['environment']
         for key in ('MANAGED_DURABLE_JDBC_URL', 'MANAGED_DURABLE_MQ_NAMESPACE',
-                    'MANAGED_MODEL_API_KEY', 'MANAGED_DURABLE_BRAIN_PARALLELISM'):
+                    'MANAGED_DURABLE_MODEL_BINDINGS', 'MANAGED_AGENTS_RUNTIME_KEY'):
             self.assertIn(key, service)
         for name, spec in compose['services'].items():
             env = spec.get('environment', {})
             self.assertNotIn('MANAGED_AGENTS_BRAIN_TOKEN', env)
-            if name != 'agent-service':
-                self.assertNotIn('MANAGED_MODEL_API_KEY', env)
+            self.assertNotIn('MANAGED_MODEL_API_KEY', env)
+        overlay = yaml.safe_load((CHART.parents[1] / 'deploy/runtime.yaml').read_text())['services']
+        self.assertIn('"harnesses":["pi"]', overlay['runtime']['environment']['AGENTRT_CONFIG_JSON'])
+        worker = overlay['agent-worker']
+        self.assertEqual(2, worker['deploy']['replicas'])
+        self.assertEqual('pi', worker['environment']['AGENTRT_HARNESSES'])
+        self.assertIn('MANAGED_MODEL_API_KEY', worker['environment']['OPENAI_API_KEY'])
+        self.assertIn("VERSION !== '1.10.0'", worker['command'][-1])
         self.assertEqual({'schema-control', 'schema-durable'}, {key for key in compose['services'] if key.startswith('schema-')})
 
 if __name__ == '__main__': unittest.main()

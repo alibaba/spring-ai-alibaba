@@ -9,7 +9,7 @@ import type {
   Meter,
   ToolRequest,
   Outcome,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 
 export interface Turn extends TurnView {
   expiresAt?: number;
@@ -32,6 +32,11 @@ export interface Turn extends TurnView {
   step: number;
   attempt: number;
   modelCalls: number;
+  taskBudget?: {
+    rootSessionId: string;
+    rootTurnId: string;
+    maxParallel: number;
+  };
   tokens?: { input: number; output: number };
   operation?: OperationRef;
   waitOperation?: OperationRef;
@@ -98,6 +103,8 @@ export interface Call extends ToolRequest {
   cancel?: boolean;
   outcome?: Outcome;
   interactionId?: string;
+  denied?: boolean;
+  deviceAdmitted?: boolean;
   reason?: string;
   output?: string;
   offset?: number;
@@ -128,6 +135,7 @@ export function visible(t: Turn): TurnView {
     createdAt,
     updatedAt,
     expiresAt,
+    ...(t.placement && { placement: t.placement }),
     revision: t.revision,
     messageId: t.messageId,
     inputRevision: t.inputRevision,
@@ -176,7 +184,11 @@ export function publicCall(c: Call) {
     reason,
     offset,
     cancel,
+    ...(c.denied && { denied: true }),
     operationId: c.executionId,
+    ...(c.binding.metadata?.deviceId && {
+      deviceId: c.binding.metadata.deviceId,
+    }),
     toolRecovery: toolRecovery(c),
     stepId: c.stepId,
     attemptId: c.attemptId,

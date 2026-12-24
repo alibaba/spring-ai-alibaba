@@ -1,6 +1,6 @@
 import { Ajv, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { canonical, check, type Data } from "@saa/protocol";
+import { canonical, check, type Data } from "@agentrt/protocol";
 
 // Definitions are frozen when the session is created. Do not coerce or mutate
 // a model decision during validation because approval refers to these exact args.

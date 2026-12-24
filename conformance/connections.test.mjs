@@ -11,9 +11,9 @@ import {
 } from "../sdk/agent/typescript/dist/node.js";
 
 test("CLI and ACP reuse the selected endpoint and isolate credentials by mode", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "saa-profiles-"));
+  const home = mkdtempSync(join(tmpdir(), "agentrt-profiles-"));
   const previous = process.env;
-  process.env = { SAA_HOME: home };
+  process.env = { AGENTRT_HOME: home };
   t.after(() => {
     process.env = previous;
     rmSync(home, { recursive: true, force: true });

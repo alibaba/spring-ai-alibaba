@@ -40,6 +40,10 @@ Agent Service creates and owns the Session. Use `{"agent":"AGENT_ID"}` for the c
 | `file.get`, `file.content`, `artifact.get`, `artifact.delete` | `id` |
 | `files`, `artifacts` | `after`, `limit`; response `{data,nextCursor}` |
 | `artifact.publish` | `fileId` |
+| `placement` | Signed-in owner. Returns a revision, current execution locations, eligible tools, online devices and blockers. |
+| `configurePlacement` | On an idle personal root session, send the complete `tools` map, `harnessDevice` or null, `expectedPlacementRevision` and `confirmDevices`. Requires the signed-in owner and interaction permission. |
+| `exportContext` | Signed-in owner of a private idle session. Select up to 32 completed main-thread `turnIds` or use `limit` (default 8). Optional `summary` and text `resources`. Returns a preview and digest. |
+| `importContext` | Signed-in owner with interaction permission. Send `context` and `confirmedDigest` to a fresh private session once. Carries selected text only. Active executions and credentials remain at the source. |
 | `budget` | `{}` |
 | `budget.set` | `maxModelCalls`, `expectedRevision` |
 | `usage` | optional `runId` |
@@ -57,13 +61,17 @@ their Durable event contracts.
 
 Archive prevents new work. Delete cancels work before Sandbox cleanup and retains ledger evidence. Approval requires a pending interaction; existing receipts may be retried. Restore requires an idle Session and matching definition version; it does not undo external effects. Uploaded files are independently managed resources; automatic file_id injection into user messages is not supported.
 
-Agent Service uses one embedded DurableRuntime for session admission, execution, queries, controls and subscriptions. Clients need no model configuration. Controls return Durable
+Agent Service authorizes requests and forwards commands to the independent Durable Runtime. Managed Pi Workers claim Turns and invoke the configured model. Clients need no model credentials. Controls return Durable
 CommandReceipt; accepted is not applied. The framework transaction validates responses;
 there is no platform read-before-write approval or raw interaction-signal path. Queued
 cancellation is immediately terminal; active cancellation still verifies external outcomes.
 SSE close never cancels work; midstream resync requires a fresh snapshot and reconnect.
 Omit the event cursor to read from the retained beginning; an empty string is invalid.
 Public input records requestId/inputKind; responses also record interactionId.
+
+## Managed engine
+
+Omit `harness` and `harnessVersion` on publication and update. Control Plane includes the managed Pi version in the definition digest. A request for another engine or version returns HTTP 400. Read the published engine from `GET /api/v1/agents/{agentId}/definition` and the actual session binding from `executionResources.harness` and `executionResources.harnessVersion`. Older records can lack a version. Draining sessions still accept approval replies and retries of admitted requests. New submissions and forks on an old binding return HTTP 409. During a deployment-wide admission pause, new sessions and submissions return HTTP 503. Retry accepted requests with the same idempotency key and body.
 
 ## Shared sessions
 
@@ -103,6 +111,8 @@ Create a session in the owner's personal namespace with `{"agent":"AGENT_ID","co
 ```
 
 Use 1–8 role names matching `[a-z][a-z0-9_]{0,31}`. The limit for the file is 32 KiB. The sample shows the default limits. An oversized batch of delegations fails. The root and its specialists share a model budget and deadline. `reviewSeconds` delays dispatch after approval. `approvalSeconds` must exceed this delay.
+
+A team `usage` request with `runId` counts model attempts across the root and its delegated Turns. `teamAudit[].budget.used` uses the same total. Replaying an acknowledged commit costs no attempt. A lost in-flight request that must be sent again consumes another attempt. Only the platform can attach a child to this budget.
 
 Send requests through the root session. In addition to `taskTree`, `respondTask`, `steerTask` and `cancelTask`, the following operations are available with a user login.
 

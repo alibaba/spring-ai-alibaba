@@ -1,5 +1,5 @@
 {
-  "name": "@saa/hands-sdk",
+  "name": "@agentrt/hands-sdk",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,7 +14,7 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/runtime-sdk": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/runtime-sdk": "workspace:*"
   }
 }

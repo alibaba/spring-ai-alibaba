@@ -1,3 +1,4 @@
+import { reserveAttempt } from "./task-budget.js";
 import { beginProgramStep } from "./program.js";
 import { publish } from "../shared/observable.js";
 import {
@@ -8,7 +9,7 @@ import {
   recordModel,
   applyOperation,
 } from "./operations.js";
-import { check, integer, id, obj, content, type Data } from "@saa/protocol";
+import { check, integer, id, obj, content, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { NEVER, uuid, conflict, type Thread } from "../shared/records.js";
 import { visible, publicCall, type Turn } from "./records.js";
@@ -110,6 +111,7 @@ export async function commit(c: Context, t: Turn, th: Thread, d: Data) {
           action: control.action,
           subject: control.subject,
           input: control.sourceTurnId ? undefined : control.input,
+          ...(control.sourceTurnId && { sourceTurnId: control.sourceTurnId }),
         },
         t,
       );
@@ -145,6 +147,13 @@ export async function commit(c: Context, t: Turn, th: Thread, d: Data) {
       }
       t.phase = "model";
       t.continueAfterModel = d.continueAfterModel === true;
+      // Service-side maintenance may consume private state. Only ordinary
+      // inference is portable, never auxiliary compaction or program steps.
+      if (t.placement?.harnessDevice)
+        t.modelWorker =
+          !t.continueAfterModel &&
+          !step &&
+          (!d.purpose || d.purpose === "inference");
       if (t.modelWorker) {
         t.attempt = 0;
         t.status = "queued";
@@ -152,6 +161,10 @@ export async function commit(c: Context, t: Turn, th: Thread, d: Data) {
         t.due = c.now;
         release(t);
       } else {
+        if (!(await reserveAttempt(c, t))) {
+          await finish(c, t, "failed", "Task model budget or deadline reached");
+          break;
+        }
         t.attempt = 1;
         t.modelCalls++;
       }

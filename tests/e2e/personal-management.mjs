@@ -13,8 +13,8 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { ManagedAgentClient as Client } from "../../sdk/agent/typescript/dist/index.js";
-const launcher = process.env.SAA_TEST_BUNDLE
-  ? resolve(process.env.SAA_TEST_BUNDLE, "run.py")
+const launcher = process.env.AGENTRT_TEST_BUNDLE
+  ? resolve(process.env.AGENTRT_TEST_BUNDLE, "run.py")
   : "tools/managed-native.sh";
 const compose = (...args) =>
   execFileSync(launcher, args, { encoding: "utf8", timeout: 15000 }).trim();
@@ -40,8 +40,8 @@ const username = "personal-" + crypto.randomUUID().slice(0, 8),
 const env = {
   PATH: process.env.PATH,
   HOME: process.env.HOME,
-  SAA_URL: url,
-  SAA_HOME: resolve(home),
+  AGENTRT_URL: url,
+  AGENTRT_HOME: resolve(home),
 };
 const cli = (...args) =>
   JSON.parse(
@@ -337,9 +337,9 @@ async function verifyManagement(c, token) {
       env: {
         ...env,
         JAVA_HOME: process.env.JAVA_HOME,
-        SAA_TOKEN: token,
-        SAA_NAMESPACE: c.space.name,
-        SAA_TENANT: c.space.tenant,
+        AGENTRT_TOKEN: token,
+        AGENTRT_NAMESPACE: c.space.name,
+        AGENTRT_TENANT: c.space.tenant,
       },
     },
   );

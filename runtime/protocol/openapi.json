@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Spring AI Alibaba Durable Runtime",
-    "version": "saa.v1"
+    "title": "Agent Runtime",
+    "version": "agentrt.v1"
   },
   "security": [
     {
@@ -25,7 +25,7 @@
         "type": "object",
         "properties": {
           "version": {
-            "const": "saa.v1"
+            "const": "agentrt.v1"
           },
           "data": {
             "type": "object",
@@ -81,7 +81,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -244,7 +244,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -394,7 +394,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -549,7 +549,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -706,7 +706,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -808,6 +808,39 @@
                         "$ref": "#/components/schemas/Identifier"
                       },
                       "expectedInputRevision": {},
+                      "expectedPlacementRevision": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "taskBudget": {
+                        "type": "object",
+                        "properties": {
+                          "rootSessionId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "rootTurnId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "maxModelCalls": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000
+                          },
+                          "maxParallel": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 64
+                          },
+                          "deadline": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "rootSessionId",
+                          "rootTurnId"
+                        ]
+                      },
                       "expectedAgentVersion": {
                         "$ref": "#/components/schemas/Identifier"
                       },
@@ -876,7 +909,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1032,7 +1065,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1187,7 +1220,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1355,7 +1388,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1524,7 +1557,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1680,7 +1713,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1835,7 +1868,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -1990,7 +2023,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2145,7 +2178,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2300,7 +2333,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2457,7 +2490,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2615,7 +2648,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2770,7 +2803,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -2925,7 +2958,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3091,7 +3124,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3249,7 +3282,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3260,7 +3293,12 @@
                       "requestId": {
                         "$ref": "#/components/schemas/Identifier"
                       },
-                      "turnIds": {},
+                      "turnIds": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Identifier"
+                        }
+                      },
                       "title": {},
                       "includeMessages": {},
                       "expectedRevision": {},
@@ -3407,7 +3445,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3562,7 +3600,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3720,7 +3758,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -3881,7 +3919,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4036,7 +4074,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4192,7 +4230,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4347,7 +4385,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4503,7 +4541,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4661,7 +4699,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4816,7 +4854,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -4966,6 +5004,1002 @@
         }
       }
     },
+    "/v1/session/exportContext": {
+      "post": {
+        "operationId": "session_exportContext",
+        "tags": [
+          "session"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "title": {},
+                      "includeMessages": {},
+                      "expectedRevision": {},
+                      "signalId": {},
+                      "previous": {},
+                      "reset": {},
+                      "jobId": {},
+                      "parentId": {},
+                      "status": {},
+                      "direction": {},
+                      "preview": {},
+                      "previewPosition": {},
+                      "handler": {},
+                      "agentId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "threadId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "cursor": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "business": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "limit": {},
+                      "after": {},
+                      "action": {
+                        "enum": [
+                          "steer",
+                          "inject",
+                          "edit",
+                          "withdraw",
+                          "withdrawSignal",
+                          "pause",
+                          "resume",
+                          "cancel",
+                          "signal",
+                          "approve",
+                          "respond"
+                        ]
+                      },
+                      "approved": {},
+                      "interactionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "result": {},
+                      "requestId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "private": {},
+                      "name": {
+                        "type": "string"
+                      },
+                      "base64": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      },
+                      "key": {},
+                      "value": {},
+                      "subject": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "role": {
+                        "enum": [
+                          "viewer",
+                          "editor",
+                          "approver",
+                          "revoke"
+                        ]
+                      },
+                      "sourceThreadId": {},
+                      "artifactId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sourceTurnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedInputRevision": {},
+                      "turnIds": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Identifier"
+                        }
+                      },
+                      "resources": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "$ref": "#/components/schemas/Identifier"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "text"
+                          ]
+                        }
+                      },
+                      "summary": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "sessionId"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session/importContext": {
+      "post": {
+        "operationId": "session_importContext",
+        "tags": [
+          "session"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "requestId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "context": {
+                        "type": "object",
+                        "properties": {
+                          "format": {
+                            "const": "agentrt.context.v1"
+                          },
+                          "source": {
+                            "type": "object",
+                            "properties": {
+                              "service": {
+                                "enum": [
+                                  "local",
+                                  "cloud"
+                                ]
+                              },
+                              "sessionId": {
+                                "$ref": "#/components/schemas/Identifier"
+                              },
+                              "sequence": {
+                                "type": "string",
+                                "pattern": "^[0-9]{1,20}$"
+                              },
+                              "agentId": {
+                                "$ref": "#/components/schemas/Identifier"
+                              },
+                              "version": {
+                                "$ref": "#/components/schemas/Identifier"
+                              },
+                              "harness": {
+                                "$ref": "#/components/schemas/Identifier"
+                              }
+                            },
+                            "required": [
+                              "service",
+                              "sessionId",
+                              "sequence",
+                              "agentId",
+                              "version",
+                              "harness"
+                            ]
+                          },
+                          "history": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "turnId": {
+                                  "$ref": "#/components/schemas/Identifier"
+                                },
+                                "input": {
+                                  "type": "string"
+                                },
+                                "output": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "turnId",
+                                "input",
+                                "output"
+                              ]
+                            }
+                          },
+                          "summary": {
+                            "type": "string"
+                          },
+                          "resources": {
+                            "type": "array",
+                            "maxItems": 16,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "$ref": "#/components/schemas/Identifier"
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "text"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "format",
+                          "source",
+                          "history"
+                        ]
+                      },
+                      "confirmedDigest": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "title": {},
+                      "includeMessages": {},
+                      "expectedRevision": {},
+                      "signalId": {},
+                      "previous": {},
+                      "reset": {},
+                      "jobId": {},
+                      "parentId": {},
+                      "status": {},
+                      "direction": {},
+                      "preview": {},
+                      "previewPosition": {},
+                      "handler": {},
+                      "agentId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "threadId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "cursor": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "business": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "limit": {},
+                      "after": {},
+                      "action": {
+                        "enum": [
+                          "steer",
+                          "inject",
+                          "edit",
+                          "withdraw",
+                          "withdrawSignal",
+                          "pause",
+                          "resume",
+                          "cancel",
+                          "signal",
+                          "approve",
+                          "respond"
+                        ]
+                      },
+                      "approved": {},
+                      "interactionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "result": {},
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "private": {},
+                      "name": {
+                        "type": "string"
+                      },
+                      "base64": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      },
+                      "key": {},
+                      "value": {},
+                      "subject": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "role": {
+                        "enum": [
+                          "viewer",
+                          "editor",
+                          "approver",
+                          "revoke"
+                        ]
+                      },
+                      "sourceThreadId": {},
+                      "artifactId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sourceTurnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedInputRevision": {}
+                    },
+                    "required": [
+                      "sessionId",
+                      "requestId",
+                      "context",
+                      "confirmedDigest"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session/placement": {
+      "post": {
+        "operationId": "session_placement",
+        "tags": [
+          "session"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "title": {},
+                      "includeMessages": {},
+                      "expectedRevision": {},
+                      "signalId": {},
+                      "previous": {},
+                      "reset": {},
+                      "jobId": {},
+                      "parentId": {},
+                      "status": {},
+                      "direction": {},
+                      "preview": {},
+                      "previewPosition": {},
+                      "handler": {},
+                      "agentId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "threadId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "cursor": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "business": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "limit": {},
+                      "after": {},
+                      "action": {
+                        "enum": [
+                          "steer",
+                          "inject",
+                          "edit",
+                          "withdraw",
+                          "withdrawSignal",
+                          "pause",
+                          "resume",
+                          "cancel",
+                          "signal",
+                          "approve",
+                          "respond"
+                        ]
+                      },
+                      "approved": {},
+                      "interactionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "result": {},
+                      "requestId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "private": {},
+                      "name": {
+                        "type": "string"
+                      },
+                      "base64": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      },
+                      "key": {},
+                      "value": {},
+                      "subject": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "role": {
+                        "enum": [
+                          "viewer",
+                          "editor",
+                          "approver",
+                          "revoke"
+                        ]
+                      },
+                      "sourceThreadId": {},
+                      "artifactId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sourceTurnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedInputRevision": {}
+                    },
+                    "required": [
+                      "sessionId"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session/configurePlacement": {
+      "post": {
+        "operationId": "session_configurePlacement",
+        "tags": [
+          "session"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "requestId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedPlacementRevision": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "harnessDevice": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "tools": {},
+                      "title": {},
+                      "includeMessages": {},
+                      "expectedRevision": {},
+                      "signalId": {},
+                      "previous": {},
+                      "reset": {},
+                      "jobId": {},
+                      "parentId": {},
+                      "status": {},
+                      "direction": {},
+                      "preview": {},
+                      "previewPosition": {},
+                      "handler": {},
+                      "agentId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "threadId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "cursor": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "business": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "limit": {},
+                      "after": {},
+                      "action": {
+                        "enum": [
+                          "steer",
+                          "inject",
+                          "edit",
+                          "withdraw",
+                          "withdrawSignal",
+                          "pause",
+                          "resume",
+                          "cancel",
+                          "signal",
+                          "approve",
+                          "respond"
+                        ]
+                      },
+                      "approved": {},
+                      "interactionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "result": {},
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "private": {},
+                      "name": {
+                        "type": "string"
+                      },
+                      "base64": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      },
+                      "key": {},
+                      "value": {},
+                      "subject": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "role": {
+                        "enum": [
+                          "viewer",
+                          "editor",
+                          "approver",
+                          "revoke"
+                        ]
+                      },
+                      "sourceThreadId": {},
+                      "artifactId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sourceTurnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedInputRevision": {},
+                      "confirmDevices": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "requestId",
+                      "expectedPlacementRevision",
+                      "harnessDevice",
+                      "tools"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session/device": {
+      "post": {
+        "operationId": "session_device",
+        "tags": [
+          "session"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "deviceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "channel": {
+                        "enum": [
+                          "heartbeat",
+                          "model",
+                          "hands"
+                        ]
+                      },
+                      "title": {},
+                      "includeMessages": {},
+                      "expectedRevision": {},
+                      "signalId": {},
+                      "previous": {},
+                      "reset": {},
+                      "jobId": {},
+                      "parentId": {},
+                      "status": {},
+                      "direction": {},
+                      "preview": {},
+                      "previewPosition": {},
+                      "handler": {},
+                      "agentId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "threadId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "cursor": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "business": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "limit": {},
+                      "after": {},
+                      "action": {
+                        "enum": [
+                          "steer",
+                          "inject",
+                          "edit",
+                          "withdraw",
+                          "withdrawSignal",
+                          "pause",
+                          "resume",
+                          "cancel",
+                          "signal",
+                          "approve",
+                          "respond"
+                        ]
+                      },
+                      "approved": {},
+                      "interactionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "result": {},
+                      "requestId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "private": {},
+                      "name": {
+                        "type": "string"
+                      },
+                      "base64": {
+                        "type": "string",
+                        "contentEncoding": "base64"
+                      },
+                      "key": {},
+                      "value": {},
+                      "subject": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "role": {
+                        "enum": [
+                          "viewer",
+                          "editor",
+                          "approver",
+                          "revoke"
+                        ]
+                      },
+                      "sourceThreadId": {},
+                      "artifactId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sourceTurnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "expectedInputRevision": {},
+                      "method": {
+                        "type": "string"
+                      },
+                      "workspace": {},
+                      "manifest": {},
+                      "stateVersion": {},
+                      "harnessVersion": {},
+                      "harness": {},
+                      "modelEndpoint": {},
+                      "tools": {},
+                      "placementRevision": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "usage": {},
+                      "operation": {
+                        "type": "object",
+                        "properties": {
+                          "operationId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "stepId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "attemptId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          }
+                        },
+                        "required": [
+                          "operationId",
+                          "stepId"
+                        ]
+                      },
+                      "epoch": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "admit": {
+                        "type": "boolean"
+                      },
+                      "iteration": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "decision": {},
+                      "text": {},
+                      "kind": {},
+                      "receiptId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "commitId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "retry": {},
+                      "executionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "deviceId",
+                      "channel"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/worker/claim": {
       "post": {
         "operationId": "worker_claim",
@@ -4980,7 +6014,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -5083,6 +6117,9 @@
                       },
                       "agentId": {
                         "$ref": "#/components/schemas/Identifier"
+                      },
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
                       }
                     },
                     "required": [
@@ -5138,7 +6175,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -5317,7 +6354,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -5520,7 +6557,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -5700,7 +6737,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -5852,7 +6889,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6044,7 +7081,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6224,7 +7261,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6308,7 +7345,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6405,7 +7442,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6483,7 +7520,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6571,7 +7608,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6667,7 +7704,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6756,7 +7793,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6840,7 +7877,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6918,7 +7955,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -6992,7 +8029,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7054,7 +8091,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7125,7 +8162,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7194,7 +8231,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7256,7 +8293,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7325,7 +8362,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7396,7 +8433,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7463,7 +8500,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7537,7 +8574,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7599,7 +8636,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",
@@ -7668,7 +8705,7 @@
                 "type": "object",
                 "properties": {
                   "version": {
-                    "const": "saa.v1"
+                    "const": "agentrt.v1"
                   },
                   "data": {
                     "type": "object",

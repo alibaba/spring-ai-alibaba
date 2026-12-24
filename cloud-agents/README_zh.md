@@ -1,8 +1,8 @@
-# Managed Agents
+# Cloud Agents（Managed Agents）
 
 [统一客户端](../README.md#客户端与-sdk) 通过 Gateway 接入。访问 `/chat.html` 可使用与本地 App Server 相同的 Web Chat，`/personal` 提供平台专有的个人和团队功能。
 
-Managed Agents 管理 Agent 发布、资源、授权和会话。独立 Durable Runtime 负责执行调度、持久状态与恢复。
+Cloud Agents 管理业务 Agent 的发布、资源、授权和会话。平台统一运行 Pi，多个同构副本通过 Durable Runtime 认领任务。发布者配置模型、指令、Skill、工具和权限，无需部署或选择 Harness。
 
 [Gateway](gateway/) 为所有客户端提供统一入口。控制台、管理 API 和 Webhook 由 Control Plane 处理，`/v1/sessions` 及其子路径（含 SSE）由 Gateway 直接路由到 Agent Service。前端源码在 [control-plane/console/](control-plane/console/)，构建产物由同一个 Go 服务托管。应用可以通过 [Java SDK](../sdk/agent/java/README_zh.md) 或 [TypeScript SDK](../sdk/agent/typescript/) 接入。
 
@@ -15,7 +15,7 @@ Agent Service 负责创建和管理会话、执行 Turn、推送事件。版本�
 - [API 参考](docs/api-reference.md)
 - [部署](deploy/README.md)
 
-Agent Service 的 `platform` 包处理平台业务，`execution.remote` 负责签名调用 Runtime 和转换执行结果。Agent Worker 运行 Harness，Tool Worker 认领并执行工具。RocketMQ 传递权限、资源和会话索引变更。
+Agent Service 的 `platform` 包处理平台业务，`execution.remote` 负责签名调用 Runtime 和转换执行结果。Agent Worker 运行受管 Pi，Tool Worker 认领并执行工具。RocketMQ 传递权限、资源和会话索引变更。
 
 ## 包名与升级
 

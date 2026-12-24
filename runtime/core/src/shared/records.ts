@@ -4,13 +4,21 @@ import {
   integer,
   type Data,
   type Definition,
-} from "@saa/protocol";
+  type ExecutionPlacement,
+} from "@agentrt/protocol";
 import { createHash, randomUUID } from "node:crypto";
 
 export const NEVER = Number.MAX_SAFE_INTEGER;
 export const uuid = () => randomUUID();
 export const hash = (d: unknown) =>
   createHash("sha256").update(canonical(d)).digest("hex");
+export const peerSubject = (sk: [string, string], owner: string) =>
+  "peer:" + hash([...sk, owner]);
+export const deviceTarget = (
+  sk: [string, string],
+  owner: string,
+  device: string,
+) => "personal:" + hash([...sk, owner, device]);
 export function conflict(
   v: unknown,
   message = "conflicting submission",
@@ -34,6 +42,9 @@ export interface Session {
   closed: boolean;
   fingerprint: string;
   grant?: { generation: number; allowed: boolean; until: number };
+  placement?: ExecutionPlacement;
+  imported?: import("@agentrt/protocol").TransferPreview;
+  peerBindings?: Record<string, string>;
   devices?: Record<string, string>;
   manifests?: Record<string, string>;
 }

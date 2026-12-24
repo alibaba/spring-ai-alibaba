@@ -38,6 +38,7 @@ func (s *Server) registerAgents(r gin.IRouter) {
 }
 
 type agentCreateReq struct {
+	ManagedEngine
 	ID            string  `json:"id"`
 	Name          string  `json:"name"`
 	Description   string  `json:"description"`
@@ -197,6 +198,10 @@ func (s *Server) createAgent(c *gin.Context) {
 	var req agentCreateReq
 	if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
 		writeTextErr(c, http.StatusBadRequest, "name required")
+		return
+	}
+	if err := req.ValidateEngine(); err != nil {
+		writeTextErr(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	owner := currentResourceOwner(c)
@@ -380,6 +385,7 @@ func (s *Server) agentSnapshot(ctx context.Context, owner, id, name, desc, syste
 		out["workspaceBinding"] = binding
 	}
 	out["definitionDigest"] = contentDigest(map[string]any{"system": system, "model": model, "maxIters": maxIters, "tools": tools, "mcpServers": mcp, "skills": skills, "multiagent": multi, "files": files, "workspaceId": workspaceID, "workspaceVersion": workspaceVersion, "defaultEnvironmentId": defaultEnv, "defaultVaultIds": defaultVault, "defaultMemoryStoreIds": defaultMem})
+	pinHarness(out)
 	return out, nil
 }
 
@@ -402,6 +408,10 @@ func (s *Server) updateAgent(c *gin.Context) {
 	var req agentCreateReq
 	if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
 		writeTextErr(c, http.StatusBadRequest, "name required")
+		return
+	}
+	if err := req.ValidateEngine(); err != nil {
+		writeTextErr(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	owner := currentResourceOwner(c)

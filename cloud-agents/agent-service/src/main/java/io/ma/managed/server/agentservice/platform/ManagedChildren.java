@@ -260,6 +260,30 @@ public final class ManagedChildren implements Executor {
         }
     }
 
+    // Unlike cancel(), verification cannot admit a missing child, schedule a job
+    // or load tool arguments after the caller has lost execution authority.
+    Optional<SessionKey> cancellationTarget(SessionKey parent, String run, String executionId) {
+        return records.snapshot(
+                ManagedTasks.scope(parent),
+                tx -> {
+                    var link = tx.get("platform:child:" + DurableJson.hash(executionId));
+                    if (link == null) return Optional.empty();
+                    var child = DurableJson.convert(link, SessionKey.class);
+                    var record = tx.get(ManagedTasks.edgePart(child));
+                    if (record == null) return Optional.empty();
+                    var edge = DurableJson.convert(record, ManagedTasks.Edge.class);
+                    if (edge.detached()
+                            || !parent.equals(edge.parent())
+                            || !child.equals(edge.child())
+                            || !parent.namespace().equals(child.namespace())
+                            || !run.equals(edge.parentRunId())
+                            || !executionId.equals(edge.executionId())) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(child);
+                });
+    }
+
     static SessionKey childSession(ExecutionRequest request) {
         return new SessionKey(
                 request.session().namespace(),

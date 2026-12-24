@@ -1,5 +1,6 @@
+import { deviceTarget } from "../shared/records.js";
 import { recordModel, applyOperation } from "./operations.js";
-import { check, id, obj, type Data } from "@saa/protocol";
+import { check, id, obj, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { NEVER, uuid, conflict, type Thread } from "../shared/records.js";
 import { publicCall, type Turn, type Call } from "./records.js";
@@ -87,6 +88,14 @@ export async function dispatch(
     Array.isArray(calls) && calls.length > 0 && calls.length <= 64,
     "invalid tool batch",
   );
+  // Reject the batch before publishing any branch. A partial launch can
+  // otherwise strand a sibling waiting for a human approval.
+  if (t.taskBudget && calls.filter((call) => th.definition.tools.some(
+      (tool) => tool.name === call.name && tool.metadata?.childTask === true,
+    )).length > t.taskBudget.maxParallel) {
+    await finish(c, t, "failed", "Task parallelism reached");
+    return;
+  }
   t.pending = [];
   t.phase = "tools";
   release(t);
@@ -95,8 +104,11 @@ export async function dispatch(
       args = obj(raw.args);
     const registered = th.definition.tools.find((tool) => tool.name === name);
     check(registered, "unregistered tool");
-    const binding =
-      registered.route === "hands" && c.session.devices?.[name]
+    const deviceId = t.placement?.tools[name];
+    const binding = deviceId && Object.hasOwn(t.placement!.tools, name)
+      ? { ...registered, route: "hands" as const, target: deviceTarget(c.sk,c.session.owner, deviceId),
+          approval: true, metadata: { deviceId }, credentialRef: undefined, completionSubject: undefined }
+      : registered.route === "hands" && c.session.devices?.[name]
         ? {
             ...registered,
             target: c.session.devices[name],
@@ -116,6 +128,7 @@ export async function dispatch(
       name,
       args,
       binding,
+      ...(binding.target?.startsWith("personal:") && {deviceAdmitted:false}),
       iteration: 0,
       status: binding.approval ? "approval" : "pending",
       deadline: 0,

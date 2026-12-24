@@ -1,5 +1,5 @@
 {
-  "name": "spring-ai-alibaba",
+  "name": "agent-runtime",
   "private": true,
   "type": "module",
   "version": "0.1.0",
@@ -16,6 +16,7 @@
     "start:local": "node clients/cli/dist/index.js serve"
   },
   "devDependencies": {
+    "@agentrt/agent-sdk": "workspace:*",
     "@types/node": "^22.15.0",
     "prettier": "^3.5.3",
     "typescript": "~5.9.3",

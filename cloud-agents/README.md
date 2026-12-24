@@ -1,8 +1,8 @@
-# Managed Agents
+# Cloud Agents (Managed Agents)
 
 The [shared clients](../README.md#客户端与-sdk) connect through the Gateway. Open `/chat.html` for the same Web Chat served by the local App Server, or `/personal` for additional personal and team features.
 
-Managed Agents owns publishing, resources, authorization and sessions. An independent Durable Runtime schedules execution and persists recovery state.
+Cloud Agents manages publishing, resources, permissions and sessions. Identical Pi replicas claim work from Durable Runtime. Publishers configure models, instructions, skills, tools and permissions. The platform supplies the Harness.
 
 [Gateway](gateway/) provides one endpoint for all clients. It routes the console, management APIs and webhooks to Control Plane and sends `/v1/sessions` and its subpaths, including SSE, directly to Agent Service. The [frontend](control-plane/console/) is built into the same Go service image. Applications can connect through the [Java SDK](../sdk/agent/java/README.md) or the [TypeScript SDK](../sdk/agent/typescript/).
 
@@ -15,7 +15,7 @@ The [console](http://127.0.0.1:18080/) and [Personal Agent](http://127.0.0.1:180
 - [API reference](docs/api-reference.en.md)
 - [Deployment](deploy/README.en.md)
 
-Agent Service keeps business logic in `platform` and signed Runtime calls and projections in `execution.remote`. Agent Worker runs the Harness. Tool Worker claims tool calls from Runtime. RocketMQ delivers authorization, resource and session index changes.
+Agent Service keeps business logic in `platform` and signed Runtime calls and projections in `execution.remote`. Agent Worker runs managed Pi. Tool Worker claims tool calls from Runtime. RocketMQ delivers authorization, resource and session index changes.
 
 ## Package names and upgrades
 

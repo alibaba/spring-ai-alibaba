@@ -1,4 +1,5 @@
-import { AgentSession } from "@saa/agent-sdk";
+import { AgentSession } from "@agentrt/agent-sdk";
+import { sessionBookmarks } from "@agentrt/agent-sdk/node";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 
@@ -6,6 +7,8 @@ type Options = {
   request?: string;
   thread?: string;
   cursor?: string;
+  subscriber?: string;
+  revision?: string;
   json?: boolean;
   follow?: boolean;
 };
@@ -67,6 +70,7 @@ export async function runSession(
     const receipt = await session.submit(input, {
       requestId,
       threadId: v.thread,
+      ...(v.revision && { expectedPlacementRevision: Number(v.revision) }),
     });
     print({ sessionId: session.sessionId, ...receipt });
     if (follow) await watch(receipt.turnId);
@@ -76,6 +80,17 @@ export async function runSession(
     return val;
   };
   switch (command) {
+    case "reference":
+      print(session.reference(v.thread));
+      break;
+    case "follow":
+      await session.follow(
+        required(args[0], "subscription name"),
+        sessionBookmarks,
+        async (change) => print(change),
+        { threadId: v.thread, preview: !v.json },
+      );
+      break;
     case "watch":
       await watch();
       break;

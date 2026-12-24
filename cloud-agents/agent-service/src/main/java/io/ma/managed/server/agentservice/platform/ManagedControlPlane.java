@@ -167,6 +167,17 @@ public final class ManagedControlPlane {
                         .build());
     }
 
+    String verifyExecutionDevice(String owner, String digest) {
+        return call(request("/api/internal/verify-execution-device")
+                        .header("X-Managed-Agents-Internal-User", owner)
+                        .POST(
+                                HttpRequest.BodyPublishers.ofString(
+                                        DurableJson.value(Map.of("digest", digest)).toString()))
+                        .build())
+                .required("deviceId")
+                .asText();
+    }
+
     public JsonNode device(String owner, JsonNode input) {
         return call(
                 request("/api/internal/durable-device")

@@ -45,23 +45,40 @@ public final class RuntimeProjection {
                         .put("cancellationRequested", "CANCELLING".equals(status));
         view.putObject("thread").put("threadId", turn.path("threadId").asText("main"));
         for (String key :
-                List.of("operations", "steps", "remaining", "tokens", "modelCalls", "recovery"))
-            if (turn.has(key)) view.set(key, turn.get(key));
+                List.of(
+                        "operations",
+                        "steps",
+                        "remaining",
+                        "tokens",
+                        "modelCalls",
+                        "recovery",
+                        "placement")) if (turn.has(key)) view.set(key, turn.get(key));
+        // Runtime finishes a failed Turn with a diagnostic in output and clears its
+        // waiting reason. Managed clients read TurnView.error for failed child tasks.
+        if ("FAILED".equals(status)) {
+            var error = turn.path("reason").asText("");
+            if (error.isBlank()) error = turn.path("output").asText("");
+            view.put("error", error.isBlank() ? "Turn failed" : error);
+            return view;
+        }
         if (turn.hasNonNull("output"))
             view.putObject("output")
                     .putArray("content")
                     .addObject()
                     .put("type", "text")
                     .set("text", turn.get("output"));
-        if (turn.hasNonNull("reason")) {
-            if ("FAILED".equals(status)) view.set("error", turn.get("reason"));
-            else view.putObject("waiting").set("key", turn.get("reason"));
-        }
+        if (turn.hasNonNull("reason")) view.putObject("waiting").set("key", turn.get("reason"));
         return view;
+    }
+
+    private static boolean denied(JsonNode tool) {
+        return "failed".equals(tool.path("status").asText()) && tool.path("denied").asBoolean();
     }
 
     public static ObjectNode snapshot(JsonNode snapshot) {
         var view = object();
+        for (String field : List.of("origin", "placement"))
+            if (snapshot.has(field)) view.set(field, snapshot.get(field));
         view.set("cursor", snapshot.required("cursor"));
         view.set("sequence", snapshot.required("sequence"));
         view.putObject("session").set("sessionId", snapshot.required("sessionId"));
@@ -84,15 +101,30 @@ public final class RuntimeProjection {
                     .put("type", "text")
                     .set("text", m.required("text"));
         }
+        for (var input : snapshot.path("pendingInputs")) {
+            String id = "pending:" + input.required("requestId").asText();
+            var entry =
+                    messages.putObject(id)
+                            .put("messageId", id)
+                            .put("role", "user")
+                            .put("inputKind", input.path("action").asText("steer"))
+                            .put("complete", false)
+                            .put("runId", input.required("turnId").asText())
+                            .put("turnId", input.required("turnId").asText());
+            entry.set("sequence", snapshot.required("sequence"));
+            entry.set("requestId", input.required("requestId"));
+            entry.set("text", input.required("input"));
+        }
         var tools = projection.putObject("tools");
         for (var tool : snapshot.required("tools")) {
             String id = tool.required("executionId").asText();
+            var data = denied(tool) ? ((ObjectNode) tool.deepCopy()).put("status", "denied") : tool;
             tools.putObject(id)
                     .put("eventId", id)
                     .put("sequence", snapshot.required("sequence").asText())
-                    .put("type", "tool." + tool.required("status").asText())
+                    .put("type", "tool." + data.required("status").asText())
                     .put("runId", tool.required("turnId").asText())
-                    .set("data", tool);
+                    .set("data", data);
         }
         var threads = projection.putObject("threads");
         for (var thread : snapshot.required("threads"))
@@ -111,6 +143,8 @@ public final class RuntimeProjection {
                     .putObject("call")
                     .put("name", item.required("name").asText())
                     .set("arguments", item.path("args"));
+            if (item.has("deviceId"))
+                ((ObjectNode) interactions.get(id)).set("deviceId", item.get("deviceId"));
         }
         return view;
     }
@@ -126,6 +160,10 @@ public final class RuntimeProjection {
             if (original.has("turnId")) event.set("runId", original.get("turnId"));
             String type = event.path("type").asText();
             if (type.startsWith("turn.")) event.put("type", "run." + type.substring(5));
+            if ("tool.failed".equals(type) && denied(event.path("data"))) {
+                event.put("type", "tool.denied");
+                ((ObjectNode) event.get("data")).put("status", "denied");
+            }
             items.add(event);
         }
         if (page.hasNonNull("previewPosition")) {

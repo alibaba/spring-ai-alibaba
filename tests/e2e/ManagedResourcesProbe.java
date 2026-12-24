@@ -10,16 +10,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import io.ma.managed.client.ServiceClient;
+import com.alibaba.agentrt.client.ServiceClient;
 import java.util.UUID;
 
 /** Verify the real Java wire format against the identity and workspace published from Web Chat. */
 public class ManagedResourcesProbe {
     public static void main(String[] args) throws Exception {
-        var service = ServiceClient.builder(System.getenv("SAA_URL"))
-                .apiToken(System.getenv("SAA_TOKEN"))
-                .tenant(System.getenv("SAA_TENANT"))
-                .namespace(System.getenv("SAA_NAMESPACE"))
+        var service = ServiceClient.builder(System.getenv("AGENTRT_URL"))
+                .apiToken(System.getenv("AGENTRT_TOKEN"))
+                .tenant(System.getenv("AGENTRT_TENANT"))
+                .namespace(System.getenv("AGENTRT_NAMESPACE"))
                 .build();
         var resources = service.managedResources();
         var agent = resources.ensurePersonalAgent("Must not reset", "default", UUID.randomUUID().toString());

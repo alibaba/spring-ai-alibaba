@@ -2,11 +2,11 @@ import {
   AgentWorker,
   type Handler,
   type WorkerTransport,
-} from "@saa/adapter-sdk";
-import { adapter, type ModelOptions } from "@saa/ts-worker/adapter";
-import { check } from "@saa/protocol";
+} from "@agentrt/adapter-sdk";
+import { adapter, type ModelOptions } from "@agentrt/ts-worker/adapter";
+import { check } from "@agentrt/protocol";
 
-import { workspace, codingTools } from "@saa/workspace";
+import { workspace, codingTools } from "@agentrt/workspace";
 export type AppModel = ModelOptions & { workspace?: string; shell?: boolean };
 export type Mode = "embedded" | "subprocess" | "remote";
 export type Pool = {
@@ -57,9 +57,9 @@ export async function createHandler(
     native = (await codingTools(config.workspace, !!config.shell)).wrap(native);
   if (harness === "typescript") return native;
   if (harness === "pi")
-    return (await import("@saa/pi")).piAdapter(config, native);
+    return (await import("@agentrt/pi")).piAdapter(config, native);
   if (harness === "codex")
-    return (await import("@saa/codex")).codexAdapter(config, native);
+    return (await import("@agentrt/codex")).codexAdapter(config, native);
   throw Error("Unknown TypeScript Worker harness");
 }
 
@@ -68,21 +68,21 @@ export function modelConfig(
   url: string,
   token: string,
 ): AppModel {
-  const proxy = env.SAA_MODEL_PROXY === "true";
+  const proxy = env.AGENTRT_MODEL_PROXY === "true";
   const baseURL = proxy ? url + "/v1" : env.OPENAI_BASE_URL;
   check(
     baseURL && /^https?:\/\//.test(baseURL),
-    "Set OPENAI_BASE_URL or SAA_MODEL_PROXY",
+    "Set OPENAI_BASE_URL or AGENTRT_MODEL_PROXY",
   );
-  check(env.SAA_MODEL, "Set SAA_MODEL");
+  check(env.AGENTRT_MODEL, "Set AGENTRT_MODEL");
   return {
     baseURL,
-    workspace: env.SAA_WORKSPACE ? workspace(env.SAA_WORKSPACE) : undefined,
-    shell: env.SAA_ALLOW_SHELL === "true",
-    model: env.SAA_MODEL,
+    workspace: env.AGENTRT_WORKSPACE ? workspace(env.AGENTRT_WORKSPACE) : undefined,
+    shell: env.AGENTRT_ALLOW_SHELL === "true",
+    model: env.AGENTRT_MODEL,
     proxy,
     apiKey: proxy ? token : (env.OPENAI_API_KEY ?? "local"),
-    stream: env.SAA_STREAM !== "false",
+    stream: env.AGENTRT_STREAM !== "false",
   };
 }
 

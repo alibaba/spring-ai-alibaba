@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { HandsWorker, type Tool } from "@saa/hands-sdk";
-import { id, parseStrict, check } from "@saa/protocol";
+import { HandsWorker, type Tool } from "@agentrt/hands-sdk";
+import { id, parseStrict, check } from "@agentrt/protocol";
 import { files, sandbox, mcp } from "./plugins.js";
 
 const cfg = parseStrict(
-  readFileSync(process.env.SAA_HANDS_CONFIG ?? ".saa/hands.json", "utf8"),
+  readFileSync(process.env.AGENTRT_HANDS_CONFIG ?? ".agentrt/hands.json", "utf8"),
 );
 const root = realpathSync(cfg.root);
-const state = resolve(cfg.state ?? ".saa/device");
+const state = resolve(cfg.state ?? ".agentrt/device");
 check(
   !state.startsWith(root + "/") && root !== "/" && state !== root,
   "Use a dedicated workspace outside the device database",
@@ -35,9 +35,9 @@ for (const [name, plugin] of Object.entries<any>(cfg.tools)) {
   }
 }
 const worker = new HandsWorker({
-  endpoint: cfg.endpoint ?? process.env.SAA_URL ?? "http://127.0.0.1:8100",
+  endpoint: cfg.endpoint ?? process.env.AGENTRT_URL ?? "http://127.0.0.1:8100",
   token: () =>
-    process.env.SAA_HANDS_TOKEN ?? readFileSync(cfg.tokenFile, "utf8").trim(),
+    process.env.AGENTRT_HANDS_TOKEN ?? readFileSync(cfg.tokenFile, "utf8").trim(),
   workspace: id(cfg.workspace),
   manifest: cfg.manifest,
   tools,

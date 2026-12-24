@@ -9,11 +9,11 @@ import { spawnSync } from "node:child_process";
 import { lab, completed, until, port, address } from "../e2e/lab.mjs";
 import { AgentClient } from "../../../sdk/agent/runtime-ts/dist/index.js";
 
-const binary = process.env.SAA_CODEX_BIN ?? "codex";
+const binary = process.env.AGENTRT_CODEX_BIN ?? "codex";
 const installed = spawnSync(binary, ["--version"]).status === 0;
 test(
   "Codex Rust app-server calls an approved Durable tool and consumes result after restart",
-  { skip: !installed && !process.env.SAA_CODEX_BIN, timeout: 60000 },
+  { skip: !installed && !process.env.AGENTRT_CODEX_BIN, timeout: 60000 },
   async (t) => {
     const l = lab(t),
       user = crypto.randomUUID(),
@@ -83,11 +83,11 @@ test(
         "node",
         ["clients/cli/dist/index.js", "server", "--harness", "codex"],
         {
-          SAA_CONFIG_JSON: JSON.stringify(config),
-          SAA_APP_HOME: l.dir,
-          SAA_LOCAL_PORT: String(api),
-          SAA_WORKER_TOKEN: worker,
-          SAA_MODEL: "gpt-5.4",
+          AGENTRT_CONFIG_JSON: JSON.stringify(config),
+          AGENTRT_APP_HOME: l.dir,
+          AGENTRT_LOCAL_PORT: String(api),
+          AGENTRT_WORKER_TOKEN: worker,
+          AGENTRT_MODEL: "gpt-5.4",
           OPENAI_BASE_URL: address(backend.address().port) + "/v1",
           OPENAI_API_KEY: "fake-local",
         },
@@ -129,14 +129,14 @@ test(
 
 test(
   "Codex demo uses the built-in connector without an installed JVM",
-  { skip: !installed && !process.env.SAA_CODEX_BIN, timeout: 36000 },
+  { skip: !installed && !process.env.AGENTRT_CODEX_BIN, timeout: 36000 },
   async (t) => {
     const l = lab(t),
       api = await port();
     const host = l.host(
       "node",
       ["clients/cli/dist/index.js", "serve", "--harness", "codex"],
-      { SAA_LOCAL_PORT: String(api), SAA_APP_HOME: l.dir },
+      { AGENTRT_LOCAL_PORT: String(api), AGENTRT_APP_HOME: l.dir },
     );
     await until(
       () => host.logs.includes("Runtime http") || host.exitCode !== null,
@@ -144,7 +144,7 @@ test(
     assert.equal(host.exitCode, null, host.logs);
     const client = new AgentClient(
       address(api),
-      parseEnv(readFileSync(l.dir + "/local.env", "utf8")).SAA_TOKEN,
+      parseEnv(readFileSync(l.dir + "/local.env", "utf8")).AGENTRT_TOKEN,
     );
     const s = await client.createSession({ agentId: "default" });
     const { turnId } = await s.submit("build");

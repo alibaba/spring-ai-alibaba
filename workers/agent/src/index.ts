@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 import { serveWorker, modelConfig, validate } from "./harness.js";
 const env = process.env;
-const names = (env.SAA_HARNESSES ?? env.SAA_HARNESS ?? "typescript")
+const names = (env.AGENTRT_HARNESSES ?? env.AGENTRT_HARNESS ?? "typescript")
   .split(",")
   .map((s) => s.trim());
-const concurrency = Number(env.SAA_CONCURRENCY ?? 1);
+const concurrency = Number(env.AGENTRT_CONCURRENCY ?? 1);
 for (const harness of names) {
   validate({ harness, mode: "subprocess", concurrency });
   if (!["pi", "typescript", "codex"].includes(harness))
     throw Error("Use the JVM entry point for " + harness);
 }
-const url = env.SAA_URL ?? "http://127.0.0.1:8100";
-const token = env.SAA_TOKEN;
-if (!token) throw Error("Set SAA_TOKEN to the Worker credential");
+const url = env.AGENTRT_URL ?? "http://127.0.0.1:8100";
+const token = env.AGENTRT_TOKEN;
+if (!token) throw Error("Set AGENTRT_TOKEN to the Worker credential");
 const shutdown = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"])
   process.on(sig, () => shutdown.abort());

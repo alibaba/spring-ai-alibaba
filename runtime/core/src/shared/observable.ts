@@ -2,7 +2,7 @@ import {
   applyStateChange,
   type ObservableState,
   type StateChange,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import type { Context } from "./context.js";
 import { conflict } from "./records.js";
 
@@ -11,7 +11,7 @@ export async function observable(
   threadId: string,
 ): Promise<ObservableState> {
   const row = await c.tx.one(
-    "SELECT payload FROM saa_observable WHERE tenant=? AND sid=? AND tid=?",
+    "SELECT payload FROM agentrt_observable WHERE tenant=? AND sid=? AND tid=?",
     ...c.sk,
     threadId,
   );
@@ -27,7 +27,7 @@ export async function publish(
   conflict(state.version === change?.baseVersion, "observable state changed");
   const next = applyStateChange(state, change);
   await c.tx.exec(
-    "INSERT INTO saa_observable(tenant,sid,tid,payload) VALUES(?,?,?,?) ON CONFLICT(tenant,sid,tid) DO UPDATE SET payload=excluded.payload",
+    "INSERT INTO agentrt_observable(tenant,sid,tid,payload) VALUES(?,?,?,?) ON CONFLICT(tenant,sid,tid) DO UPDATE SET payload=excluded.payload",
     ...c.sk,
     threadId,
     JSON.stringify(next),

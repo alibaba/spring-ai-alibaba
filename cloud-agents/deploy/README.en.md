@@ -4,32 +4,60 @@ Deploy Gateway, Control Plane (including Console), Agent Service, Durable Runtim
 
 ## Using a standalone Durable Runtime
 
-For local development, `init` generates the platform signing key, both Worker tokens and the fixture model route in `local/.env.runtime`. The `build` command builds the platform and Runtime images together. The `up` command loads `runtime.yaml` under the `saa-independent` project by default. Keep the generated credentials private to this deployment.
+For local development, `init` generates the platform signing key, both Worker tokens and the fixture model route in `local/.env.runtime`. The `build` command builds the platform and Runtime images together. The `up` command loads `runtime.yaml` under the `agentrt-independent` project by default. Keep the generated credentials private to this deployment.
 
 For separate deployments, provision execution storage and Worker identities using the [Runtime guide](../../runtime/README.md).
 
-1. Point Agent Service `MANAGED_AGENTS_RUNTIME_URL` at the session API. Set `MANAGED_AGENTS_RUNTIME_KEY` to the Runtime `SAA_PLATFORM_KEY`, at least 32 bytes.
-2. Supply only model connection metadata through `MANAGED_DURABLE_MODEL_BINDINGS`. Use `tools/runtime/model-routes.mjs` to calculate route IDs. Agent Worker connects to the execution API via `SAA_URL`. Scope the token to the tenant, Harness and model routes. Only Agent Worker needs model credentials. The default Harness is `typescript`.
+1. Point Agent Service `MANAGED_AGENTS_RUNTIME_URL` at the session API. Set `MANAGED_AGENTS_RUNTIME_KEY` to the Runtime `AGENTRT_PLATFORM_KEY`, at least 32 bytes.
+2. Supply only model connection metadata through `MANAGED_DURABLE_MODEL_BINDINGS`. Use `tools/runtime/model-routes.mjs` to calculate route IDs. Agent Worker connects to the execution API via `AGENTRT_URL`. Scope the token to the tenant, Harness and model routes. Only Agent Worker needs model credentials. The managed Harness is `pi`.
 3. Point Tool Worker `MANAGED_AGENTS_RUNTIME_URL` at the execution API. Bind `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN` to a `hands` identity with the target specified by `MANAGED_AGENTS_RUNTIME_HANDS`, default `managed-tools`. The pre-execution authorization check uses a separate `MANAGED_AGENTS_HANDS_TOKEN`.
-4. A single Runtime can serve both APIs. When splitting the service, direct Agent Service to `SAA_MODE=session` and Workers to `SAA_MODE=worker`. Both deployments share one execution database. The base `compose.yaml` expects an external Runtime and configured Agent Worker.
+4. A single Runtime can serve both APIs. When splitting the service, direct Agent Service to `AGENTRT_MODE=session` and Workers to `AGENTRT_MODE=worker`. Both deployments share one execution database. The base `compose.yaml` expects an external Runtime and configured Agent Worker.
 
-### Choose a Harness per Agent
+### Managed Pi and scaling
 
-Choose Agent Harness under Behavior in the console or set `definition.harness` when creating or updating an Agent. New sessions use the published revision. Existing sessions retain the original binding. Inspect `executionResources.harness` in a session to check the selected pool. Omit the field to keep the previous selection or send an empty string to restore the deployment default.
+The platform pins Pi 1.10.0 when publishing an Agent. Inspect the binding in Console under Behavior or in session `executionResources`. Publishers configure business models, tools and resources. Agent Service uses Chat Completions model routes. Both `MANAGED_AGENTS_RUNTIME_HARNESS` and `MANAGED_AGENTS_RUNTIME_HARNESSES` must be `pi` if set.
 
-Local `runtime.yaml` runs TypeScript and Pi pools in one Node Worker process. Set the default with `MANAGED_AGENTS_RUNTIME_HARNESS` and the enabled names with `MANAGED_AGENTS_RUNTIME_HARNESSES`. Match the Worker token's `harnesses` and `modelRoutes` to the deployed pools. Keep compatible Workers available for older sessions.
+Compose starts two identical replicas. Run `tools/managed-native.sh up -d --scale agent-worker=3` to scale out. Worker startup checks the bundled Pi SDK version. Scope each Runtime Worker token to `harnesses: ["pi"]`, its tenant and model routes. Runtime and the platform continue to handle tool dispatch and approvals.
 
-- TypeScript and Pi can share a Chat Completions model route. Launch both with `SAA_HARNESSES=typescript,pi node bin/agent-worker.mjs`. Use `SAA_HARNESS` for a single pool.
-- Codex needs a separate `openai-responses` model binding, route and token. Enable `codex` and run `SAA_HARNESS=codex node bin/agent-worker.mjs` on a host with Codex installed. The platform still authorizes tools. The Node image excludes the Rust binary.
-- Use the corresponding JVM Worker for Spring AI or AgentScope. A local App Server can expose the same signed session API with `SAA_PLATFORM_KEY`, `SAA_CONFIG`, Worker tokens and matching model routes.
+Helm expects external Runtime and Workers by default. To deploy Workers in the chart, configure `piWorker.enabled=true`, `piWorker.image`, `piWorker.existingSecret` and `piWorker.replicas`. Provide `AGENTRT_URL`, `AGENTRT_TOKEN`, `AGENTRT_MODEL`, `OPENAI_BASE_URL` and `OPENAI_API_KEY` in a dedicated Secret. Use the project's Node Worker image with the entry point at `/srv/agent-worker.mjs`. Standalone Runtime deployments can still integrate other Harnesses.
 
-See the [platform contract and failure boundaries](../../docs/runtime/architecture.md) for receipt checks and recovery.
+### Readiness and upgrades
+
+1. Publish a probe Agent with only read-only `read_resource` access. Publish a `review` Skill with a unique, non-sensitive marker on the last line. From the repository root, set `AGENTRT_URL`, `AGENTRT_TOKEN`, `AGENTRT_PROBE_AGENT` and `AGENTRT_PROBE_MARKER`, then run `tools/managed-native.sh check-pi`. Set `AGENTRT_TENANT` and `AGENTRT_NAMESPACE` for a non-personal space. This checks two successful model calls, tool completion and the final answer. It archives the probe session on success. Inference incurs costs. Use this check on deployment and keep container liveness probes free of model calls.
+2. After a local build, run `tools/managed-native.sh test-pi` to exercise failover between two replicas and tool recovery in an isolated Compose project. Set `AGENTRT_TEST_SUITE=1` to include client and control-plane outage checks. Explicitly run `tools/managed-native.sh test-pi-live` with `DASHSCOPE_API_KEY` for a live qwen4-max check. The test removes its own containers and volumes on exit.
+3. Before upgrading, back up both stores and inventory existing bindings and all running, queued or waiting work. Keep compatible images, tokens and model routes for older sessions. Only current Pi sessions accept new work. Existing admissions, receipts and approvals can finish on the original engine. Reuse request IDs for reconciliation. Preserve old checkpoints. To continue working, republish the Agent and open a new session.
+4. Stop legacy Workers and revoke their credentials when pending Turns, approvals and unverified tools reach zero. On rollback, pause admissions, preserve both stores and keep compatible Workers for every in-flight revision. Prevent older builds from reading incompatible checkpoints. See the [platform integration contract](../../docs/runtime/architecture.md).
+
+Run `psql -X -v ON_ERROR_STOP=1 -f pi-drain.sql` as a read-only user on the Runtime database. Inspect the `draining` rows by tenant and revision. Sessions may remain, but `active_turns`, `approvals`, `in_flight_tools` and `unknown_results` must all be zero. This report only includes managed Runtime sessions. Reconcile commands accepted by the platform but not yet forwarded separately. Use distinct Worker subjects. Call `admin/drain` on the old subject only when it no longer needs to claim work for recovery. If incompatible Pi versions cannot be isolated by capability or route, drain old work before rolling out the new Workers.
+
+### Admission control and rollback
+
+Start the upgraded Runtime before Agent Service. It creates the shared task counter and membership tables (`agentrt_task_budgets`, `agentrt_task_members`) at startup. Verify both tables exist on the execution database. Older in-flight tasks keep their original accounting semantics. Drain teams using a shared budget before rolling Runtime back to a version without counter support.
+
+From the repository root, check the resolved local configuration and drain existing work in the local Compose stack. The check verifies the managed tenant's Worker identities, Pi-only Harness, replica count, model routes, Hands target and separation of credentials. It prints counts only.
+
+```sh
+tools/managed-native.sh check-pi-config
+MANAGED_AGENTS_RUNTIME_ADMISSION=drain tools/managed-native.sh up -d --wait --no-deps agent-service
+tools/managed-native.sh drain-status --local
+```
+
+This setting applies when each Agent Service replica starts. Wait for every replica to finish restarting. Fresh sessions and Turns now receive HTTP 503. Existing work, status reads, approvals and retries under accepted request IDs can continue. After verification restore admission with `MANAGED_AGENTS_RUNTIME_ADMISSION=active tools/managed-native.sh up -d --wait --no-deps agent-service`.
+
+For an equivalent Compose deployment pipe `docker compose ... config --format json` into `tools/managed-native.sh check-pi-config --stdin` without logging the rendered configuration. For Helm use the installed chart and reviewed values including pinned image references. Point `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER` at the Runtime store with read-only credentials from a password file. The commands below apply to releases supporting admission control.
+
+```sh
+helm upgrade "$RELEASE" "$CURRENT_CHART" -n "$NS" -f "$CURRENT_VALUES" --set managedAdmission=drain --wait
+tools/managed-native.sh drain-status
+```
+
+Keep the current release draining until all affected rows have zero outstanding work and all forwarded submissions are accounted for. Do this for **current** rows as well when rolling back. Install the candidate chart and values with the same drain flag and run the inventory again. Validate the model route with a separate probe tenant on an isolated active deployment. To accept work repeat the upgrade with the candidate chart and `managedAdmission=active`. A failed validation calls for the last compatible chart, pinned images and values with `managedAdmission=drain`; reactivate only after verifying storage and checkpoint compatibility. When upgrading from a version without a drain switch, block new submissions upstream first and keep receipts and approvals reachable. Never remove the data volumes or overwrite a newer checkpoint.
 
 ## Change delivery and outage testing
 
 Run schema migration and MQ initialization before upgrading. Existing installations need the NORMAL Topic `<namespace>-platform-changes` and consumer group `<namespace>-platform-projection`. Set matching `MANAGED_DURABLE_MQ_NAMESPACE`, `MANAGED_DURABLE_MQ_ENDPOINT` and internal signing key `MANAGED_AGENTS_INTERNAL_TOKEN` for Control Plane and Agent Service. Control Plane produces platform changes and Agent Service consumes them. Create the NORMAL topic `<namespace>-session-changes` and the consumer group `<namespace>-session-index` for the reverse path. Give Agent Service publish access and Control Plane consume access. Apply schema migrations through `0013_release_lookup` before starting the new services. Keep the original Vault key for encrypted execution material. Monitor undelivered `policy_change_outbox` rows in `cp` and `rt` and overdue renewals in `cp.policy_targets`.
 
-Run `tools/managed-native.sh test-outage` only on an isolated local stack. It stops the entire Control Plane for more than 60 seconds, checks first use of an already published Agent, concurrent creation, idempotency, inference, approvals, stream replay, deferred memory writes and index catch-up, then restores it. Set `SAA_TEST_RESTART=1` to restart Agent Service while Control Plane is down. See [authorization and recovery boundaries](../docs/durable-reconstruction.en.md).
+Run `tools/managed-native.sh test-outage` only on an isolated local stack. It stops the entire Control Plane for more than 60 seconds, checks first use of an already published Agent, concurrent creation, idempotency, inference, approvals, stream replay, deferred memory writes and index catch-up, then restores it. Set `AGENTRT_TEST_RESTART=1` to restart Agent Service while Control Plane is down. See [authorization and recovery boundaries](../docs/durable-reconstruction.en.md).
 
 ## Platform endpoint
 
@@ -37,9 +65,9 @@ Browsers, CLI, ACP and SDKs share `http://127.0.0.1:18080`. Compose publishes on
 
 Gateway sends pages, `/api/**` and `/hooks/**` to `control-plane:8080` and forwards `/v1/sessions` and all its subpaths, including SSE, directly to `agent-service:8084`. Control Plane port `8081` and Agent Service port `9084` are private. Gateway blocks `/internal/**`, `/api/internal/**` and Worker endpoints. For upgrades, keep the project name, environment file and volumes. Update Control Plane and Gateway together to transfer the existing host port.
 
-## Run the local platform in Spring AI Alibaba
+## Run the local platform in Agent Runtime
 
-Run these commands from the `spring-ai-alibaba` root. Install JDK 21, Maven, Go 1.26, Node.js 22 and Docker Compose v2. Extract the RocketMQ 5.5.1 binary distribution and adjust the paths. Skip the first command if Maven already has the matching AgentScope Java 2.1.0-SNAPSHOT dependencies.
+Run these commands from the Agent Runtime repository root. Install JDK 21, Maven, Go 1.26, Node.js 22 and Docker Compose v2. Extract the RocketMQ 5.5.1 binary distribution and adjust the paths. Skip the first command if Maven already has the matching AgentScope Java 2.1.0-SNAPSHOT dependencies.
 
 ```bash
 make install
@@ -68,7 +96,7 @@ The `sdk` command records the source revision and SHA-256 of the selected AgentS
 
 Use `tools/managed-native.sh test-sharing` on a dedicated development stack to verify role separation, revocation and channel delivery with local fixtures. For paired DingTalk and Feishu direct chats see [shared sessions](../docs/api-reference.en.md#shared-sessions).
 
-From the Spring AI Alibaba root, run `tools/managed-native.sh test-tasks` to verify parallel delegation, approvals, background reports and triggers. Use `SAA_TEST_RESTART=1` only in an isolated local stack. It recreates the Agent Service container during a pending approval.
+From the Agent Runtime root, run `tools/managed-native.sh test-tasks` to verify parallel delegation, approvals, background reports and triggers. Use `AGENTRT_TEST_RESTART=1` only in an isolated local stack. It recreates the Agent Service container during a pending approval.
 
 ## General deployment settings
 
@@ -132,6 +160,6 @@ Keep database/object data, Sandbox identity records and the original Vault key t
 
 ## Team verification and offline installation
 
-Run `tools/managed-native.sh test-team` from the Spring AI Alibaba root using the local fixture stack. On a dedicated local stack, `SAA_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team` replaces the Agent Service and Hands containers, then simulates a lost acknowledgement and an undelivered write. No external account is required.
+Run `tools/managed-native.sh test-team` from the Agent Runtime root using the local fixture stack. On a dedicated local stack, `AGENTRT_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team` replaces the Agent Service and Hands containers, then simulates a lost acknowledgement and an undelivered write. No external account is required.
 
-After installing dependencies and preparing the SDK and RocketMQ, use `tools/managed-native.sh release NEW_DIRECTORY` for a checked build or `tools/managed-native.sh bundle NEW_DIRECTORY` to package existing images. Use `./run.py verify` and `./run.py up` in the resulting directory on the same architecture. Docker Compose, Python 3, Bash and OpenSSL are required. The CLI and ACP use Node.js 22. The offline platform defaults to 127.0.0.1:18081. Protect the generated `local/.env`. Use `tools/managed-native.sh test-bundle /absolute/path` on the development host to verify a running distribution. Stop it with `./run.py down`. Preserve data volumes and verify storage compatibility before changing versions.
+After installing dependencies and preparing the SDK and RocketMQ, use `tools/managed-native.sh release NEW_DIRECTORY` for a checked build or `tools/managed-native.sh bundle NEW_DIRECTORY` to package existing images. Use `./run.py verify` and `./run.py up` in the resulting directory on the same architecture. Docker Compose, Python 3, Bash and OpenSSL are required. The CLI and ACP use Node.js 22. The CLI ships with the dependencies for device-side Pi inference. Copy the entire `cli/` directory with its symbolic links intact to a device on the same OS and architecture. The device can run without pnpm. Pairing, tool execution and inference still require access to the corresponding services. The offline platform defaults to 127.0.0.1:18081. Protect the generated `local/.env`. Use `tools/managed-native.sh test-bundle /absolute/path` on the development host to verify a running distribution. Stop it with `./run.py down`. Preserve data volumes and verify storage compatibility before changing versions.

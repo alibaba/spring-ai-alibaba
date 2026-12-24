@@ -1,5 +1,5 @@
 {
-  "name": "@saa/codex",
+  "name": "@agentrt/codex",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,8 +14,8 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/adapter-sdk": "workspace:*",
-    "@saa/ts-worker": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/adapter-sdk": "workspace:*",
+    "@agentrt/ts-worker": "workspace:*"
   }
 }

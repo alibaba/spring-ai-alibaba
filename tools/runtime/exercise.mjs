@@ -98,8 +98,8 @@ const jvm = () =>
         "spring-ai-worker-0.1.0.jar",
     ],
     {
-      SAA_TOKEN: worker,
-      SAA_URL: url,
+      AGENTRT_TOKEN: worker,
+      AGENTRT_URL: url,
       OPENAI_BASE_URL: service.url + "/v1",
       OPENAI_API_KEY: "test",
     },
@@ -110,7 +110,7 @@ try {
     [dist ? "bin/runtime.mjs" : "runtime/server/dist/index.js"],
     {
       DATABASE_URL: dir + "/state.db",
-      SAA_CONFIG: dir + "/config.json",
+      AGENTRT_CONFIG: dir + "/config.json",
       PORT: String(port),
     },
   );

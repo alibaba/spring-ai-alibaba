@@ -1,0 +1,10 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.agentrt</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../../../runtime/pom.xml</relativePath></parent>
+  <artifactId>example-spring-ai</artifactId>
+  <dependencies>
+    <dependency><groupId>com.alibaba.agentrt</groupId><artifactId>spring-ai-durable-starter</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.alibaba.agentrt</groupId><artifactId>example-common</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+  <build><testSourceDirectory>../src/test/java</testSourceDirectory></build>
+</project>

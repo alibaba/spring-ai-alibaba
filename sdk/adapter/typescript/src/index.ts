@@ -5,7 +5,7 @@ import {
   type Work,
   type Data,
   type Token,
-} from "@saa/runtime-sdk";
+} from "@agentrt/runtime-sdk";
 export * from "./context.js";
 export * from "./code.js";
 export * from "./program.js";
@@ -26,6 +26,9 @@ export function identity(w: Work) {
   return { sessionId, threadId, turnId, runId, epoch, revision };
 }
 export type WorkerTransport = Pick<Transport, "rpc">;
+// One opaque telemetry identifier per process, independent of the credential.
+// Run ID and epoch remain the sole proof of the current lease.
+const instanceId = crypto.randomUUID();
 export class AgentWorker {
   private client: WorkerTransport;
   constructor(
@@ -60,6 +63,7 @@ export class AgentWorker {
           "worker",
           "claim",
           {
+            instanceId,
             harness: this.harness,
             stateVersion: this.stateVersion,
             definitionVersion:

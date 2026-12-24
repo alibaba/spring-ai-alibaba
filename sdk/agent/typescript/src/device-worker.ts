@@ -17,7 +17,7 @@ import {
 } from "./managed.js";
 import { delay } from "./shared.js";
 
-interface Folder {
+export interface Folder {
   root: string;
   dev: number;
   ino: number;
@@ -29,7 +29,7 @@ interface Pair extends Folder {
 const keyFile = (id: string) => {
   if (!/^device_[a-f0-9]{32}$/.test(id)) throw Error("Invalid device ID");
   return join(
-    process.env.SAA_HOME || join(homedir(), ".saa"),
+    process.env.AGENTRT_HOME || join(homedir(), ".agentrt"),
     "managed",
     "devices",
     id + ".json",
@@ -74,7 +74,13 @@ export async function pairDirectory(
   return { id, name, root };
 }
 
-async function verifyDirectory(folder: Folder) {
+export async function loadPair(id: string): Promise<Pair> {
+  const pair: Pair = JSON.parse(await readFile(keyFile(id), "utf8"));
+  await verifyDirectory(pair);
+  return pair;
+}
+
+export async function verifyDirectory(folder: Folder) {
   const s = await lstat(folder.root);
   if (
     !s.isDirectory() ||

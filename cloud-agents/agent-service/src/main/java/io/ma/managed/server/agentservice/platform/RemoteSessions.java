@@ -61,9 +61,10 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
     private final ManagedControlPlane control;
     private final RuntimeClient client;
     private final ManagedChildren children;
-    private final String harness;
-    private final List<String> harnesses;
+    static final String HARNESS = "pi";
+    static final String HARNESS_VERSION = "1.10.0";
     private final String hands;
+    private final boolean draining;
 
     RemoteSessions(
             RecordStore records,
@@ -77,32 +78,78 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                 new RuntimeClient(
                         URI.create(env.getRequiredProperty("MANAGED_AGENTS_RUNTIME_URL")),
                         env.getRequiredProperty("MANAGED_AGENTS_RUNTIME_KEY"));
-        harness = env.getProperty("MANAGED_AGENTS_RUNTIME_HARNESS", "typescript");
-        harnesses =
-                List.of(env.getProperty("MANAGED_AGENTS_RUNTIME_HARNESSES", harness).split(","))
-                        .stream()
-                        .map(String::trim)
-                        .toList();
+        for (String key :
+                List.of("MANAGED_AGENTS_RUNTIME_HARNESS", "MANAGED_AGENTS_RUNTIME_HARNESSES")) {
+            if (!HARNESS.equals(env.getProperty(key, HARNESS)))
+                throw new IllegalArgumentException(key + " must be pi for Cloud Agents");
+        }
+        draining =
+                switch (env.getProperty("MANAGED_AGENTS_RUNTIME_ADMISSION", "active")) {
+                    case "active" -> false;
+                    case "drain" -> true;
+                    default ->
+                            throw new IllegalArgumentException(
+                                    "MANAGED_AGENTS_RUNTIME_ADMISSION must be active or drain");
+                };
         hands = env.getProperty("MANAGED_AGENTS_RUNTIME_HANDS", "managed-tools");
-        if (harness.isBlank() || !harnesses.contains(harness) || hands.isBlank())
-            throw new IllegalArgumentException("Missing execution target");
+        if (hands.isBlank()) throw new IllegalArgumentException("Missing execution target");
         children = new ManagedChildren(this, records, profiles, this);
+    }
+
+    private void requireAdmissionOpen() {
+        if (draining) {
+            throw new DurableException(
+                    DurableException.Code.UNAVAILABLE, "Cloud Agents is draining accepted work");
+        }
+    }
+
+    @Override
+    public void checkNewSession(ManagedProfile profile) {
+        requireAdmissionOpen();
+        validatePublication(profile.resolved().required("agentSnapshot"));
+        RuntimeDefinition.checkModel(profile, HARNESS);
+    }
+
+    static void validatePublication(JsonNode snapshot) {
+        if (!HARNESS.equals(snapshot.path("harness").asText(HARNESS))
+                || !HARNESS_VERSION.equals(
+                        snapshot.path("harnessVersion").asText(HARNESS_VERSION))) {
+            throw new IllegalArgumentException(
+                    "Republish this Agent with managed Pi "
+                            + HARNESS_VERSION
+                            + " before creating a session");
+        }
+    }
+
+    private static void requireCurrentEngine(JsonNode spec) {
+        if (!HARNESS.equals(spec.path("harness").asText())
+                || !HARNESS_VERSION.equals(spec.path("harnessVersion").asText())) {
+            throw new DurableException(
+                    DurableException.Code.CONFLICT,
+                    "This session is draining. Start a new session on the current managed Pi"
+                            + " revision.");
+        }
     }
 
     private JsonNode binding(ManagedProfile p) {
         return records.transaction(
                 p.session().key().storageKey(),
                 tx -> {
+                    // Reconstitute the original definition byte-for-byte, including pre-Pi
+                    // bindings.
                     var current = tx.get(BINDING);
                     if (current != null) return current;
-                    String selected = p.resolved().at("/agentSnapshot/harness").asText(harness);
-                    if (!harnesses.contains(selected)) {
-                        throw new IllegalArgumentException(
-                                "Harness is not enabled for this deployment: " + selected);
-                    }
-                    RuntimeDefinition.checkModel(p, selected);
-                    var spec = object().put("harness", selected).put("hands", hands);
-                    spec.set("resources", RuntimeDefinition.manifest(p).put("harness", selected));
+                    validatePublication(p.resolved().required("agentSnapshot"));
+                    RuntimeDefinition.checkModel(p, HARNESS);
+                    var spec =
+                            object().put("harness", HARNESS)
+                                    .put("harnessVersion", HARNESS_VERSION)
+                                    .put("hands", hands);
+                    spec.set(
+                            "resources",
+                            RuntimeDefinition.manifest(p)
+                                    .put("harness", HARNESS)
+                                    .put("harnessVersion", HARNESS_VERSION));
                     tx.put(BINDING, spec);
                     return spec;
                 });
@@ -253,17 +300,26 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                 var grant = sync(p);
                 var pending = client.call(p, "pending", Map.of());
                 active = pending.required("active").asBoolean();
+                var revokedTurns = new HashSet<String>();
                 // An individual participant may have been removed while the owner remains active.
                 for (var run : pending.required("activeTurns")) {
                     try {
                         authorizeRun(p, run.asText());
                     } catch (SecurityException revoked) {
+                        revokedTurns.add(run.asText());
                         command(key, run.asText(), "cancel", "revoked-" + run.asText());
                     }
                 }
-                if (grant.path("allowed").asBoolean()
-                        && grant.path("until").asLong() > System.currentTimeMillis())
+                boolean runnable =
+                        grant.path("allowed").asBoolean()
+                                && grant.path("until").asLong() > System.currentTimeMillis();
+                for (var item : pending.path("cancellationChecks")) {
+                    if (!runnable || revokedTurns.contains(item.required("turnId").asText()))
+                        confirmChildCancellation(p, item);
+                }
+                if (runnable)
                     for (var item : pending.required("callbacks")) {
+                        if (revokedTurns.contains(item.required("turnId").asText())) continue;
                         try {
                             callback(p, item);
                         } catch (SecurityException revoked) {
@@ -296,6 +352,31 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
         }
     }
 
+    private void confirmChildCancellation(ManagedProfile profile, JsonNode item) {
+        String run = item.required("turnId").asText();
+        String execution = item.required("executionId").asText();
+        var target = children.cancellationTarget(profile.session().key(), run, execution);
+        if (target.isEmpty()) return;
+        try {
+            client.call(
+                    profile,
+                    "control",
+                    Map.of(
+                            "requestId",
+                            "verify-cancel:" + execution,
+                            "action",
+                            "confirmChildCancellation",
+                            "turnId",
+                            run,
+                            "executionId",
+                            execution,
+                            "childSessionId",
+                            target.get().sessionId()));
+        } catch (DurableException pending) {
+            if (pending.code() != DurableException.Code.CONFLICT) throw pending;
+        }
+    }
+
     private void callback(ManagedProfile p, JsonNode call) {
         var run = call.required("turnId").asText();
         authorizeRun(p, run);
@@ -323,7 +404,10 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                                     name,
                                     call.required("args"),
                                     p.binding(name, "platform").digest()));
-            var result = children.startExecution(request);
+            var result =
+                    call.path("cancel").asBoolean()
+                            ? children.cancel(request, null)
+                            : children.startExecution(request);
             if (result.state().terminal())
                 respond(
                         p,
@@ -433,6 +517,13 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
         var p = profiles.get(key);
         var data = object();
         switch (op) {
+            case "configurePlacement", "importContext" -> {
+                var command = (ObjectNode) payload.deepCopy();
+                return client.call(p, op, command.put("requestId", requestId));
+            }
+            case "device", "placement", "exportContext" -> {
+                return client.call(p, op, payload);
+            }
             case "checkpoints" -> {
                 var page = client.call(p, "checkpoints", payload);
                 var items = page.required("items");
@@ -496,6 +587,7 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                 // A platform run spans all Runtime leases for the same Turn.
                 var filter = object();
                 if (payload.hasNonNull("runId")) filter.set("turnId", payload.get("runId"));
+                if (p.resolved().path("teamwork").asBoolean()) filter.put("includeChildren", true);
                 var usage = client.call(p, "usage", filter);
                 var view = object();
                 view.setAll((ObjectNode) usage);
@@ -513,6 +605,10 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                                         "convertQueuedToSteer",
                                         "jobs",
                                         "evaluation",
+                                        "placement",
+                                        "configurePlacement",
+                                        "importContext",
+                                        "exportContext",
                                         "editQueued",
                                         "withdrawQueued",
                                         "inject",
@@ -685,6 +781,7 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
             SessionKey source, SessionKey target, long position, String id, boolean create) {
         if (!create) throw new IllegalArgumentException("Fork requires a new session");
         var original = profiles.get(source);
+        requireAdmissionOpen();
         var copy =
                 new ManagedProfile(
                         ManagedProfile.specification(
@@ -698,6 +795,7 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                         original.model(),
                         original.tools());
         var spec = binding(original);
+        requireCurrentEngine(spec);
         client.call(
                 copy,
                 "create",
@@ -774,6 +872,12 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
         var run = DurableJson.hash(List.of(key, requestId));
         var digest = DurableJson.hash(List.of("submit", payload, actor));
         var command = TurnAdmissions.commandPart(requestId);
+        var engine = binding(profile);
+        // A delegated child can start while its already accepted parent is draining.
+        // Only the platform can attach this record. Public requests cannot set it.
+        var parent = records.snapshot(key.storageKey(), tx -> tx.get("platform:parent"));
+        boolean child = parent != null;
+        boolean teamRoot = !child && profile.resolved().path("teamwork").asBoolean();
         var entry =
                 DurableJson.value(
                         new Admission(requestId, input, actor, profile.owner(), limit.asLong(100)));
@@ -795,10 +899,35 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                                             "Command identity reused");
                                 return prior.has("result");
                             }
+                            // Old admissions may replay their receipt or resume after a crash.
+                            // Only fresh submissions require the current engine.
+                            requireCurrentEngine(engine);
+                            if (!child) requireAdmissionOpen();
                             tx.put(
                                     command,
                                     object().put("digest", digest).put("operation", "submit"));
                             tx.put(RUN + run, entry);
+                            if (teamRoot) {
+                                var limits = profile.resolved().required("teamLimits");
+                                long deadline =
+                                        tx.now()
+                                                + limits.required("timeoutSeconds").asLong() * 1000;
+                                tx.put(
+                                        LIMIT + run,
+                                        object().put("rootSessionId", key.sessionId())
+                                                .put("rootTurnId", run)
+                                                .put(
+                                                        "maxModelCalls",
+                                                        Math.min(
+                                                                limit.asLong(1000),
+                                                                limits.required("maxModelCalls")
+                                                                        .asLong()))
+                                                .put(
+                                                        "maxParallel",
+                                                        limits.required("maxParallel").asInt())
+                                                .put("deadline", deadline));
+                                tx.schedule(DEADLINES, run, deadline, DurableJson.value(key));
+                            }
                             ManagedAccess.grant(tx, run, policy, entry);
                             return false;
                         });
@@ -825,7 +954,26 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                         .put("turnId", run)
                         .put("input", input.asText())
                         .put("maxModelCalls", limit.asLong(100));
+        if (teamRoot) {
+            var budget = records.snapshot(ManagedTasks.scope(key), tx -> tx.get(LIMIT + run));
+            if (budget != null) submission.set("taskBudget", budget);
+        } else if (child) {
+            var rootRun =
+                    records.snapshot(ManagedTasks.scope(key), tx -> tx.get("platform:rootRunId"));
+            if (rootRun != null) {
+                var root = DurableJson.convert(parent, SessionKey.class);
+                if (records.snapshot(
+                        ManagedTasks.scope(root), tx -> tx.get(LIMIT + rootRun.asText()) != null)) {
+                    submission
+                            .putObject("taskBudget")
+                            .put("rootSessionId", root.sessionId())
+                            .set("rootTurnId", rootRun);
+                }
+            }
+        }
         if (tokens.isIntegralNumber()) submission.put("maxTokensPerTurn", tokens.intValue());
+        if (payload.has("expectedPlacementRevision"))
+            submission.set("expectedPlacementRevision", payload.get("expectedPlacementRevision"));
         var receipt = client.call(profile, "submit", submission);
         if (!run.equals(receipt.required("turnId").asText()))
             throw new DurableException(

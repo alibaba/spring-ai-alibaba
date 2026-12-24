@@ -6,7 +6,7 @@ import {
   type Data,
   type Principal,
   type Definition,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import { Context, type RuntimeTransaction } from "../shared/context.js";
 import {
   hash,
@@ -22,7 +22,7 @@ import { forkState, requireIdle } from "../execution/index.js";
 export async function list(tx: RuntimeTransaction, p: Principal, d: Data) {
   allow(!p.platform);
   const rows = await tx.rows(
-    "SELECT s.sid,s.payload,m.role FROM saa_sessions s JOIN saa_members m ON m.tenant=s.tenant AND s.sid=m.sid WHERE m.tenant=? AND m.subject=? AND s.sid>? ORDER BY s.sid LIMIT ?",
+    "SELECT s.sid,s.payload,m.role FROM agentrt_sessions s JOIN agentrt_members m ON m.tenant=s.tenant AND s.sid=m.sid WHERE m.tenant=? AND m.subject=? AND s.sid>? ORDER BY s.sid LIMIT ?",
     p.tenant,
     p.subject,
     d.after ?? "",
@@ -47,7 +47,7 @@ export async function create(
   const sid = id(d.sessionId, "sessionId");
   conflict(
     !(await tx.one(
-      "SELECT 1 FROM saa_tombstones WHERE tenant=? AND sid=?",
+      "SELECT 1 FROM agentrt_tombstones WHERE tenant=? AND sid=?",
       p.tenant,
       sid,
     )),
@@ -66,14 +66,14 @@ export async function create(
       : {}),
   };
   const created = await tx.exec(
-    "INSERT INTO saa_sessions(tenant,sid,seq,payload) VALUES(?,?,0,?) ON CONFLICT DO NOTHING",
+    "INSERT INTO agentrt_sessions(tenant,sid,seq,payload) VALUES(?,?,0,?) ON CONFLICT DO NOTHING",
     p.tenant,
     sid,
     JSON.stringify(s),
   );
   if (created) {
     await tx.exec(
-      "INSERT INTO saa_members(tenant,sid,subject,role) VALUES(?,?,?,?)",
+      "INSERT INTO agentrt_members(tenant,sid,subject,role) VALUES(?,?,?,?)",
       p.tenant,
       sid,
       p.subject,

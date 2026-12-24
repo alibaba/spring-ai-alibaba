@@ -4,32 +4,60 @@ Gateway、Control Plane（含 Console）、Agent Service、Durable Runtime、Age
 
 ## 使用独立 Durable Runtime
 
-本地按下方命令初始化。`init` 在 `local/.env.runtime` 生成平台签名密钥、两种 Worker 令牌和测试模型路由。`build` 同时构建平台和独立运行时镜像。`up` 加载 `runtime.yaml`，默认项目名是 `saa-independent`。请勿将密钥文件复制到其他环境。
+本地按下方命令初始化。`init` 在 `local/.env.runtime` 生成平台签名密钥、两种 Worker 令牌和测试模型路由。`build` 同时构建平台和独立运行时镜像。`up` 加载 `runtime.yaml`，默认项目名是 `agentrt-independent`。请勿将密钥文件复制到其他环境。
 
 独立部署时，先按 [Runtime 指南](../../runtime/README.md) 准备执行库和 Worker 身份，再配置以下连接。
 
-1. Agent Service 使用 `MANAGED_AGENTS_RUNTIME_URL` 连接会话接口，`MANAGED_AGENTS_RUNTIME_KEY` 对应 Runtime 的 `SAA_PLATFORM_KEY`。平台签名密钥至少 32 字节。
-2. Agent Service 的 `MANAGED_DURABLE_MODEL_BINDINGS` 只声明连接信息。使用 `tools/runtime/model-routes.mjs` 计算路由。Agent Worker 通过 `SAA_URL` 连接执行接口，令牌绑定租户、Harness 与模型路由。模型密钥只注入 Agent Worker，默认 Harness 为 `typescript`。
+1. Agent Service 使用 `MANAGED_AGENTS_RUNTIME_URL` 连接会话接口，`MANAGED_AGENTS_RUNTIME_KEY` 对应 Runtime 的 `AGENTRT_PLATFORM_KEY`。平台签名密钥至少 32 字节。
+2. Agent Service 的 `MANAGED_DURABLE_MODEL_BINDINGS` 只声明连接信息。使用 `tools/runtime/model-routes.mjs` 计算路由。Agent Worker 通过 `AGENTRT_URL` 连接执行接口，令牌绑定租户、Harness 与模型路由。模型密钥只注入 Agent Worker，平台固定使用 `pi`。
 3. Tool Worker 的 `MANAGED_AGENTS_RUNTIME_URL` 指向执行接口，`MANAGED_AGENTS_RUNTIME_HANDS_TOKEN` 对应 `hands` 身份，目标与 Agent Service 的 `MANAGED_AGENTS_RUNTIME_HANDS` 一致，默认 `managed-tools`。启动前核验使用单独的 `MANAGED_AGENTS_HANDS_TOKEN`。
-4. 单一 Runtime 地址可同时提供会话与执行接口。拆分部署时，分别为平台和 Worker 指定 `SAA_MODE=session`、`SAA_MODE=worker` 对应的入口，两组服务连接同一执行库。基础 `compose.yaml` 适用于外接 Runtime，启动前请设置运行时地址并配置好对应的 Worker。
+4. 单一 Runtime 地址可同时提供会话与执行接口。拆分部署时，分别为平台和 Worker 指定 `AGENTRT_MODE=session`、`AGENTRT_MODE=worker` 对应的入口，两组服务连接同一执行库。基础 `compose.yaml` 适用于外接 Runtime，启动前请设置运行时地址并配置好对应的 Worker。
 
-### 按 Agent 选择 Harness
+### 受管 Pi 与扩容
 
-在 Console 的 Behavior 中选择 Agent Harness，或在创建和更新 Agent 定义时设置 `definition.harness`。保存后新会话使用发布版本，已创建会话继续使用原绑定。通过会话的 `executionResources.harness` 可查看实际选择。省略字段沿用原版本，显式空字符串恢复部署默认值。
+平台发布时固定 Pi 1.10.0。Console 的行为设置和会话的 `executionResources` 可查看绑定。发布者选择业务模型、工具和资源。Agent Service 使用 Chat Completions 模型连接。若设置 `MANAGED_AGENTS_RUNTIME_HARNESS` 或 `MANAGED_AGENTS_RUNTIME_HARNESSES`，两者都只能是 `pi`。
 
-本地 `runtime.yaml` 以一个 Node Worker 进程运行 TypeScript 与 Pi 两个池。Agent Service 的 `MANAGED_AGENTS_RUNTIME_HARNESS` 指定默认值，`MANAGED_AGENTS_RUNTIME_HARNESSES` 限定可选值。改部署时同步调整 Worker 令牌的 `harnesses`、`modelRoutes` 和实际运行的 Worker。旧会话仍需保留兼容的 Worker。
+Compose 默认启动两个同构副本。运行 `tools/managed-native.sh up -d --scale agent-worker=3` 可扩容。Worker 镜像须含对应 Pi SDK，启动时校验版本。Runtime 分配的 Worker 令牌只允许 `harnesses: ["pi"]` 和指定的租户、模型路由。工具执行与审批继续走 Runtime 和平台。
 
-- TypeScript 和 Pi 可共用 Chat Completions 模型路由，使用 `SAA_HARNESSES=typescript,pi node bin/agent-worker.mjs` 启动。单独启动时使用 `SAA_HARNESS`。
-- Codex 使用独立的 `openai-responses` 模型连接、对应路由和令牌。将 `codex` 加入允许列表，在装有 Codex 的宿主执行 `SAA_HARNESS=codex node bin/agent-worker.mjs`。工具仍经过平台审批，内置 Node 镜像不包含 Rust 二进制。
-- Spring AI 和 AgentScope 使用对应的 JVM Worker。单机 App Server 也可为平台提供相同的签名会话接口，配置 `SAA_PLATFORM_KEY`、`SAA_CONFIG`、Worker 令牌和匹配的模型路由即可。
+Helm 默认外接 Runtime 和 Worker。由 Chart 部署副本时，设置 `piWorker.enabled=true`、`piWorker.image`、`piWorker.existingSecret` 和 `piWorker.replicas`。专用 Secret 提供 `AGENTRT_URL`、`AGENTRT_TOKEN`、`AGENTRT_MODEL`、`OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。使用本项目构建的 Node Worker 镜像，镜像中入口为 `/srv/agent-worker.mjs`。独立自建 Runtime 仍可接入其他 Harness。
 
-[平台接入契约与故障边界](../../docs/runtime/architecture.md) 说明如何确认待处理请求及恢复进度。
+### 验证与升级
+
+1. 发布专用探针 Agent，只开放只读的 `read_resource`。在工作区发布名为 `review` 的 Skill，将唯一的非敏感标记放在文件最后一行。在仓库根目录设置 `AGENTRT_URL`、`AGENTRT_TOKEN`、`AGENTRT_PROBE_AGENT` 和 `AGENTRT_PROBE_MARKER`，运行 `tools/managed-native.sh check-pi`。非个人空间同时指定 `AGENTRT_TENANT`、`AGENTRT_NAMESPACE`。探针核验两次模型调用、工具完成及最终输出，成功后归档测试会话。此操作产生真实推理费用，适合上线验收，容器存活探针无需调用模型。
+2. 本地构建后运行 `tools/managed-native.sh test-pi`，在隔离 Compose 项目验证双副本交接和工具恢复。设置 `AGENTRT_TEST_SUITE=1` 可追加客户端与控制面停机测试。显式运行 `tools/managed-native.sh test-pi-live` 通过 `DASHSCOPE_API_KEY` 验证真实 qwen4-max。项目结束时自动删除测试容器和卷。
+3. 升级前备份执行库和平台库，按会话核查旧绑定、运行中的任务、排队和等待项。为历史绑定保留原镜像、原令牌和模型路由。新版只接收新 Pi 任务，旧会话可继续原请求、回执补交和审批。使用原请求号查证，不改写旧检查点。需要继续工作的用户重新发布 Agent 并创建新会话。
+4. 旧任务、待处理审批和待核验工具全部归零后再停原执行器并撤销其令牌。回滚时停止新任务准入，保留状态库及各版本兼容执行器，禁止旧实现读取不兼容的新检查点。参见[平台接入契约与故障边界](../../docs/runtime/architecture.md)。
+
+对运行库使用只读账号执行 `psql -X -v ON_ERROR_STOP=1 -f pi-drain.sql`。按租户和版本查看 `draining` 行。历史会话可以保留，`active_turns`、`approvals`、`in_flight_tools`、`unknown_results` 须全部为零。报告仅统计 Runtime 里的托管会话，还需单独核对平台中已受理但尚未转交 Runtime 的请求。对旧执行主体调用 `admin/drain` 前，先确保不再需要它认领恢复任务。新旧 Worker 应使用不同主体。若两个版本的 Pi 无法通过不同能力或路由隔离，先排空旧任务再滚动切换。
+
+### 暂停准入与回滚
+
+先升级 Runtime，再升级 Agent Service。Runtime 启动时创建团队任务预算表 `agentrt_task_budgets` 和分支关联表 `agentrt_task_members`。在执行库确认两张表都已创建。存量任务继续沿用原来的用量口径。若要回滚到不支持共享预算的 Runtime，须先排空已启用共享预算的团队任务。
+
+在仓库根目录检查本地 Compose 配置，并开始排空当前实例。检查项包括托管租户的 Worker 身份、Pi 同构约束、副本数、模型路由、Hands 目标和密钥隔离。命令仅输出汇总信息。
+
+```sh
+tools/managed-native.sh check-pi-config
+MANAGED_AGENTS_RUNTIME_ADMISSION=drain tools/managed-native.sh up -d --wait --no-deps agent-service
+tools/managed-native.sh drain-status --local
+```
+
+开关在 Agent Service 启动时生效。等全部副本重启完成，再确认新建会话与提交新 Turn 返回 HTTP 503。已受理的请求、查询、审批和原请求号重试可继续处理。验证完成后运行 `MANAGED_AGENTS_RUNTIME_ADMISSION=active tools/managed-native.sh up -d --wait --no-deps agent-service` 恢复准入。
+
+使用同构 Compose 部署时，将 `docker compose ... config --format json` 的输出直接传给 `tools/managed-native.sh check-pi-config --stdin`，避免把渲染后的密钥写入日志。使用 Helm 时，指定已安装的 Chart 和锁定镜像的配置文件。设置 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 指向 Runtime 数据库，用密码文件提供只读账号凭据。以下命令适用于支持准入开关的版本。
+
+```sh
+helm upgrade "$RELEASE" "$CURRENT_CHART" -n "$NS" -f "$CURRENT_VALUES" --set managedAdmission=drain --wait
+tools/managed-native.sh drain-status
+```
+
+待受影响版本的任务全部结清，且平台已受理的请求均确认转交后，才更换镜像。回滚时也要核对 **current** 行。用待发布版本的 Chart 和配置执行同一条升级命令，保留 `drain`，再次核查存量。可在隔离的测试租户和开放准入的独立部署运行模型探针。通过后用目标版本和 `managedAdmission=active` 重新执行升级。验证失败时，先用上一个兼容版本的 Chart、固定镜像和配置恢复服务，保持 `managedAdmission=drain`，确认数据库和检查点兼容后才放开准入。旧版没有准入开关时，先在入口暂停新请求，继续允许回执和审批。保留所有数据卷，避免覆盖新版检查点。
 
 ## 平台变更推送与故障验证
 
 先运行数据库迁移和 RocketMQ 初始化脚本，已有部署也需要新增 `<namespace>-platform-changes`（NORMAL）及 `<namespace>-platform-projection` 消费组。Control Plane 和 Agent Service 使用相同的 `MANAGED_DURABLE_MQ_NAMESPACE`、`MANAGED_DURABLE_MQ_ENDPOINT` 和内部签名密钥 `MANAGED_AGENTS_INTERNAL_TOKEN`。平台变更由控制面生产，Agent Service 消费。反向链路需要创建 `<namespace>-session-changes`（NORMAL）和 `<namespace>-session-index` 消费组，为 Agent Service 配置生产权限，为控制面配置消费权限。新服务启动前完成至 `0013_release_lookup` 的数据库迁移，保留用于解密执行配置的原 Vault 密钥。监控 `cp` 和 `rt` 下 `policy_change_outbox` 中尚未投递的记录，以及 `cp.policy_targets` 的过期续发任务。
 
-只在独占的本地测试栈运行 `tools/managed-native.sh test-outage`。该命令会停止整个 Control Plane 超过 60 秒，检查已发布 Agent 首次开会话、并发创建、幂等重试、推理、审批和事件续读，然后恢复控制面，确认记忆写入和管理索引自动补齐。指定 `SAA_TEST_RESTART=1` 还会在控制面停止期间重启 Agent Service。详见[授权和故障边界](../docs/durable-reconstruction.md)。
+只在独占的本地测试栈运行 `tools/managed-native.sh test-outage`。该命令会停止整个 Control Plane 超过 60 秒，检查已发布 Agent 首次开会话、并发创建、幂等重试、推理、审批和事件续读，然后恢复控制面，确认记忆写入和管理索引自动补齐。指定 `AGENTRT_TEST_RESTART=1` 还会在控制面停止期间重启 Agent Service。详见[授权和故障边界](../docs/durable-reconstruction.md)。
 
 ## 平台入口
 
@@ -37,9 +65,9 @@ Gateway、Control Plane（含 Console）、Agent Service、Durable Runtime、Age
 
 Gateway 将页面、`/api/**`、`/hooks/**` 发往 `control-plane:8080`，将 `/v1/sessions` 及其子路径（含 SSE）直接发往 `agent-service:8084`。控制面的 `8081` 和 Agent Service 的 `9084` 保留给内部调用。外部请求不能访问 `/internal/**`、`/api/internal/**` 或 Worker 接口。升级时保留原项目名、环境文件和数据卷，一并更新 Control Plane 和 Gateway，让出原宿主机端口。
 
-## 在 Spring AI Alibaba 中运行本地平台
+## 在 Agent Runtime 中运行本地平台
 
-在 `spring-ai-alibaba` 根目录执行。准备 JDK 21、Maven、Go 1.26、Node.js 22、Docker Compose v2 和解压后的 RocketMQ 5.5.1 二进制包。按本机实际目录替换路径。若 Maven 仓库已有匹配的 AgentScope Java 2.1.0-SNAPSHOT 依赖，可跳过第一行。
+在 Agent Runtime 仓库根目录执行。准备 JDK 21、Maven、Go 1.26、Node.js 22、Docker Compose v2 和解压后的 RocketMQ 5.5.1 二进制包。按本机实际目录替换路径。若 Maven 仓库已有匹配的 AgentScope Java 2.1.0-SNAPSHOT 依赖，可跳过第一行。
 
 ```bash
 make install
@@ -68,7 +96,7 @@ tools/managed-native.sh test
 
 在独立开发环境使用 `tools/managed-native.sh test-sharing` 验证角色隔离、撤权和本地模拟渠道。钉钉和飞书私聊的配对与操作见[共享会话](../docs/api-reference.md#共享会话)。
 
-在 Spring AI Alibaba 项目根目录运行 `tools/managed-native.sh test-tasks` 可以验证并行子任务、审批、后台汇报和触发器。仅在独占的本地环境使用 `SAA_TEST_RESTART=1`，它会在审批等待期间重建 Agent Service 容器。
+在 Agent Runtime 项目根目录运行 `tools/managed-native.sh test-tasks` 可以验证并行子任务、审批、后台汇报和触发器。仅在独占的本地环境使用 `AGENTRT_TEST_RESTART=1`，它会在审批等待期间重建 Agent Service 容器。
 
 ## 通用部署配置
 
@@ -130,6 +158,6 @@ Kubernetes 使用各角色 `.env.example` 创建私有 Secret，不能给所有�
 
 ## 团队验证和离线部署
 
-在 Spring AI Alibaba 根目录使用本地测试栈执行 `tools/managed-native.sh test-team`。仅在独占的本地环境执行 `SAA_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team`，会替换 Agent Service 和 Hands 容器，模拟回执丢失与请求未送达。无需外部账号。
+在 Agent Runtime 根目录使用本地测试栈执行 `tools/managed-native.sh test-team`。仅在独占的本地环境执行 `AGENTRT_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team`，会替换 Agent Service 和 Hands 容器，模拟回执丢失与请求未送达。无需外部账号。
 
-安装依赖并准备 SDK 与 RocketMQ 后，运行 `tools/managed-native.sh release 新目录` 完成构建、检查和打包，或用 `tools/managed-native.sh bundle 新目录` 打包已有镜像。在相同架构的机器上进入发行目录，运行 `./run.py verify` 和 `./run.py up`。需要 Docker Compose、Python 3、Bash 与 OpenSSL。CLI 和 ACP 使用 Node.js 22。离线平台默认地址为 127.0.0.1:18081。请保护首次生成的 `local/.env`。开发机可用 `tools/managed-native.sh test-bundle /绝对路径` 验证运行中的离线环境。`./run.py down` 停止服务，保留数据卷。切换版本前须验证存储兼容性。
+安装依赖并准备 SDK 与 RocketMQ 后，运行 `tools/managed-native.sh release 新目录` 完成构建、检查和打包，或用 `tools/managed-native.sh bundle 新目录` 打包已有镜像。在相同架构的机器上进入发行目录，运行 `./run.py verify` 和 `./run.py up`。需要 Docker Compose、Python 3、Bash 与 OpenSSL。CLI 和 ACP 使用 Node.js 22。发行目录中的 CLI 随附设备端 Pi 依赖。将完整的 `cli/` 目录复制到同系统、同架构的设备时请保留符号链接，设备无需安装 pnpm。配对、读取工具和推理仍需要连接相应服务。离线平台默认地址为 127.0.0.1:18081。请保护首次生成的 `local/.env`。开发机可用 `tools/managed-native.sh test-bundle /绝对路径` 验证运行中的离线环境。`./run.py down` 停止服务，保留数据卷。切换版本前须验证存储兼容性。

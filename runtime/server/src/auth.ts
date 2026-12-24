@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { check, id, parseStrict, type Principal } from "@saa/protocol";
+import { check, id, parseStrict, type Principal } from "@agentrt/protocol";
 import type { IncomingMessage } from "node:http";
 export interface Access {
   tokens: Record<string, Principal>;
@@ -58,10 +58,10 @@ export function authenticate(req: IncomingMessage, access: Access): Principal {
     };
   }
   if (Object.hasOwn(access.tokens, token)) return access.tokens[token];
-  if (token.startsWith("saa.") && access.delegationKey) {
+  if (token.startsWith("agentrt.") && access.delegationKey) {
     const fields = token.split(".");
     const signed = createHmac("sha256", access.delegationKey)
-      .update("saa." + fields[1])
+      .update("agentrt." + fields[1])
       .digest();
     const sig = Buffer.from(fields[2] ?? "", "base64url");
     if (

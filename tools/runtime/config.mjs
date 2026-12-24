@@ -48,9 +48,9 @@ const agents = [
   { ...def, id: "echo", harness: "echo" },
   { ...def, id: "typescript", harness: "typescript" },
 ];
-mkdirSync(".saa", { mode: 0o700, recursive: true });
+mkdirSync(".agentrt", { mode: 0o700, recursive: true });
 const save = (name, text) =>
-  writeFileSync(".saa/" + name, text, { mode: 0o600, flag: "wx" });
+  writeFileSync(".agentrt/" + name, text, { mode: 0o600, flag: "wx" });
 save(
   "config.json",
   JSON.stringify(
@@ -72,16 +72,16 @@ save(
 save(
   "local.env",
   Object.entries({
-    SAA_TOKEN: user,
-    SAA_REVIEW_TOKEN: review,
-    SAA_WORKER_TOKEN: worker,
-    SAA_HANDS_TOKEN: hands,
-    SAA_ADMIN_TOKEN: admin,
+    AGENTRT_TOKEN: user,
+    AGENTRT_REVIEW_TOKEN: review,
+    AGENTRT_WORKER_TOKEN: worker,
+    AGENTRT_HANDS_TOKEN: hands,
+    AGENTRT_ADMIN_TOKEN: admin,
     POSTGRES_PASSWORD: key(),
   })
     .map(([k, v]) => k + "=" + v)
     .join("\n") + "\n",
 );
 console.log(
-  "Created .saa/config.json and .saa/local.env with per-role credentials.",
+  "Created .agentrt/config.json and .agentrt/local.env with per-role credentials.",
 );

@@ -10,15 +10,15 @@ test(
     const l = lab(t),
       api = await port();
     const host = l.host("node", ["clients/cli/dist/index.js", "serve"], {
-      SAA_APP_HOME: l.dir,
-      SAA_LOCAL_PORT: String(api),
+      AGENTRT_APP_HOME: l.dir,
+      AGENTRT_LOCAL_PORT: String(api),
     });
     await until(() => host.logs.includes("Runtime http"));
     await checkClients({
       mode: "local",
       endpoint: address(api),
       agentId: "review",
-      token: parseEnv(readFileSync(l.dir + "/local.env", "utf8")).SAA_TOKEN,
+      token: parseEnv(readFileSync(l.dir + "/local.env", "utf8")).AGENTRT_TOKEN,
       dir: l.dir,
     });
   },

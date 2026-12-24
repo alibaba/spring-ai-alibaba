@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVICE = ROOT / 'managed-agents'
+SERVICE = ROOT / 'cloud-agents'
 PLANES = ('gateway', 'control-plane', 'agent-service', 'tool-worker')
 IMAGE_NAMES = {'gateway': 'managed-agents-gateway',
                'control-plane': 'managed-agents-control-plane',
@@ -110,6 +110,8 @@ def manifest(args):
             'javaRevision': re.search(r'<revision>([^<]+)</revision>', (ROOT / 'pom.xml').read_text())[1],
             'sourceDirty': bool(run('git', 'status', '--porcelain', capture=True).strip()),
             'images': {p: f'{args.repository}/{IMAGE_NAMES[p]}:{args.version}' for p in PLANES},
+            'managedEngine': {'harness': 'pi', 'harnessVersion': json.loads(
+                (ROOT / 'harnesses/pi/package.json').read_text())['dependencies']['@earendil-works/pi-coding-agent']},
             'sdkVersions': {'java': re.search(r'<revision>([^<]+)</revision>', (ROOT / 'pom.xml').read_text())[1], 'python': re.search(r'^version = "([^"]+)"', (SERVICE / 'control-plane/sdk/python/pyproject.toml').read_text(), re.M)[1], 'dsh': json.loads((SERVICE / 'control-plane/sdk/dsh/package.json').read_text())['version']},
             'platforms': {'images': ['linux/amd64', 'linux/arm64'], 'cli': ['linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64']},
             'notes': 'Image digests are recorded separately by the images command. Registry references are publication targets, not proof of availability.'}
@@ -123,7 +125,10 @@ def package(args):
     deploy = out / 'managed-agents'
     # Explicit allowlist: never package local .env files or database backups.
     deploy.mkdir()
-    for name in ('compose.yaml', '.env.example', 'init-env.sh', 'postgres-init.sql', 'postgres-roles.sh', 'managed-mq-init.sh', 'kubernetes.env.example', 'kubernetes-migration.env.example', 'README.md'):
+    for name in ('compose.yaml', 'runtime.yaml', '.env.example', 'init-env.sh', 'postgres-init.sql',
+                 'postgres-roles.sh', 'managed-mq-init.sh', 'kubernetes.env.example',
+                 'kubernetes-migration.env.example', 'pi-worker.env.example', 'pi-drain.sql',
+                 'README.md', 'README.en.md'):
         shutil.copy2(SERVICE / 'deploy' / name, deploy / name)
     for name in ('LICENSE', 'NOTICE'):
         if (SERVICE / name).exists():
@@ -135,7 +140,8 @@ def package(args):
         '--app-version', args.version, '--destination', str(out))
     deploy = out / 'managed-agents-kubernetes'
     deploy.mkdir()
-    for name in ('kubernetes.env.example', 'kubernetes-migration.env.example', 'cloud-mq.env.example', 'managed-cloud-mq-init.py', 'control.env.example', 'service.env.example', 'hands.env.example', 'postgres-init.sql', 'postgres-roles.sh'):
+    for name in ('kubernetes.env.example', 'kubernetes-migration.env.example', 'cloud-mq.env.example', 'managed-cloud-mq-init.py', 'control.env.example', 'service.env.example', 'hands.env.example', 'pi-worker.env.example',
+                 'pi-drain.sql', 'postgres-init.sql', 'postgres-roles.sh'):
         shutil.copy2(SERVICE / 'deploy' / name, deploy / name)
     for name in ('cloud-rocketmq.md', 'cloud-rocketmq.en.md'):
         shutil.copy2(SERVICE / 'docs' / name, deploy / name)
@@ -183,8 +189,8 @@ def package_java_client(out):
     run('mvn', '-B', '-ntp', '-T1', '-pl', 'sdk/agent/java', '-am', 'package', '-DskipTests')
     module = ROOT / 'sdk/agent/java'
     for suffix in ('', '-sources', '-javadoc'):
-        shutil.copy2(module / 'target' / f'managed-agents-client-{revision}{suffix}.jar', out)
-    shutil.copy2(module / '.flattened-pom.xml', out / f'managed-agents-client-{revision}.pom')
+        shutil.copy2(module / 'target' / f'agent-sdk-{revision}{suffix}.jar', out)
+    shutil.copy2(module / '.flattened-pom.xml', out / f'agent-sdk-{revision}.pom')
     shutil.copy2(module / 'README.md', out / 'JAVA_SDK_README.md')
     shutil.copy2(module / 'README_zh.md', out / 'JAVA_SDK_README_zh.md')
 
@@ -275,8 +281,8 @@ def publish_github(args):
         with tempfile.TemporaryDirectory() as directory:
             notes = Path(directory) / 'notes.md'
             notes.write_text(f'Managed Agents {args.version}. Installation and usage: '
-                             '[English](https://github.com/alibaba/spring-ai-alibaba/blob/main/managed-agents/README.md) / '
-                             '[中文](https://github.com/alibaba/spring-ai-alibaba/blob/main/managed-agents/README_zh.md).\n')
+                             '[English](https://github.com/alibaba/spring-ai-alibaba/blob/main/cloud-agents/README.md) / '
+                             '[中文](https://github.com/alibaba/spring-ai-alibaba/blob/main/cloud-agents/README_zh.md).\n')
             run('gh', 'release', 'create', tag, '--verify-tag', '--draft',
                 '--title', f'Managed Agents {args.version}', '--notes-file', str(notes))
     missing = [str(args.output / name) for name in assets if name not in uploaded]

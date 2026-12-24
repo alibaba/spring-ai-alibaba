@@ -104,7 +104,9 @@ final class RuntimeHands implements AutoCloseable {
                                 HttpRequest.BodyPublishers.ofString(
                                         DurableJson.value(
                                                         Map.of(
-                                                                "version", "saa.v1", "data",
+                                                                "version",
+                                                                "agentrt.v1",
+                                                                "data",
                                                                 payload))
                                                 .toString()))
                         .build();
@@ -113,7 +115,7 @@ final class RuntimeHands implements AutoCloseable {
         if (response.statusCode() != 200)
             throw new IOException("Runtime " + op + " status " + response.statusCode());
         var body = DurableJson.parse(response.body());
-        if (!"saa.v1".equals(body.path("version").asText()))
+        if (!"agentrt.v1".equals(body.path("version").asText()))
             throw new IOException("Unknown protocol");
         return body.required("data");
     }

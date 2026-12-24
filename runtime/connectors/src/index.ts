@@ -1,8 +1,8 @@
-import { mcp } from "@saa/mcp";
+import { mcp } from "@agentrt/mcp";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { DurableRuntime } from "@saa/core";
-import { id, parseStrict, type Data, type Principal } from "@saa/protocol";
+import type { DurableRuntime } from "@agentrt/core";
+import { id, parseStrict, type Data, type Principal } from "@agentrt/protocol";
 export interface ConnectorConfig {
   tenant: string;
   target: string;

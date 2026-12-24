@@ -1,4 +1,4 @@
-import { type ManagedAgentClient } from "@saa/agent-sdk";
+import { type ManagedAgentClient } from "@agentrt/agent-sdk";
 import { readFileSync } from "node:fs";
 
 type Selection = {
@@ -56,7 +56,7 @@ export async function resources(
   if (cmd === "memory" && op === "create-store")
     return client.createStore(need(a, "name"));
   const agent = need(
-    v.agent || process.env.SAA_AGENT || (await client.defaultAgent())?.id,
+    v.agent || process.env.AGENTRT_AGENT || (await client.defaultAgent())?.id,
     "--agent ID",
   );
   if (cmd === "versions")

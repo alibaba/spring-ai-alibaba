@@ -44,6 +44,12 @@ final class ManagedTasks {
         this.records = records;
     }
 
+    long modelCalls(SessionKey root, String runId) {
+        return runtime.request(root, "usage", DurableJson.value(Map.of("runId", runId)), "read")
+                .required("modelCalls")
+                .asLong();
+    }
+
     record Edge(
             SessionKey parent,
             String parentRunId,

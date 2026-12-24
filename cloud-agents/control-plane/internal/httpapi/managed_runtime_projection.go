@@ -329,6 +329,9 @@ func (s *Server) projectRuntime(ctx context.Context, v *sessionapi.Session, cont
 			if e != nil {
 				return nil, e
 			}
+			if private && !s.localDev {
+				resolved["personalExecution"] = true
+			}
 			if options.DeviceID != "" {
 				if !private {
 					return nil, fmt.Errorf("device requires a private session")

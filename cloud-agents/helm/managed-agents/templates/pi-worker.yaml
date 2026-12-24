@@ -1,0 +1,67 @@
+# Copyright 2024-2026 the original author or authors.
+# Licensed under the Apache License, Version 2.0.
+{{- if and .Values.piWorker.enabled (not .Values.schema.only) }}
+{{- $worker := .Values.piWorker }}
+{{- if lt (int $worker.replicas) 1 }}{{- fail "piWorker.replicas must be positive" }}{{- end }}
+{{- $secret := required "piWorker.existingSecret is required" $worker.existingSecret }}
+{{- range $role := list "schema" "control-plane" "agent-service" "tool-worker" }}
+{{- if eq $secret (index $.Values $role).existingSecret }}{{- fail "Pi Worker requires a dedicated Secret" }}{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "service.name" . }}-pi-worker
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pi-worker
+spec:
+  replicas: {{ $worker.replicas }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: pi-worker
+  template:
+    metadata:
+      labels:
+        {{- include "service.labels" . | nindent 8 }}
+        app.kubernetes.io/component: pi-worker
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toJson . }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{ toJson . }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: pi-worker
+          image: {{ required "piWorker.image is required" $worker.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          command:
+            - node
+            - --input-type=module
+            - -e
+            - >-
+              import { VERSION } from '@earendil-works/pi-coding-agent';
+              if (VERSION !== '1.10.0') throw Error('Expected managed Pi 1.10.0');
+              await import('./agent-worker.mjs');
+          envFrom:
+            - secretRef: {name: {{ $secret | quote }}}
+          env:
+            - {name: AGENTRT_HARNESS, value: "pi"}
+            - {name: AGENTRT_HARNESSES, value: "pi"}
+            - {name: AGENTRT_STREAM, value: "true"}
+          resources: {{ toJson $worker.resources }}
+{{- end }}

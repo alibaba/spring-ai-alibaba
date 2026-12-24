@@ -15,7 +15,7 @@
 
 ```bash
 DSH_ROOT=/path/to/deepseek-harness
-PLUGIN=/path/to/spring-ai-alibaba/cloud-agents/control-plane/sdk/dsh
+PLUGIN=/path/to/agent-runtime/cloud-agents/control-plane/sdk/dsh
 ```
 
 ### 0. 确认源码 DSH 能起来
@@ -46,7 +46,7 @@ pnpm dsh web
 另开一个终端，从 Managed Agents 仓库启动本地栈（默认账号 `admin` / `admin`）：
 
 ```bash
-cd /path/to/spring-ai-alibaba/managed-agents
+cd /path/to/agent-runtime/managed-agents
 scripts/dev-down.sh && MANAGED_AGENTS_REBUILD=1 scripts/dev-up.sh
 ```
 
@@ -173,7 +173,7 @@ npx @deepseek-ai/dsh web
 ```yaml
 - insert:
     - id: controlplane
-      name: '/path/to/spring-ai-alibaba/cloud-agents/control-plane/sdk/dsh/dist/index.js'
+      name: '/path/to/agent-runtime/cloud-agents/control-plane/sdk/dsh/dist/index.js'
       config:
         controlHttp: http://localhost:8081
         contractPort: 18091

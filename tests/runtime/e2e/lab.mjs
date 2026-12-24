@@ -232,12 +232,12 @@ export async function suite(
     const proc = ctx.host("node", ["runtime/server/dist/index.js"], {
       DATABASE_URL: db,
       PORT: n,
-      SAA_CONFIG: config,
-      SAA_LEASE_MS: lease,
-      SAA_DELEGATION_KEY: external ?? "",
-      SAA_MODE: mode,
-      SAA_PREVIEW_KEY: ctx.id,
-      SAA_OUTBOX: outbox ? "true" : "false",
+      AGENTRT_CONFIG: config,
+      AGENTRT_LEASE_MS: lease,
+      AGENTRT_DELEGATION_KEY: external ?? "",
+      AGENTRT_MODE: mode,
+      AGENTRT_PREVIEW_KEY: ctx.id,
+      AGENTRT_OUTBOX: outbox ? "true" : "false",
     });
     await until(async () => (await fetch(url + "/readyz")).ok, 12000);
     return { proc, url, n };
@@ -259,13 +259,13 @@ export async function suite(
         ? ["-jar", "workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar"]
         : ["harnesses/typescript/dist/index.js"];
     return ctx.host(type === "spring" ? "java" : "node", args, {
-      SAA_URL: coordinator.url,
-      SAA_TOKEN: tokens[credential],
-      SAA_MODEL_PROXY: String(proxy),
-      SAA_STREAM: String(stream),
+      AGENTRT_URL: coordinator.url,
+      AGENTRT_TOKEN: tokens[credential],
+      AGENTRT_MODEL_PROXY: String(proxy),
+      AGENTRT_STREAM: String(stream),
       OPENAI_API_KEY: "test",
       OPENAI_BASE_URL: mock.url + "/v1",
-      SAA_MODEL: "fixture",
+      AGENTRT_MODEL: "fixture",
     });
   };
   return {

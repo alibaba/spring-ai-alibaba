@@ -9,7 +9,7 @@ import type {
   ManagedNotice,
   TaskTree,
   ManagedTrigger,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 import { Window, type Action } from "./personal-settings";
 import "./tasks.css";
 

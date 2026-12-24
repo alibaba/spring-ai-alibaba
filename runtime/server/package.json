@@ -1,5 +1,5 @@
 {
-  "name": "@saa/server",
+  "name": "@agentrt/server",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,12 +14,13 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/core": "workspace:*",
-    "@saa/storage": "workspace:*",
-    "@saa/connectors": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/core": "workspace:*",
+    "@agentrt/storage": "workspace:*",
+    "@agentrt/connectors": "workspace:*",
+    "@agentrt/pi": "workspace:*"
   },
   "bin": {
-    "saa-server": "dist/index.js"
+    "agentrt-server": "dist/index.js"
   }
 }

@@ -37,8 +37,8 @@ const env = {
   PATH: process.env.PATH,
   JAVA_HOME: process.env.JAVA_HOME,
   HOME: process.env.HOME,
-  SAA_HOME: resolve(home),
-  SAA_URL: url,
+  AGENTRT_HOME: resolve(home),
+  AGENTRT_URL: url,
 };
 const cli = (...args) =>
   JSON.parse(
@@ -246,9 +246,9 @@ try {
       {
         env: {
           ...env,
-          SAA_TOKEN: token,
-          SAA_TENANT: space.tenant,
-          SAA_NAMESPACE: space.name,
+          AGENTRT_TOKEN: token,
+          AGENTRT_TENANT: space.tenant,
+          AGENTRT_NAMESPACE: space.name,
         },
         encoding: "utf8",
         timeout: 50000,
@@ -282,9 +282,27 @@ try {
   const file = cli("upload", home + "/notes.txt");
   const artifact = cli("publish", file.id);
   assert.equal(artifact.fileId, file.id);
-  await mobile.getByText("产物", { exact: true }).click();
+  // The list can render before the post-action snapshot arrives. A visible,
+  // enabled download must never lose the click to the previous action.
+  const snapshotPath = (u) => u.pathname.endsWith("/v1/sessions/" + sessionId);
+  const refresh = Promise.withResolvers();
+  const hold = async (route) => {
+    await refresh.promise;
+    await route.continue();
+  };
+  const published = mobile.getByRole("button", { name: "notes.txt" });
+  await mobile.route(snapshotPath, hold);
+  try {
+    await mobile.getByText("产物", { exact: true }).click();
+    await published.waitFor();
+    assert.ok(await published.isDisabled());
+  } finally {
+    refresh.resolve();
+    await mobile.unrouteAll({ behavior: "wait" });
+  }
+  await expect(published).toBeEnabled();
   const download = mobile.waitForEvent("download");
-  await mobile.getByText("notes.txt", { exact: true }).click();
+  await published.click();
   assert.equal(readFileSync(await (await download).path(), "utf8"), content);
   console.log("CLI publication and mobile download verified");
   await desktop.getByRole("button", { name: "新建会话" }).click();

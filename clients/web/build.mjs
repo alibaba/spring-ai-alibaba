@@ -1,6 +1,6 @@
 // Both hosts serve the same chat application. The page selects a same-origin API.
 import { createRequire } from "node:module";
-import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -24,9 +24,9 @@ await build({
   format: "esm",
   outfile: resolve(output, cloud ? "chat.js" : "chat.bundle.js"),
   alias: {
-    "@saa/agent-sdk": resolve(root, "sdk/agent/typescript/src/index.ts"),
-    "@saa/runtime-sdk": resolve(root, "sdk/agent/runtime-ts/src/index.ts"),
-    "@saa/protocol": resolve(root, "runtime/protocol/src/index.ts"),
+    "@agentrt/agent-sdk": resolve(root, "sdk/agent/typescript/src/index.ts"),
+    "@agentrt/runtime-sdk": resolve(root, "sdk/agent/runtime-ts/src/index.ts"),
+    "@agentrt/protocol": resolve(root, "runtime/protocol/src/index.ts"),
   },
 });
 const html = await readFile(resolve(web, "public/index.html"), "utf8");
@@ -38,4 +38,9 @@ await writeFile(
         .replaceAll("Agent App Server", "Cloud Agents")
     : html,
 );
-await copyFile(resolve(web, "public/chat.css"), resolve(output, "chat.css"));
+const css = await Promise.all(
+  ["chat", "placement"].map((name) =>
+    readFile(resolve(web, "public/" + name + ".css"), "utf8"),
+  ),
+);
+await writeFile(resolve(output, "chat.css"), css.join("\n"));

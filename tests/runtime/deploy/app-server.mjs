@@ -43,10 +43,10 @@ for (const mode of ["embedded", "subprocess", "remote"]) {
         api = await port(),
         model = await port();
       const env = {
-        SAA_LOCAL_PORT: String(api),
-        SAA_APP_HOME: l.dir,
-        SAA_FIXTURE_PORT: String(model),
-        SAA_LEASE_MS: "1200",
+        AGENTRT_LOCAL_PORT: String(api),
+        AGENTRT_APP_HOME: l.dir,
+        AGENTRT_FIXTURE_PORT: String(model),
+        AGENTRT_LEASE_MS: "1200",
       };
       const host = l.host("node", [cli, "serve", "--mode", mode], env);
       await ready(host);
@@ -59,15 +59,15 @@ for (const mode of ["embedded", "subprocess", "remote"]) {
           return next && next !== first;
         });
       }
-      const client = new AgentClient(address(api), tokens.SAA_TOKEN);
+      const client = new AgentClient(address(api), tokens.AGENTRT_TOKEN);
       const s = await client.createSession({ agentId: "default" });
       const { turnId } = await s.submit("complete this job");
       if (mode === "remote") {
         assert.equal((await s.turn(turnId)).status, "queued");
         l.host("node", ["workers/agent/dist/index.js"], {
-          SAA_URL: address(api),
-          SAA_TOKEN: tokens.SAA_WORKER_TOKEN,
-          SAA_MODEL: "fixture",
+          AGENTRT_URL: address(api),
+          AGENTRT_TOKEN: tokens.AGENTRT_WORKER_TOKEN,
+          AGENTRT_MODEL: "fixture",
           OPENAI_BASE_URL: address(model) + "/v1",
         });
       }
@@ -87,7 +87,7 @@ for (const harness of ["typescript", "pi", "codex"]) {
       timeout: 38000,
       skip:
         harness === "codex" &&
-        !process.env.SAA_CODEX_BIN &&
+        !process.env.AGENTRT_CODEX_BIN &&
         spawnSync("codex", ["--version"]).status !== 0,
     },
     async (t) => {
@@ -143,12 +143,12 @@ for (const harness of ["typescript", "pi", "codex"]) {
       };
       const launch = () =>
         l.host("node", [cli, "server", "--harness", harness], {
-          SAA_APP_HOME: l.dir,
-          SAA_LOCAL_PORT: String(api),
-          SAA_WORKER_TOKEN: worker,
-          SAA_CONFIG_JSON: JSON.stringify(config),
-          SAA_MODEL: "fixture",
-          SAA_LEASE_MS: "1200",
+          AGENTRT_APP_HOME: l.dir,
+          AGENTRT_LOCAL_PORT: String(api),
+          AGENTRT_WORKER_TOKEN: worker,
+          AGENTRT_CONFIG_JSON: JSON.stringify(config),
+          AGENTRT_MODEL: "fixture",
+          AGENTRT_LEASE_MS: "1200",
           OPENAI_BASE_URL: model.url + "/v1",
           OPENAI_API_KEY: "fixture",
         });
@@ -170,7 +170,7 @@ for (const harness of ["typescript", "pi", "codex"]) {
         const db = new DatabaseSync(l.dir + "/runtime.db", { readOnly: true });
         try {
           return JSON.parse(
-            db.prepare("SELECT payload FROM saa_turns WHERE turn_id=?").get(id)
+            db.prepare("SELECT payload FROM agentrt_turns WHERE turn_id=?").get(id)
               .payload,
           ).checkpoint;
         } finally {
@@ -217,7 +217,7 @@ for (const harness of ["typescript", "pi", "codex"]) {
         assert.ok(
           outputs.every((o) => JSON.stringify(o.output).includes("artifact-")),
         );
-        assert.doesNotMatch(JSON.stringify(inputs), /saa-pending-/);
+        assert.doesNotMatch(JSON.stringify(inputs), /agentrt-pending-/);
         assert.equal(
           inputs.filter((i) => JSON.stringify(i).includes("two jobs")).length,
           1,
@@ -268,7 +268,7 @@ test("embedded workers cannot claim with a user credential", async (t) => {
       },
       [{ harness: "typescript", mode: "embedded" }],
       {
-        SAA_WORKER_TOKEN: user,
+        AGENTRT_WORKER_TOKEN: user,
         DATABASE_URL: l.dir + "/runtime.db",
         PORT: "0",
       },
@@ -285,11 +285,11 @@ if (process.env.MANAGED_AGENTSCOPE_WORKER === "true")
         const l = lab(t),
           api = await port();
         const host = l.host("node", [cli, "serve", "--harness", harness], {
-          SAA_APP_HOME: l.dir,
-          SAA_LOCAL_PORT: String(api),
+          AGENTRT_APP_HOME: l.dir,
+          AGENTRT_LOCAL_PORT: String(api),
         });
         await ready(host);
-        const client = new AgentClient(address(api), creds(l.dir).SAA_TOKEN);
+        const client = new AgentClient(address(api), creds(l.dir).AGENTRT_TOKEN);
         const s = await client.createSession({ agentId: "default" });
         const { turnId } = await s.submit("build");
         const result = await completed(s, turnId, 35000);

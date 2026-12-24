@@ -4,11 +4,11 @@ import { randomUUID } from "node:crypto";
 import { parseArgs, parseEnv } from "node:util";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseStrict, type Definition } from "@saa/protocol";
-import type { RuntimeConfig } from "@saa/server";
+import { parseStrict, type Definition } from "@agentrt/protocol";
+import type { RuntimeConfig } from "@agentrt/server";
 import { startApp } from "./app.js";
-import { workspace, codingTools } from "@saa/workspace";
-import { validate, type Mode, type Pool } from "@saa/agent-worker";
+import { workspace, codingTools } from "@agentrt/workspace";
+import { validate, type Mode, type Pool } from "@agentrt/agent-worker";
 
 function localConfig(
   home: string,
@@ -28,7 +28,7 @@ function localConfig(
     ];
     writeFileSync(
       file,
-      keys.map((k) => "SAA_" + k + "=" + randomUUID() + "\n").join(""),
+      keys.map((k) => "AGENTRT_" + k + "=" + randomUUID() + "\n").join(""),
       { mode: 0o600, flag: "wx" },
     );
   }
@@ -40,8 +40,8 @@ function localConfig(
     "HANDS_TOKEN",
     "ADMIN_TOKEN",
   ])
-    if (!saved["SAA_" + key]) throw Error("Missing local credential " + key);
-  env.SAA_WORKER_TOKEN = saved.SAA_WORKER_TOKEN;
+    if (!saved["AGENTRT_" + key]) throw Error("Missing local credential " + key);
+  env.AGENTRT_WORKER_TOKEN = saved.AGENTRT_WORKER_TOKEN;
   const harnesses = [...new Set(pools.map((p) => p.harness))];
   const tenant = "local";
   const def: Definition = {
@@ -69,26 +69,26 @@ function localConfig(
   };
   return {
     tokens: {
-      [saved.SAA_TOKEN]: { tenant, kind: "user", subject: "developer" },
-      [saved.SAA_REVIEW_TOKEN]: {
+      [saved.AGENTRT_TOKEN]: { tenant, kind: "user", subject: "developer" },
+      [saved.AGENTRT_REVIEW_TOKEN]: {
         tenant,
         kind: "user",
         subject: "reviewer",
         agentIds: [],
       },
-      [saved.SAA_WORKER_TOKEN]: {
+      [saved.AGENTRT_WORKER_TOKEN]: {
         tenant,
         kind: "worker",
         subject: "app",
         harnesses,
       },
-      [saved.SAA_HANDS_TOKEN]: {
+      [saved.AGENTRT_HANDS_TOKEN]: {
         tenant,
         kind: "hands",
         subject: "desktop",
         target: "desktop",
       },
-      [saved.SAA_ADMIN_TOKEN]: { tenant, kind: "admin", subject: "operator" },
+      [saved.AGENTRT_ADMIN_TOKEN]: { tenant, kind: "admin", subject: "operator" },
     },
     agents: [
       def,
@@ -104,7 +104,7 @@ function localConfig(
         : []),
     ],
     connectors: demo
-      ? [{ tenant, target: "ci", url: env.SAA_LOCAL_JOB_URL! }]
+      ? [{ tenant, target: "ci", url: env.AGENTRT_LOCAL_JOB_URL! }]
       : [],
   };
 }
@@ -120,33 +120,33 @@ export async function main(
 ) {
   const env = { ...process.env };
   // CLI profiles do not select a Runtime service role.
-  if (env.SAA_MODE === "local" || env.SAA_MODE === "cloud") delete env.SAA_MODE;
-  if (options.workspace) env.SAA_WORKSPACE = options.workspace;
-  if (options["allow-shell"]) env.SAA_ALLOW_SHELL = "true";
-  if (env.SAA_ALLOW_SHELL === "true" && !env.SAA_WORKSPACE)
+  if (env.AGENTRT_MODE === "local" || env.AGENTRT_MODE === "cloud") delete env.AGENTRT_MODE;
+  if (options.workspace) env.AGENTRT_WORKSPACE = options.workspace;
+  if (options["allow-shell"]) env.AGENTRT_ALLOW_SHELL = "true";
+  if (env.AGENTRT_ALLOW_SHELL === "true" && !env.AGENTRT_WORKSPACE)
     throw Error("Shell execution requires an explicit workspace");
-  const home = env.SAA_APP_HOME ?? ".saa";
+  const home = env.AGENTRT_APP_HOME ?? ".agentrt";
   mkdirSync(home, { recursive: true, mode: 0o700 });
   env.DATABASE_URL ??= join(home, "runtime.db");
-  env.PORT = env.SAA_LOCAL_PORT ?? env.PORT ?? "8100";
-  const harness = options.harness ?? env.SAA_HARNESS ?? "typescript";
+  env.PORT = env.AGENTRT_LOCAL_PORT ?? env.PORT ?? "8100";
+  const harness = options.harness ?? env.AGENTRT_HARNESS ?? "typescript";
   const mode =
     options.mode ??
-    env.SAA_WORKER_MODE ??
+    env.AGENTRT_WORKER_MODE ??
     (["typescript", "pi"].includes(harness) ? "embedded" : "subprocess");
-  const pools: Pool[] = env.SAA_WORKERS
-    ? JSON.parse(env.SAA_WORKERS)
+  const pools: Pool[] = env.AGENTRT_WORKERS
+    ? JSON.parse(env.AGENTRT_WORKERS)
     : [
         {
           harness,
           mode: mode as Mode,
           concurrency: Number(
-            env.SAA_CONCURRENCY ?? (mode === "embedded" ? 4 : 1),
+            env.AGENTRT_CONCURRENCY ?? (mode === "embedded" ? 4 : 1),
           ),
         },
       ];
   if (!Array.isArray(pools) || !pools.length)
-    throw Error("SAA_WORKERS must contain at least one pool");
+    throw Error("AGENTRT_WORKERS must contain at least one pool");
   for (const pool of pools) validate(pool);
   let fixture: import("node:http").Server | undefined;
   const closeFixture = () => {
@@ -160,22 +160,22 @@ export async function main(
         : "../../tests/runtime/e2e/fixture.mjs";
       const service = await (
         await import(new URL(path, import.meta.url).href)
-      ).fixture(Number(env.SAA_FIXTURE_PORT ?? 0));
+      ).fixture(Number(env.AGENTRT_FIXTURE_PORT ?? 0));
       fixture = service.server;
       env.OPENAI_BASE_URL = service.url + "/v1";
       env.OPENAI_API_KEY = "fixture";
-      env.SAA_MODEL = "fixture";
-      env.SAA_LOCAL_JOB_URL = service.url + "/jobs";
+      env.AGENTRT_MODEL = "fixture";
+      env.AGENTRT_LOCAL_JOB_URL = service.url + "/jobs";
     }
     const config =
-      env.SAA_CONFIG_JSON ??
-      (env.SAA_CONFIG ? readFileSync(env.SAA_CONFIG, "utf8") : undefined);
+      env.AGENTRT_CONFIG_JSON ??
+      (env.AGENTRT_CONFIG ? readFileSync(env.AGENTRT_CONFIG, "utf8") : undefined);
     const tools =
-      env.SAA_WORKSPACE && !config && !options.demo
+      env.AGENTRT_WORKSPACE && !config && !options.demo
         ? (
             await codingTools(
-              workspace(env.SAA_WORKSPACE),
-              env.SAA_ALLOW_SHELL === "true",
+              workspace(env.AGENTRT_WORKSPACE),
+              env.AGENTRT_ALLOW_SHELL === "true",
             )
           ).definitions
         : [];

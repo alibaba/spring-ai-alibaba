@@ -16,6 +16,64 @@ const identifiers =
 const properties = {
   ...Object.fromEntries(identifiers.map((k) => [k, id])),
   expectedAgentVersion: id,
+  expectedPlacementRevision: n,
+  deviceId: id,
+  taskBudget: object(
+    {
+      rootSessionId: id,
+      rootTurnId: id,
+      maxModelCalls: { type: "integer", minimum: 1, maximum: 1000 },
+      maxParallel: { type: "integer", minimum: 1, maximum: 64 },
+      deadline: n,
+    },
+    ["rootSessionId", "rootTurnId"],
+  ),
+  placementRevision: n,
+  context: object(
+    {
+      format: { const: "agentrt.context.v1" },
+      source: object(
+        {
+          service: { enum: ["local", "cloud"] },
+          sessionId: id,
+          sequence: { type: "string", pattern: "^[0-9]{1,20}$" },
+          agentId: id,
+          version: id,
+          harness: id,
+        },
+        ["service", "sessionId", "sequence", "agentId", "version", "harness"],
+      ),
+      history: {
+        type: "array",
+        maxItems: 32,
+        items: object({ turnId: id, input: str, output: str }, [
+          "turnId",
+          "input",
+          "output",
+        ]),
+      },
+      summary: str,
+      resources: {
+        type: "array",
+        maxItems: 16,
+        items: object({ name: id, text: str }, ["name", "text"]),
+      },
+    },
+    ["format", "source", "history"],
+  ),
+  confirmedDigest: { type: "string", pattern: "^[a-f0-9]{64}$" },
+  turnIds: { type: "array", items: id },
+  summary: str,
+  resources: {
+    type: "array",
+    maxItems: 16,
+    items: object({ name: id, text: str }, ["name", "text"]),
+  },
+  instanceId: id,
+  harnessDevice: { type: ["string", "null"] },
+  confirmDevices: object(),
+  channel: { enum: ["heartbeat", "model", "hands"] },
+  method: str,
   input: str,
   expiresAt: n,
   generation: n,
@@ -99,6 +157,16 @@ const mandatory = {
     graph: ["turnId"],
     upload: ["requestId", "name", "base64"],
     download: ["artifactId"],
+    exportContext: [],
+    importContext: ["requestId", "context", "confirmedDigest"],
+    placement: [],
+    configurePlacement: [
+      "requestId",
+      "expectedPlacementRevision",
+      "harnessDevice",
+      "tools",
+    ],
+    device: ["deviceId", "channel"],
     handoff: ["requestId", "from", "to", "workspace", "manifest"],
     openThread: ["threadId", "requestId"],
     fork: ["threadId", "requestId"],
@@ -157,13 +225,14 @@ const fields = {
 };
 const document = {
   openapi: "3.1.0",
-  info: { title: "Spring AI Alibaba Durable Runtime", version: VERSION },
+  info: { title: "Agent Runtime", version: VERSION },
   security: [{ Bearer: [] }],
   components: {
     securitySchemes: { Bearer: { type: "http", scheme: "bearer" } },
     schemas: {
-      Identifier: JSON.parse(readFileSync("runtime/protocol/schema.json", "utf8")).$defs
-        .id,
+      Identifier: JSON.parse(
+        readFileSync("runtime/protocol/schema.json", "utf8"),
+      ).$defs.id,
       Response: object({ version: { const: VERSION }, data: object() }, [
         "version",
         "data",
@@ -206,7 +275,42 @@ for (const [group, list] of Object.entries(operations)) {
             ...required,
             ...(group === "session" && op === "fork" ? ["position"] : []),
             ...fields[group].split(" "),
-            ...(name === "worker_claim" ? ["agentId"] : []),
+            ...(name === "session_configurePlacement"
+              ? ["confirmDevices"]
+              : []),
+            ...(name === "session_device"
+              ? [
+                  "method",
+                  "workspace",
+                  "manifest",
+                  "stateVersion",
+                  "harnessVersion",
+                  "harness",
+                  "modelEndpoint",
+                  "tools",
+                  "placementRevision",
+                  "usage",
+                  "operation",
+                  "epoch",
+                  "admit",
+                  "iteration",
+                  "decision",
+                  "text",
+                  "kind",
+                  "receiptId",
+                  "commitId",
+                  "retry",
+                  "executionId",
+                  "revision",
+                ]
+              : []),
+            ...(name === "session_exportContext"
+              ? ["turnIds", "resources", "summary"]
+              : []),
+            ...(name === "session_submit"
+              ? ["expectedPlacementRevision", "taskBudget"]
+              : []),
+            ...(name === "worker_claim" ? ["agentId", "instanceId"] : []),
             ...(name === "execution_renew" ? ["admit"] : []),
             ...(name === "worker_commit"
               ? ["programStep", "delayMs", "timerOnly"]
@@ -296,16 +400,16 @@ for (const [path, source] of [
       ";",
   ],
   [
-    "sdk/agent/runtime-java/src/main/java/com/alibaba/cloud/ai/durable/OperationRef.java",
-    "package com.alibaba.cloud.ai.durable;\n\n// Generated with tools/contract.mjs\npublic record OperationRef(" +
+    "sdk/agent/runtime-java/src/main/java/com/alibaba/agentrt/OperationRef.java",
+    "package com.alibaba.agentrt;\n\n// Generated with tools/contract.mjs\npublic record OperationRef(" +
       Object.keys(properties.operation.properties)
         .map((field) => "String " + field)
         .join(", ") +
       ") {}",
   ],
   [
-    "sdk/agent/runtime-java/src/main/java/com/alibaba/cloud/ai/durable/Methods.java",
-    "package com.alibaba.cloud.ai.durable;\n\n// Generated with tools/contract.mjs\npublic final class Methods {\n    private Methods() {}\n" +
+    "sdk/agent/runtime-java/src/main/java/com/alibaba/agentrt/Methods.java",
+    "package com.alibaba.agentrt;\n\n// Generated with tools/contract.mjs\npublic final class Methods {\n    private Methods() {}\n" +
       methods
         .map(
           (k) =>

@@ -1,15 +1,15 @@
 import com.fasterxml.jackson.databind.node.TextNode;
-import io.ma.managed.client.ServiceClient;
+import com.alibaba.agentrt.client.ServiceClient;
 import java.time.Duration;
 import java.util.UUID;
 
 /** Continue an existing Managed Agents session from another Java process. */
 public class PersonalChat {
     public static void main(String[] args) throws Exception {
-        var sessions = ServiceClient.builder(System.getenv("SAA_URL"))
-                .apiToken(System.getenv("SAA_TOKEN"))
-                .tenant(System.getenv("SAA_TENANT"))
-                .namespace(System.getenv("SAA_NAMESPACE"))
+        var sessions = ServiceClient.builder(System.getenv("AGENTRT_URL"))
+                .apiToken(System.getenv("AGENTRT_TOKEN"))
+                .tenant(System.getenv("AGENTRT_TENANT"))
+                .namespace(System.getenv("AGENTRT_NAMESPACE"))
                 .timeout(Duration.ofSeconds(45))
                 .build().managedSessions();
         String session = args[0];

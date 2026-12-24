@@ -4,9 +4,9 @@ set +x
 set -eu
 umask 077
 cd "$(dirname "$0")/../.."
-namespace=${SAA_NAMESPACE:-saa-durable-runtime}
+namespace=${AGENTRT_NAMESPACE:-agentrt-durable-runtime}
 model=qwen4-max
-jar=${SAA_WORKER_JAR:-workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar}
+jar=${AGENTRT_WORKER_JAR:-workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar}
 : "${DASHSCOPE_API_KEY:?Set DASHSCOPE_API_KEY in the local environment}"
 key=$DASHSCOPE_API_KEY
 unset DASHSCOPE_API_KEY
@@ -30,8 +30,8 @@ for i in $(seq 1 30); do
   port=$(sed -nE 's/^Forwarding from 127.0.0.1:([0-9]+) .*/\1/p' "$log" | head -1)
   if [ -n "$port" ] && curl -fs --max-time 2 "http://127.0.0.1:$port/readyz" >/dev/null; then
     echo "Connected to $namespace/durable-execution. Starting local $model model worker."
-    SAA_URL="http://127.0.0.1:$port" SAA_TOKEN="$access" SAA_STREAM=false \
-      SAA_MODEL_PROXY=false SAA_MODEL="$model" OPENAI_API_KEY="$key" \
+    AGENTRT_URL="http://127.0.0.1:$port" AGENTRT_TOKEN="$access" AGENTRT_STREAM=false \
+      AGENTRT_MODEL_PROXY=false AGENTRT_MODEL="$model" OPENAI_API_KEY="$key" \
       OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1 \
       java -XX:ActiveProcessorCount=2 -Xmx512m -jar "$jar" &
     worker=$!

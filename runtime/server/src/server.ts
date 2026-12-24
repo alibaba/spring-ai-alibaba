@@ -5,8 +5,8 @@ import {
 } from "node:http";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { previewChannel, WriterUnavailable } from "@saa/storage";
-import { DurableRuntime } from "@saa/core";
+import { previewChannel, WriterUnavailable } from "@agentrt/storage";
+import { DurableRuntime } from "@agentrt/core";
 import { PreviewWindow } from "./previews.js";
 import { proxyModel, retrieve } from "./proxy.js";
 import {
@@ -20,7 +20,7 @@ import {
   type Data,
   type ApiGroup,
   type Principal,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import { authenticate, type Access } from "./auth.js";
 
 async function read(req: IncomingMessage, raw = false, digest?: string) {
@@ -61,7 +61,7 @@ export function httpHost(
   const pause = (
     tenant: string,
     signal: AbortSignal,
-    ms = process.env.SAA_OUTBOX === "true" ? 1500 : 200,
+    ms = process.env.AGENTRT_OUTBOX === "true" ? 1500 : 200,
   ) =>
     new Promise<void>((resolve) => {
       const group = sleepers.get(tenant) ?? new Set<() => void>();
@@ -88,7 +88,7 @@ export function httpHost(
   const live = new PreviewWindow();
   const channel = previewChannel(
     process.env.DATABASE_URL,
-    process.env.SAA_PREVIEW_KEY,
+    process.env.AGENTRT_PREVIEW_KEY,
     (raw) => {
       const item = JSON.parse(raw);
       if (item.origin === origin) return;
@@ -142,7 +142,13 @@ export function httpHost(
         check(d.kind === "knowledge", "unsupported context");
         return retrieve(result, actor, access.routes ?? [], signal);
       }
-      if (group === "worker" && op === "preview") {
+      if (
+        (group === "worker" && op === "preview") ||
+        (group === "session" &&
+          op === "device" &&
+          d.channel === "model" &&
+          d.method === "preview")
+      ) {
         check(
           typeof d.text === "string" && d.text.length <= 16384,
           "invalid preview",

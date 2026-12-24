@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 {{- if not .Values.schema.only }}
 {{- $name := include "service.name" . }}
+{{- if not (has .Values.managedAdmission (list "active" "drain")) }}{{- fail "managedAdmission must be active or drain" }}{{- end }}
 {{- if not (has .Values.durable.objects (list "database" "file" "s3" "oss")) }}{{- fail "durable.objects must be database, file, s3 or oss" }}{{- end }}
 {{- $repository := required "imageRepository is required" .Values.imageRepository }}
 {{- range $plane, $port := dict "gateway" 18080 "control-plane" 8081 "agent-service" 8084 "tool-worker" 8085 }}
@@ -87,6 +88,9 @@ spec:
             - {name: CONTROL_PLANE_WORKSPACE_ROOT, value: /data/workspaces}
             - {name: CONTROL_PLANE_ARTIFACT_ROOT, value: /data/artifacts}
             {{- else if eq $plane "agent-service" }}
+            - {name: MANAGED_AGENTS_RUNTIME_ADMISSION, value: {{ $.Values.managedAdmission | quote }}}
+            - {name: MANAGED_AGENTS_RUNTIME_HARNESS, value: "pi"}
+            - {name: MANAGED_AGENTS_RUNTIME_HARNESSES, value: "pi"}
             - {name: MANAGED_AGENTS_CONTROL_PLANE_URL, value: "http://{{ $name }}-control-plane:8081"}
             - {name: MANAGED_DURABLE_INTERNAL_PORT, value: "9084"}
             - {name: MANAGED_DURABLE_SERVICE_PARALLELISM, value: {{ $.Values.durable.serviceParallelism | quote }}}

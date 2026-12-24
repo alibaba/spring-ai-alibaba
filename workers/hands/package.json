@@ -1,5 +1,5 @@
 {
-  "name": "@saa/hands",
+  "name": "@agentrt/hands",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,12 +14,12 @@
     }
   },
   "dependencies": {
-    "@saa/hands-sdk": "workspace:*",
-    "@saa/protocol": "workspace:*",
-    "@saa/runtime-sdk": "workspace:*",
-    "@saa/mcp": "workspace:*"
+    "@agentrt/hands-sdk": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/runtime-sdk": "workspace:*",
+    "@agentrt/mcp": "workspace:*"
   },
   "bin": {
-    "saa-hands": "dist/index.js"
+    "agentrt-hands": "dist/index.js"
   }
 }

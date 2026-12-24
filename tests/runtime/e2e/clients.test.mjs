@@ -11,10 +11,10 @@ test(
   async (t) => {
     const s = await suite(t, { database: await pg(t) });
     const env = {
-      SAA_URL: s.server.url,
-      SAA_MODE: "local",
-      SAA_TOKEN: s.tokens.alice,
-      SAA_HOME: s.dir,
+      AGENTRT_URL: s.server.url,
+      AGENTRT_MODE: "local",
+      AGENTRT_TOKEN: s.tokens.alice,
+      AGENTRT_HOME: s.dir,
     };
     const cli = async (...args) =>
       JSON.parse(

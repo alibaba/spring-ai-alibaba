@@ -18,13 +18,13 @@ package io.ma.managed.server.agentservice.platform;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.agentscope.durable.DurableJson;
-import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /** A read grant exposes pending work. Only an approver may inspect its arguments. */
 final class ApprovalVisibility {
     private ApprovalVisibility() {}
 
-    static Object project(String operation, Object result, BooleanSupplier allowed) {
+    static Object project(String operation, Object result, Predicate<String> allowed) {
         switch (operation) {
             case "session",
                     "snapshot",
@@ -42,19 +42,35 @@ final class ApprovalVisibility {
         JsonNode body = "receipt".equals(operation) ? value.path("result") : value;
         if (body.has("snapshot")) body = body.get("snapshot");
         if (body.isArray() && "interactions".equals(operation)) {
-            if (body.isEmpty() || allowed.getAsBoolean()) return result;
+            if (body.isEmpty() || allowed.test("approve")) return result;
             var copy = body.deepCopy();
             restrict(copy);
             return copy;
         }
         var pending = body.at("/projection/interactions");
-        if (pending.isEmpty() && !body.has("tasks")) return result;
-        if (allowed.getAsBoolean()) return result;
+        boolean hideApprovals =
+                (!pending.isEmpty() || body.has("tasks")) && !allowed.test("approve");
+        boolean hideInputs = false;
+        for (var message : body.at("/projection/messages")) {
+            if (message.path("messageId").asText().startsWith("pending:")) {
+                hideInputs = !allowed.test("invoke");
+                break;
+            }
+        }
+        if (!hideApprovals && !hideInputs) return result;
         JsonNode copy = value.deepCopy();
         JsonNode target = "receipt".equals(operation) ? copy.path("result") : copy;
         if (target.has("snapshot")) target = target.get("snapshot");
-        restrict(target.at("/projection/interactions"));
-        for (var task : target.path("tasks")) restrict(task.path("pending"));
+        if (hideApprovals) {
+            restrict(target.at("/projection/interactions"));
+            for (var task : target.path("tasks")) restrict(task.path("pending"));
+        }
+        if (hideInputs) {
+            var keys = target.at("/projection/messages").fieldNames();
+            while (keys.hasNext()) {
+                if (keys.next().startsWith("pending:")) keys.remove();
+            }
+        }
         return copy;
     }
 

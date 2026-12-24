@@ -30,12 +30,12 @@ test("Durable Session uses the execution facade and owns client projections", ()
       if (area !== "execution") {
         assert.doesNotMatch(
           source,
-          /\bsaa_(turns|jobs|calls|deadlines|checkpoints|steps|turn_routes|requirements|metering|attempts|operations)\b/i,
+          /\bagentrt_(turns|jobs|calls|deadlines|checkpoints|steps|turn_routes|requirements|metering|attempts|operations)\b/i,
           name,
         );
       }
       if (area === "execution") {
-        assert.doesNotMatch(source, /\bsaa_(messages|events)\b/i, name);
+        assert.doesNotMatch(source, /\bagentrt_(messages|events)\b/i, name);
       }
     }
   }

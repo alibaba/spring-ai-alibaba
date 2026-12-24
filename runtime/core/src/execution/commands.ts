@@ -1,9 +1,10 @@
-import { check, integer, id, obj, type Data } from "@saa/protocol";
+import { check, integer, id, obj, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { cursor } from "../shared/cursors.js";
 import { conflict, allow, uuid, type Thread } from "../shared/records.js";
 import { visible, type Turn } from "./records.js";
 import { saveTurn, readTurn } from "./store.js";
+import { taskBudget } from "./task-budget.js";
 import { enqueue } from "./turn.js";
 import { control, cancel } from "./control.js";
 
@@ -31,7 +32,7 @@ export async function grant(c: Context, d: Data) {
   });
   if (c.permit() === "active") {
     for (const row of await tx.rows(
-      "SELECT payload FROM saa_turns WHERE tenant=? AND sid=? AND active=1",
+      "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=? AND active=1",
       ...sk,
     )) {
       const t: Turn = JSON.parse(row.payload);
@@ -51,6 +52,8 @@ export async function submit(c: Context, tid: string, d: Data) {
   const { actor: p, sk, tx } = c;
   const th = await c.thread(tid);
   allow(c.permit() === "active");
+  if (d.expectedPlacementRevision !== undefined)
+    conflict(d.expectedPlacementRevision === (c.session.placement?.revision ?? 0), "execution placement changed");
   if (d.expectedAgentVersion !== undefined)
     conflict(
       d.agentId === th.definition.id &&
@@ -62,7 +65,7 @@ export async function submit(c: Context, tid: string, d: Data) {
   if (d.turnId !== undefined)
     conflict(
       !(await tx.one(
-        "SELECT 1 FROM saa_turns WHERE tenant=? AND sid=? AND turn_id=?",
+        "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=? AND turn_id=?",
         ...sk,
         d.turnId,
       )),
@@ -77,7 +80,7 @@ export async function submit(c: Context, tid: string, d: Data) {
       : undefined;
   check(!handler || spec, "unknown handler");
   const row = await tx.one(
-    "SELECT payload FROM saa_turns WHERE tenant=? AND sid=? AND tid=? AND active=1 ORDER BY ordinal LIMIT 1",
+    "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=? AND tid=? AND active=1 ORDER BY ordinal LIMIT 1",
     ...sk,
     tid,
   );
@@ -128,7 +131,7 @@ export async function submit(c: Context, tid: string, d: Data) {
     d.maxModelCalls,
     d.turnId,
     d.maxTokensPerTurn,
-    { handler, participantOf },
+    { handler, participantOf, taskBudget: await taskBudget(c, d) },
   );
   if (current && participantOf) {
     (current.participants ??= []).push(t.turnId);

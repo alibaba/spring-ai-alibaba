@@ -9,7 +9,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import io.ma.managed.client.ServiceClient;
+import com.alibaba.agentrt.client.ServiceClient;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 

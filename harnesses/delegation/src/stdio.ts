@@ -4,19 +4,48 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  ListResourcesRequestSchema,
+  ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { delegateClient, dispatch, tools } from "./index.js";
+import {
+  delegateClient,
+  dispatch,
+  tools,
+  delegatedSessions,
+  delegatedTask,
+} from "./index.js";
 const server = new Server(
-  { name: "saa", version: "0.1.0" },
-  { capabilities: { tools: {} } },
+  { name: "agentrt", version: "0.1.0" },
+  { capabilities: { tools: {}, resources: {} } },
 );
 const client = delegateClient();
+server.setRequestHandler(ListResourcesRequestSchema, async ({ params }) => {
+  const { items, nextCursor } = await delegatedSessions(client, params?.cursor);
+  return {
+    resources: items.map((s) => ({
+      uri: "agentrt://tasks/" + s.sessionId,
+      name: s.title + " · " + s.sessionId,
+      mimeType: "application/json",
+    })),
+    nextCursor,
+  };
+});
+server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+  const uri = params.uri;
+  if (!uri.startsWith("agentrt://tasks/")) throw Error("Unknown resource");
+  const task = await delegatedTask(client, uri.slice("agentrt://tasks/".length));
+  return {
+    contents: [
+      { uri, mimeType: "application/json", text: JSON.stringify(task) },
+    ],
+  };
+});
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   try {
     const data = await dispatch(
       client,
-      process.env.SAA_AGENT ?? "default",
+      process.env.AGENTRT_AGENT ?? "default",
       params.name,
       params.arguments ?? {},
     );

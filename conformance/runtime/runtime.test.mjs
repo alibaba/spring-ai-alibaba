@@ -109,6 +109,11 @@ test("convert a queued Turn to a steering message atomically and only once", asy
   );
   const receipt = await control(active, "steer", data);
   assert.deepEqual(await control(active, "steer", data), receipt);
+  const merged = (await session("snapshot", { includeMessages: true }))
+    .pendingInputs;
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].sourceTurnId, source);
+  assert.equal(merged[0].input, "additional context");
   assert.equal((await session("turn", { turnId: source })).status, "canceled");
   await assert.rejects(
     control(active, "steer", { ...data, requestId: "twice" }),
@@ -643,7 +648,7 @@ test("a failed Session projection rolls back the execution, receipt and notifica
   s.rt.notifications.add(() => notifications++);
   const sql = (q) => s.rt.db.transact((tx) => tx.exec(q));
   await sql(
-    "CREATE TRIGGER reject_history BEFORE INSERT ON saa_messages BEGIN SELECT RAISE(ABORT, 'projection failed'); END",
+    "CREATE TRIGGER reject_history BEFORE INSERT ON agentrt_messages BEGIN SELECT RAISE(ABORT, 'projection failed'); END",
   );
   await assert.rejects(
     s.commit(work, command, "agent", "final"),
@@ -748,7 +753,7 @@ test("session removal cleans up message and checkpoint data", async (t) => {
   await complete(s, "remove");
   await s.session("close");
   await s.rt.call(principal("admin"), "admin", "purge", { sessionId: "s" });
-  for (const table of ["saa_messages", "saa_checkpoints", "saa_steps"])
+  for (const table of ["agentrt_messages", "agentrt_checkpoints", "agentrt_steps"])
     assert.equal(
       await s.rt.db.transact((tx) =>
         tx.one("SELECT 1 FROM " + table + " WHERE sid='s'"),
@@ -856,7 +861,7 @@ test("an unsafe local call stays in reconciliation on exhausted owner loss", asy
 });
 
 test("count consecutive owner losses across SQLite close and runtime restart", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "saa-resume-"));
+  const dir = await mkdtemp(join(tmpdir(), "agentrt-resume-"));
   try {
     const { submit, claim, restart, advance, session } = await setup(t, [], {
       file: join(dir, "test.db"),
@@ -983,15 +988,15 @@ for (const damage of ["missing", "version", "hash"])
     });
     await db.transact(async (tx) => {
       if (damage === "missing")
-        return tx.exec("DELETE FROM saa_steps WHERE kind='claim'");
+        return tx.exec("DELETE FROM agentrt_steps WHERE kind='claim'");
       const row = await tx.one(
-        "SELECT payload FROM saa_steps WHERE kind='prepare'",
+        "SELECT payload FROM agentrt_steps WHERE kind='prepare'",
       );
       const f = JSON.parse(row.payload);
       if (damage === "version") f.version++;
       else f.delta.checkpoint.s = "changed";
       await tx.exec(
-        "UPDATE saa_steps SET payload=? WHERE kind='prepare'",
+        "UPDATE agentrt_steps SET payload=? WHERE kind='prepare'",
         JSON.stringify(f),
       );
     });
@@ -1019,7 +1024,7 @@ test("journal restores a compacted baseline plus deltas and preserves the live i
   const last = await claim();
   assert.equal(last.checkpoint.signal.value, 9);
   await db.transact(async (tx) => {
-    for (const table of ["saa_turns", "saa_threads"]) {
+    for (const table of ["agentrt_turns", "agentrt_threads"]) {
       const row = await tx.one("SELECT payload FROM " + table);
       const state = JSON.parse(row.payload);
       state.checkpoint = {};
@@ -1195,15 +1200,15 @@ test("account for model, compaction and tools by lease without exposing inputs",
 });
 
 test("typed worker selects its pinned Agent before claim even on an upgraded store", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "saa-route-"));
+  const dir = await mkdtemp(join(tmpdir(), "agentrt-route-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { db, session, submit, restart } = await setup(t, [], {
     file: join(dir, "test.db"),
   });
   const one = await submit("first");
   await db.transact(async (tx) => {
-    await tx.exec("DROP INDEX saa_route_agents");
-    await tx.exec("ALTER TABLE saa_turn_routes DROP COLUMN agent_id");
+    await tx.exec("DROP INDEX agentrt_route_agents");
+    await tx.exec("ALTER TABLE agentrt_turn_routes DROP COLUMN agent_id");
   });
   const rt = await restart({ id: "second" });
   await session("create", { sessionId: "two", agentId: "second" });
@@ -1725,7 +1730,8 @@ test("the public state patch is atomic and a former member cannot resubscribe", 
 });
 
 test("a new connection ignores old provisional text, drops expired previews and scopes by session", async () => {
-  const { PreviewWindow } = await import("../../runtime/server/dist/previews.js");
+  const { PreviewWindow } =
+    await import("../../runtime/server/dist/previews.js");
   let time = 0;
   const w = new PreviewWindow(() => time);
   w.push("t/s", { text: "old" });
@@ -1756,7 +1762,7 @@ test("the run index is paged at the storage boundary and binds the filter to the
   );
   await db.transact((tx) =>
     tx.exec(
-      "UPDATE saa_turns SET payload=? WHERE turn_id=?",
+      "UPDATE agentrt_turns SET payload=? WHERE turn_id=?",
       "invalid",
       ids[0],
     ),
@@ -2124,10 +2130,11 @@ test("managed snapshots preserve identity, edit revisions, committed input and r
 });
 
 test("version-bound clients preserve old sessions across restart while new Workers serve the new catalog", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "saa-versions-"));
+  const dir = await mkdtemp(join(tmpdir(), "agentrt-versions-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const handlers = { review: { concurrency: "queue" } };
-  const { AgentClient } = await import("../../sdk/agent/runtime-ts/dist/index.js");
+  const { AgentClient } =
+    await import("../../sdk/agent/runtime-ts/dist/index.js");
   const fixture = await setup(t, [], {
     file: join(dir, "state.db"),
     handlers,
@@ -2179,7 +2186,7 @@ test("direct program replays a prior activity, timer, control and inference with
   const tools = [
     { name: "lookup", schema: {}, route: "callback", activity: true },
   ];
-  const dir = await mkdtemp(join(tmpdir(), "saa-program-"));
+  const dir = await mkdtemp(join(tmpdir(), "agentrt-program-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { submit, claim, commit, control, advance, session, restart } =
     await setup(t, tools, { file: join(dir, "run.db") });
@@ -2921,14 +2928,14 @@ test("a missing replay receipt suspends only its own program and never dispatche
   const filter = " WHERE turn_id=? AND op_id=?";
   const query = (tx) =>
     tx.one(
-      "SELECT payload FROM saa_operations" + filter,
+      "SELECT payload FROM agentrt_operations" + filter,
       turnId,
       item.executionId,
     );
   const set = (payload) =>
     s.db.transact((tx) =>
       tx.exec(
-        "UPDATE saa_operations SET payload=?" + filter,
+        "UPDATE agentrt_operations SET payload=?" + filter,
         payload,
         turnId,
         item.executionId,

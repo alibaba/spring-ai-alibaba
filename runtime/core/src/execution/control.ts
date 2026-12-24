@@ -1,7 +1,7 @@
 import { timerOnly } from "./program.js";
-import { check, id, content, type Data } from "@saa/protocol";
+import { check, id, content, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
-import { NEVER, conflict } from "../shared/records.js";
+import { NEVER, allow, conflict } from "../shared/records.js";
 import { terminal, publicCall, type Turn } from "./records.js";
 import { saveTurn, saveCall, readTurn, readCalls } from "./store.js";
 import { finish, launch, resolveCall, advance, release } from "./turn.js";
@@ -14,6 +14,7 @@ export async function cancel(c: Context, t: Turn) {
   await saveTurn(c, t);
   await c.event("turn.cancel_requested", {}, t);
   const children: string[] = [...(t.participants ?? [])];
+  let verifyAfter = 0;
   for (const call of await readCalls(c, t)) {
     if (call.outcome) {
       if (
@@ -30,6 +31,18 @@ export async function cancel(c: Context, t: Turn) {
     ) {
       await resolveCall(c, t, call, "canceled", null, false);
       continue;
+    }
+    if (
+      call.binding.target?.startsWith("personal:") &&
+      call.status === "running"
+    ) {
+      if (call.deviceAdmitted === false || call.name === "read_file") {
+        await resolveCall(c, t, call, "canceled", null, false);
+        continue;
+      }
+      // A permanently revoked device cannot acknowledge cancellation. Let
+      // the original owner return a receipt until its lease has elapsed.
+      verifyAfter = Math.max(verifyAfter, call.deadline, c.now);
     }
     call.cancel = true;
     if (call.binding.route === "local") {
@@ -51,6 +64,13 @@ export async function cancel(c: Context, t: Turn) {
       call.due = c.now;
     await saveCall(c, call);
   }
+  if (verifyAfter)
+    await c.tx.exec(
+      "INSERT INTO agentrt_deadlines(tenant,sid,turn_id,due) VALUES(?,?,?,?) ON CONFLICT(tenant,sid,turn_id) DO UPDATE SET due=excluded.due",
+      ...c.sk,
+      t.turnId,
+      verifyAfter,
+    );
   await advance(c, t);
   for (const child of children) await cancel(c, await readTurn(c, child));
 }
@@ -200,8 +220,40 @@ export async function control(c: Context, t: Turn, d: Data) {
       await saveTurn(c, t);
       break;
     }
+    case "confirmChildCancellation": {
+      // A signed platform can close a canceled callback only with evidence
+      // already recorded by this Runtime. Never start, cancel or read a child
+      // execution on the caller's behalf in this path.
+      allow(c.actor.platform && c.actor.subject === c.session.owner && c.session.grant);
+      const child = id(d.childSessionId);
+      const executionId = id(d.executionId);
+      const call = (await readCalls(c, t)).find((x) => x.executionId === executionId);
+      conflict(
+        child !== c.sid && t.status === "canceling" &&
+        call?.cancel && !call.outcome && call.status === "pending" &&
+        call.binding.route === "callback" && d.result === undefined && d.failed === undefined,
+        "not a pending child cancellation",
+      );
+      const receipt = await c.tx.one(
+        "SELECT response FROM agentrt_receipts WHERE tenant=? AND sid=? AND scope='request:main' AND rid=? AND subject=?",
+        c.tenant, child, executionId, c.session.owner,
+      );
+      const admitted = receipt ? JSON.parse(receipt.response) : undefined;
+      conflict(
+        admitted?.status === "accepted" && admitted.requestId === executionId &&
+        ["started", "queued"].includes(admitted.disposition) &&
+        await c.tx.one(
+          "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=? AND tid='main' AND turn_id=? AND status='canceled'",
+          c.tenant, child, admitted.turnId,
+        ),
+        "child cancellation not confirmed",
+      );
+      await resolveCall(c,t,call,"canceled",null);
+      break;
+    }
     case "approve":
     case "respond": {
+      allow(c.permit() === "active");
       const call = (await readCalls(c, t)).find(
         (x) => x.interactionId === id(d.interactionId, "interactionId"),
       );
@@ -227,7 +279,10 @@ export async function control(c: Context, t: Turn, d: Data) {
         if (d.approved) {
           await launch(c, t, call);
           await advance(c, t);
-        } else await resolveCall(c, t, call, "failed", { error: "denied" });
+        } else {
+          call.denied = true;
+          await resolveCall(c, t, call, "failed", { error: "denied" });
+        }
       } else {
         conflict(
           call.status === "pending" && call.binding.route === "callback",

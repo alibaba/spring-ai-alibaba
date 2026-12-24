@@ -1,5 +1,5 @@
-import { identity, type Claim, type Handler } from "@saa/adapter-sdk";
-import { check, parseStrict, type Data, type ToolRequest } from "@saa/protocol";
+import { identity, type Claim, type Handler } from "@agentrt/adapter-sdk";
+import { check, parseStrict, type Data, type ToolRequest } from "@agentrt/protocol";
 
 import { Readable } from "node:stream";
 
@@ -79,7 +79,7 @@ async function generate(
         AbortSignal.timeout(config.timeoutMs ?? 300000),
       ]),
       body: JSON.stringify({
-        saaLease: config.proxy ? identity(work) : undefined,
+        agentrtLease: config.proxy ? identity(work) : undefined,
         ...input,
       }),
     },

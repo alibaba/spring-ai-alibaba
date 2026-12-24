@@ -78,7 +78,7 @@ export async function devices({
     const paired = cli("new", "CLI with device", "--device", id);
     assert.equal(paired.deviceId, id);
     const editor = execFileSync(launcher, ["acp"], {
-      env: { ...env, SAA_AGENT: agent.id, SAA_DEVICE: id },
+      env: { ...env, AGENTRT_AGENT: agent.id, AGENTRT_DEVICE: id },
       encoding: "utf8",
       timeout: 20000,
       input: [
@@ -152,7 +152,7 @@ export async function devices({
       .waitFor();
     await page.screenshot({ path: logs + "/device-wait.png" });
     assert.equal(await other.claim(), undefined);
-    if (process.env.SAA_TEST_RESTART === "1") {
+    if (process.env.AGENTRT_TEST_RESTART === "1") {
       const container = () =>
         execFileSync(launcher, ["ps", "-q", "agent-service"], {
           encoding: "utf8",

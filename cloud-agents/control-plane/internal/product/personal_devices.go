@@ -59,6 +59,29 @@ func (s *Server) registerDevices(r gin.IRouter) {
 	r.GET("/api/user/devices", s.listDevices)
 	r.DELETE("/api/user/devices/:id", s.revokeDevice)
 	r.POST("/api/internal/durable-device", s.dispatchDevice)
+	r.POST("/api/internal/verify-execution-device", s.verifyExecutionDevice)
+}
+
+// The data plane forwards a digest, never the original device credential.
+// Resolve the device from the credential and the immutable session owner.
+func (s *Server) verifyExecutionDevice(c *gin.Context) {
+	owner := c.GetHeader("X-Managed-Agents-Internal-User")
+	var input struct{ Digest string }
+	if owner == "" || owner != currentUserID(c) || c.ShouldBindJSON(&input) != nil || len(input.Digest) != 64 {
+		writeErr(c, 403, "Invalid session device")
+		return
+	}
+	var id string
+	err := s.db.Pool.QueryRow(c.Request.Context(), `UPDATE personal_devices d SET last_seen=$3 WHERE owner_id=$1 AND token_hash=$2 AND NOT revoked AND EXISTS(SELECT 1 FROM users WHERE user_id=d.owner_id AND NOT disabled) RETURNING device_id`, owner, input.Digest, nowMillis()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeErr(c, 403, "Invalid session device")
+		return
+	}
+	if err != nil {
+		writeErr(c, 503, "Device authorization unavailable")
+		return
+	}
+	c.JSON(200, gin.H{"deviceId": id})
 }
 
 func (s *Server) pairDevice(c *gin.Context) {

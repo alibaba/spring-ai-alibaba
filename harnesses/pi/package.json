@@ -1,5 +1,5 @@
 {
-  "name": "@saa/pi",
+  "name": "@agentrt/pi",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -11,13 +11,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./portable": {
+      "types": "./dist/portable.d.ts",
+      "default": "./dist/portable.js"
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/adapter-sdk": "workspace:*",
-    "@saa/ts-worker": "workspace:*",
-    "@saa/workspace": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/adapter-sdk": "workspace:*",
+    "@agentrt/ts-worker": "workspace:*",
+    "@agentrt/workspace": "workspace:*",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0"
   }

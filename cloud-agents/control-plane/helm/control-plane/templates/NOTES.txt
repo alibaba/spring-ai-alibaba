@@ -36,7 +36,7 @@ artifact.persistence.existingClaim with a shared RWX PVC.
    curl -H "Authorization: Bearer <token>" http://localhost:{{ .Values.service.httpPort }}/api/v1/agents
 {{- end }}
 
-4. From the Spring AI Alibaba repository root, deploy a sample agent:
+4. From the Agent Runtime repository root, deploy a sample agent:
 
    kubectl apply -f cloud-agents/control-plane/config/samples/agent_declarative.yaml
    kubectl get agents.managed.ma.internal

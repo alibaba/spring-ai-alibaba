@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      '@agentrt/agent-sdk':
+        specifier: workspace:*
+        version: link:sdk/agent/typescript
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.8
@@ -26,49 +29,61 @@ importers:
 
   app-server:
     dependencies:
-      '@saa/agent-worker':
+      '@agentrt/agent-worker':
         specifier: workspace:*
         version: link:../workers/agent
-      '@saa/protocol':
+      '@agentrt/codex':
+        specifier: workspace:*
+        version: link:../harnesses/codex
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../runtime/protocol
-      '@saa/server':
+      '@agentrt/server':
         specifier: workspace:*
         version: link:../runtime/server
-      '@saa/workspace':
+      '@agentrt/workspace':
         specifier: workspace:*
         version: link:../harnesses/workspace
 
   clients/acp:
     dependencies:
-      '@saa/agent-sdk':
+      '@agentrt/agent-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/typescript
 
   clients/cli:
     dependencies:
-      '@saa/agent-sdk':
+      '@agentrt/agent-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/typescript
-      '@saa/runtime-sdk':
+      '@agentrt/codex':
+        specifier: workspace:*
+        version: link:../../harnesses/codex
+      '@agentrt/harness-tools':
+        specifier: workspace:*
+        version: link:../../harnesses/delegation
+      '@agentrt/pi':
+        specifier: workspace:*
+        version: link:../../harnesses/pi
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/runtime-ts
 
   clients/web:
     dependencies:
-      '@saa/agent-sdk':
+      '@agentrt/agent-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/typescript
 
   harnesses/codex:
     dependencies:
-      '@saa/adapter-sdk':
+      '@agentrt/adapter-sdk':
         specifier: workspace:*
         version: link:../../sdk/adapter/typescript
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/ts-worker':
+      '@agentrt/ts-worker':
         specifier: workspace:*
         version: link:../typescript
 
@@ -77,10 +92,10 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.25.2
         version: 1.32.2(zod@4.6.7)
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/runtime-ts
 
@@ -92,28 +107,28 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
-      '@saa/adapter-sdk':
+      '@agentrt/adapter-sdk':
         specifier: workspace:*
         version: link:../../sdk/adapter/typescript
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/ts-worker':
+      '@agentrt/ts-worker':
         specifier: workspace:*
         version: link:../typescript
-      '@saa/workspace':
+      '@agentrt/workspace':
         specifier: workspace:*
         version: link:../workspace
 
   harnesses/typescript:
     dependencies:
-      '@saa/adapter-sdk':
+      '@agentrt/adapter-sdk':
         specifier: workspace:*
         version: link:../../sdk/adapter/typescript
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/runtime-ts
 
@@ -122,31 +137,31 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
-      '@saa/adapter-sdk':
+      '@agentrt/adapter-sdk':
         specifier: workspace:*
         version: link:../../sdk/adapter/typescript
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
 
   runtime/connectors:
     dependencies:
-      '@saa/core':
+      '@agentrt/core':
         specifier: workspace:*
         version: link:../core
-      '@saa/mcp':
+      '@agentrt/mcp':
         specifier: workspace:*
         version: link:../../sdk/hands/mcp
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   runtime/core:
     dependencies:
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@saa/storage':
+      '@agentrt/storage':
         specifier: workspace:*
         version: link:../storage
       ajv:
@@ -157,16 +172,19 @@ importers:
 
   runtime/server:
     dependencies:
-      '@saa/connectors':
+      '@agentrt/connectors':
         specifier: workspace:*
         version: link:../connectors
-      '@saa/core':
+      '@agentrt/core':
         specifier: workspace:*
         version: link:../core
-      '@saa/protocol':
+      '@agentrt/pi':
+        specifier: workspace:*
+        version: link:../../harnesses/pi
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@saa/storage':
+      '@agentrt/storage':
         specifier: workspace:*
         version: link:../storage
 
@@ -181,10 +199,10 @@ importers:
 
   sdk/adapter/typescript:
     dependencies:
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../../runtime/protocol
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../agent/runtime-ts
       acorn:
@@ -193,13 +211,13 @@ importers:
 
   sdk/agent/runtime-ts:
     dependencies:
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../../runtime/protocol
 
   sdk/agent/typescript:
     dependencies:
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../runtime-ts
 
@@ -208,52 +226,52 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.25.2
         version: 1.32.2(zod@4.6.7)
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../../runtime/protocol
 
   sdk/hands/typescript:
     dependencies:
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../../runtime/protocol
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../agent/runtime-ts
 
   workers/agent:
     dependencies:
-      '@saa/adapter-sdk':
+      '@agentrt/adapter-sdk':
         specifier: workspace:*
         version: link:../../sdk/adapter/typescript
-      '@saa/codex':
+      '@agentrt/codex':
         specifier: workspace:*
         version: link:../../harnesses/codex
-      '@saa/pi':
+      '@agentrt/pi':
         specifier: workspace:*
         version: link:../../harnesses/pi
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/ts-worker':
+      '@agentrt/ts-worker':
         specifier: workspace:*
         version: link:../../harnesses/typescript
-      '@saa/workspace':
+      '@agentrt/workspace':
         specifier: workspace:*
         version: link:../../harnesses/workspace
 
   workers/hands:
     dependencies:
-      '@saa/hands-sdk':
+      '@agentrt/hands-sdk':
         specifier: workspace:*
         version: link:../../sdk/hands/typescript
-      '@saa/mcp':
+      '@agentrt/mcp':
         specifier: workspace:*
         version: link:../../sdk/hands/mcp
-      '@saa/protocol':
+      '@agentrt/protocol':
         specifier: workspace:*
         version: link:../../runtime/protocol
-      '@saa/runtime-sdk':
+      '@agentrt/runtime-sdk':
         specifier: workspace:*
         version: link:../../sdk/agent/runtime-ts
 

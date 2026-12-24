@@ -1,4 +1,4 @@
-import { check, id, type Data } from "@saa/protocol";
+import { check, id, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { conflict, allow } from "../shared/records.js";
 import { requireIdle } from "../execution/index.js";
@@ -10,11 +10,15 @@ export async function handoff(c: Context, d: Data) {
     const from = id(d.from),
       to = id(d.to),
       workspace = id(d.workspace);
-    conflict(from !== to);
+    conflict(
+      from !== to &&
+        !to.startsWith("personal:") &&
+        !from.startsWith("personal:"),
+    );
     await requireIdle(c);
     const read = async (target: string) => {
       const row = await tx.one(
-        "SELECT payload FROM saa_devices WHERE tenant=? AND target=? AND expires>?",
+        "SELECT payload FROM agentrt_devices WHERE tenant=? AND target=? AND expires>?",
         p.tenant,
         target,
         c.now,

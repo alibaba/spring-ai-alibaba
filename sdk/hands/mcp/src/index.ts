@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { canonical, check, type Data } from "@saa/protocol";
+import { canonical, check, type Data } from "@agentrt/protocol";
 type Operation = {
   signal: AbortSignal;
   job: {
@@ -33,7 +33,7 @@ export function mcp(config: Data): Tool {
     op: Operation,
     method: "start" | "query" | "cancel",
   ): Promise<Report> {
-    const client = new Client({ name: "saa-hands", version: "0.1.0" });
+    const client = new Client({ name: "agentrt-hands", version: "0.1.0" });
     const token = config.authEnv ? process.env[config.authEnv] : undefined;
     if (config.authEnv && !token)
       return unknown("MCP authorization unavailable");
@@ -62,7 +62,7 @@ export function mcp(config: Data): Tool {
         {
           name,
           arguments: payload,
-          _meta: { "saa/executionId": op.job.executionId },
+          _meta: { "agentrt/executionId": op.job.executionId },
         },
         undefined,
         { signal: op.signal, timeout: 60000 },

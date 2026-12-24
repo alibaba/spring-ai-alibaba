@@ -31,7 +31,7 @@ test("platform delegation binds exact method, path, session, body and lifetime",
     await rt.close();
   });
   const body = JSON.stringify({
-    version: "saa.v1",
+    version: "agentrt.v1",
     data: { sessionId: "s", definition: def },
   });
   const token = (changes = {}) => {
@@ -76,7 +76,7 @@ test("platform delegation binds exact method, path, session, body and lifetime",
     await call(
       "ordinary",
       "snapshot",
-      JSON.stringify({ version: "saa.v1", data: { sessionId: "s" } }),
+      JSON.stringify({ version: "agentrt.v1", data: { sessionId: "s" } }),
     ),
     403,
   );
@@ -414,4 +414,118 @@ test("platform session fork seeds the chosen visible business state without late
   });
   assert.equal(JSON.stringify(snapshot).includes("hidden"), false);
   assert.equal(snapshot.turns.length, 0);
+});
+
+test("revoked callbacks can verify only the already canceled matching child", async (t) => {
+  const rt = new DurableRuntime(await openDatabase(":memory:"));
+  t.after(() => rt.close());
+  const rpc = (sid, op, data = {}) =>
+    rt.call(platform(op, sid), "session", op, { sessionId: sid, ...data });
+  const open = async (sid) => {
+    await rpc(sid, "create", {
+      definition: {
+        ...def,
+        tools: [
+          { name: "branch", route: "callback", schema: { type: "object" } },
+        ],
+      },
+    });
+    await rpc(sid, "grant", {
+      generation: 1,
+      allowed: true,
+      until: Date.now() + 60000,
+    });
+  };
+  await open("parent");
+  await open("child");
+  await open("other");
+  const parent = await rpc("parent", "submit", {
+    requestId: "root",
+    input: "work",
+  });
+  const { work } = await rt.call(worker, "worker", "claim", {
+    harness: def.harness,
+    stateVersion: def.stateVersion,
+  });
+  await rt.call(worker, "worker", "commit", {
+    ...work,
+    commitId: "call",
+    kind: "dispatch",
+    checkpoint: {},
+    calls: [{ name: "branch", callId: "call", args: { input: "restricted" } }],
+  });
+  const [call] = (await rpc("parent", "pending")).callbacks;
+  const child = await rpc("child", "submit", {
+    requestId: call.executionId,
+    input: "work",
+  });
+  const other = await rpc("other", "submit", {
+    requestId: "different",
+    input: "unrelated",
+  });
+  await rpc("other", "control", {
+    turnId: other.turnId,
+    requestId: "stop-other",
+    action: "cancel",
+  });
+  const verify = {
+    action: "confirmChildCancellation",
+    turnId: parent.turnId,
+    executionId: call.executionId,
+    childSessionId: "child",
+    requestId: "verify",
+  };
+  await assert.rejects(
+    rpc("parent", "control", verify),
+    (e) => e.status === 409,
+  );
+  await rpc("parent", "control", {
+    turnId: parent.turnId,
+    requestId: "stop",
+    action: "cancel",
+  });
+  await rpc("parent", "grant", { generation: 2, allowed: false, until: 0 });
+  const pending = await rpc("parent", "pending");
+  assert.deepEqual(pending.callbacks, []);
+  assert.deepEqual(pending.cancellationChecks, [
+    { executionId: call.executionId, turnId: parent.turnId },
+  ]);
+  assert.ok(!JSON.stringify(pending).includes("restricted"));
+  await assert.rejects(
+    rpc("parent", "control", {
+      ...verify,
+      action: "respond",
+      interactionId: call.interactionId,
+      result: "override",
+    }),
+    (e) => e.status === 403,
+  );
+  await assert.rejects(
+    rpc("parent", "control", { ...verify, childSessionId: "other" }),
+    (e) => e.status === 409,
+  );
+  await assert.rejects(
+    rpc("parent", "control", verify),
+    (e) => e.status === 409,
+  );
+  assert.equal((await rpc("child", "turn", child)).status, "queued");
+  await rpc("child", "control", {
+    turnId: child.turnId,
+    requestId: "stop-branch",
+    action: "cancel",
+  });
+  await assert.rejects(
+    rpc("parent", "control", { ...verify, result: "override" }),
+    (e) => e.status === 409,
+  );
+  const accepted = await rpc("parent", "control", verify);
+  assert.deepEqual(await rpc("parent", "control", verify), accepted);
+  assert.equal((await rpc("parent", "turn", parent)).status, "canceled");
+  assert.deepEqual(await rpc("parent", "pending"), {
+    active: false,
+    activeTurns: [],
+    callbacks: [],
+  });
+  assert.equal((await rpc("parent", "usage")).modelAttempts, 0);
+  assert.equal((await rpc("child", "usage")).turns, 1);
 });

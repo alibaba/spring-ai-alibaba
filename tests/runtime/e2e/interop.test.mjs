@@ -22,12 +22,12 @@ test("Java and TypeScript share one command, recovery sequence and durable event
           "sdk/agent/runtime-java/target/test-classes",
           "workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar",
         ].join(delimiter),
-        "com.alibaba.cloud.ai.durable.SessionTrace",
+        "com.alibaba.agentrt.SessionTrace",
         s.server.url,
         session.sessionId,
         mode,
       ],
-      { env: { ...process.env, SAA_TEST_TOKEN: s.tokens.alice } },
+      { env: { ...process.env, AGENTRT_TEST_TOKEN: s.tokens.alice } },
     );
     return decode(
       JSON.stringify({ version: VERSION, data: JSON.parse(stdout) }),
@@ -228,10 +228,10 @@ test("Java to TypeScript to Java resumes one portable program after runtime repl
           "sdk/agent/runtime-java/target/classes",
           "workers/agent/spring-ai/target/spring-ai-worker-0.1.0.jar",
         ].join(delimiter),
-        "com.alibaba.cloud.ai.durable.ProgramWorker",
+        "com.alibaba.agentrt.ProgramWorker",
         s.server.url,
       ],
-      { SAA_TEST_TOKEN: s.tokens.spring },
+      { AGENTRT_TEST_TOKEN: s.tokens.spring },
     );
   const first = jvm();
   const { turnId } = await session.submit("doc", { requestId: "original" });
@@ -314,8 +314,8 @@ test("PostgreSQL upgrade routes an accepted turn by pinned agent before first cl
   const store = await openDatabase(database);
   try {
     await store.transact(async (tx) => {
-      await tx.exec("DROP INDEX saa_route_agents");
-      await tx.exec("ALTER TABLE saa_turn_routes DROP COLUMN agent_id");
+      await tx.exec("DROP INDEX agentrt_route_agents");
+      await tx.exec("ALTER TABLE agentrt_turn_routes DROP COLUMN agent_id");
     });
   } finally {
     await store.close();

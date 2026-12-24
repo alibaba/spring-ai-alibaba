@@ -2,7 +2,7 @@
 
 ## Runtime architecture
 
-The standalone Runtime schedules all sessions. Clients use the platform API. Agent Service manages authorization and the session directory. Agent Worker runs the Harness and scales independently from the session API.
+The standalone Runtime schedules all sessions. Clients use the platform API. Agent Service manages authorization and the session directory. Agent Worker runs managed Pi and scales independently from the session API. Each replica restores the frozen model route, tool permissions and workspace for its current task. The platform enforces approval and tool execution policies.
 
 ```mermaid
 flowchart LR
@@ -10,8 +10,8 @@ flowchart LR
   Gateway -->|Management| CP[Control Plane]
   Gateway -->|Sessions · SSE| AS[Agent Service]
   CP -.->|RocketMQ| AS
-  AS -->|saa.v1| RT[Durable Runtime]
-  AW[Agent Worker] -->|Claim · commit| RT
+  AS -->|agentrt.v1| RT[Durable Runtime]
+  AW[Pi Worker × N] -->|Claim · commit| RT
   AW --> Model
   TW[Tool Worker] -->|Claim · result| RT
   TW -->|Authorize| AS

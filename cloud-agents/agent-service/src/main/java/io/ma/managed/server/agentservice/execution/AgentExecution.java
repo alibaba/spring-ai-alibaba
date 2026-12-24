@@ -29,6 +29,9 @@ import java.util.Optional;
 
 /** Execution boundary. Platform code never holds an in-process session or inference engine. */
 public interface AgentExecution {
+    /** Check admission before allocating a new session identity. Existing receipts bypass this gate. */
+    default void checkNewSession(ManagedProfile profile) {}
+
     void bind(ManagedProfile profile);
 
     JsonNode resources(ManagedProfile profile);

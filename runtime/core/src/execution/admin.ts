@@ -6,7 +6,7 @@ import {
   content,
   type Data,
   type Principal,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import { Context, type RuntimeTransaction } from "../shared/context.js";
 import { NEVER, conflict, allow } from "../shared/records.js";
 import { recover } from "./journal.js";
@@ -23,9 +23,9 @@ export async function admin(
     id(d.messageId);
     const generation = integer(d.generation, 1, NEVER);
     const applied = await tx.exec(
-      `INSERT INTO saa_wakeups(tenant,sid,turn_id,generation)
-    SELECT tenant,sid,turn_id,? FROM saa_turns WHERE tenant=? AND sid=? AND turn_id=? AND active=1
-    ON CONFLICT(tenant,sid,turn_id) DO UPDATE SET generation=excluded.generation WHERE saa_wakeups.generation<excluded.generation`,
+      `INSERT INTO agentrt_wakeups(tenant,sid,turn_id,generation)
+    SELECT tenant,sid,turn_id,? FROM agentrt_turns WHERE tenant=? AND sid=? AND turn_id=? AND active=1
+    ON CONFLICT(tenant,sid,turn_id) DO UPDATE SET generation=excluded.generation WHERE agentrt_wakeups.generation<excluded.generation`,
       generation,
       p.tenant,
       id(d.sessionId),
@@ -37,7 +37,7 @@ export async function admin(
     allow(p.kind === "relay");
     if (op === "ack") {
       const removed = await tx.exec(
-        "DELETE FROM saa_outbox WHERE tenant=? AND message_id=? AND receipt=?",
+        "DELETE FROM agentrt_outbox WHERE tenant=? AND message_id=? AND receipt=?",
         p.tenant,
         id(d.messageId),
         id(d.receipt),
@@ -46,14 +46,14 @@ export async function admin(
     }
     const items = [];
     for (const row of await tx.rows(
-      "SELECT message_id,body FROM saa_outbox WHERE tenant=? AND available<=? ORDER BY available LIMIT 16" +
+      "SELECT message_id,body FROM agentrt_outbox WHERE tenant=? AND available<=? ORDER BY available LIMIT 16" +
         (tx.pg ? " FOR UPDATE SKIP LOCKED" : ""),
       p.tenant,
       tx.now,
     )) {
       const receipt = crypto.randomUUID();
       await tx.exec(
-        "UPDATE saa_outbox SET receipt=?,available=? WHERE tenant=? AND message_id=?",
+        "UPDATE agentrt_outbox SET receipt=?,available=? WHERE tenant=? AND message_id=?",
         receipt,
         tx.now + 60000,
         p.tenant,
@@ -69,13 +69,13 @@ export async function admin(
     check(typeof d.enabled === "boolean", "enabled required");
     if (d.enabled)
       await tx.exec(
-        "INSERT INTO saa_drains(tenant,subject) VALUES(?,?) ON CONFLICT DO NOTHING",
+        "INSERT INTO agentrt_drains(tenant,subject) VALUES(?,?) ON CONFLICT DO NOTHING",
         p.tenant,
         subject,
       );
     else
       await tx.exec(
-        "DELETE FROM saa_drains WHERE tenant=? AND subject=?",
+        "DELETE FROM agentrt_drains WHERE tenant=? AND subject=?",
         p.tenant,
         subject,
       );
@@ -87,9 +87,9 @@ export async function admin(
     check(typeof d.enabled === "boolean", "enabled required");
     const version = integer(d.revision, 1, NEVER);
     const changed = await tx.exec(
-      `INSERT INTO saa_restrictions(tenant,subject,disabled,revision) VALUES(?,?,?,?)
+      `INSERT INTO agentrt_restrictions(tenant,subject,disabled,revision) VALUES(?,?,?,?)
       ON CONFLICT(tenant,subject) DO UPDATE SET disabled=excluded.disabled,revision=excluded.revision
-      WHERE saa_restrictions.revision<excluded.revision`,
+      WHERE agentrt_restrictions.revision<excluded.revision`,
       p.tenant,
       subject,
       d.enabled ? 0 : 1,
@@ -99,40 +99,40 @@ export async function admin(
   }
   if (op === "overview") {
     const turns = await tx.rows(
-      "SELECT status,harness,COUNT(*) AS count,MIN(due) AS earliest FROM saa_turns WHERE tenant=? GROUP BY status,harness",
+      "SELECT status,harness,COUNT(*) AS count,MIN(due) AS earliest FROM agentrt_turns WHERE tenant=? GROUP BY status,harness",
       p.tenant,
     );
     const tools = await tx.rows(
-      "SELECT status,route,COUNT(*) AS count FROM saa_calls WHERE tenant=? GROUP BY status,route",
+      "SELECT status,route,COUNT(*) AS count FROM agentrt_calls WHERE tenant=? GROUP BY status,route",
       p.tenant,
     );
     const unresolved = await tx.rows(
-      "SELECT sid,turn_id,exec_id,route FROM saa_calls WHERE tenant=? AND status='unknown' LIMIT 100",
+      "SELECT sid,turn_id,exec_id,route FROM agentrt_calls WHERE tenant=? AND status='unknown' LIMIT 100",
       p.tenant,
     );
     const devices = await tx.rows(
-      "SELECT target,expires FROM saa_devices WHERE tenant=?",
+      "SELECT target,expires FROM agentrt_devices WHERE tenant=?",
       p.tenant,
     );
     const drains = await tx.rows(
-      "SELECT subject FROM saa_drains WHERE tenant=?",
+      "SELECT subject FROM agentrt_drains WHERE tenant=?",
       p.tenant,
     );
     const pending = await tx.one(
-      "SELECT COUNT(*) AS count,MIN(available) AS oldest FROM saa_outbox WHERE tenant=?",
+      "SELECT COUNT(*) AS count,MIN(available) AS oldest FROM agentrt_outbox WHERE tenant=?",
       p.tenant,
     );
     const costs = await tx.one(
-      "SELECT COUNT(*) AS metered,SUM(input_tokens+output_tokens) AS tokens,SUM(cost_micros) AS cost FROM saa_metering WHERE tenant=?",
+      "SELECT COUNT(*) AS metered,SUM(input_tokens+output_tokens) AS tokens,SUM(cost_micros) AS cost FROM agentrt_metering WHERE tenant=?",
       p.tenant,
     );
     const delayed = await tx.one(
-      "SELECT COUNT(*) AS count,MIN(due) AS earliest FROM saa_turns WHERE tenant=? AND active=1 AND due<?",
+      "SELECT COUNT(*) AS count,MIN(due) AS earliest FROM agentrt_turns WHERE tenant=? AND active=1 AND due<?",
       p.tenant,
       tx.now,
     );
     const retries = await tx.one(
-      "SELECT COUNT(*) AS count FROM saa_attempts WHERE tenant=? AND ordinal>1",
+      "SELECT COUNT(*) AS count FROM agentrt_attempts WHERE tenant=? AND ordinal>1",
       p.tenant,
     );
     return {
@@ -160,7 +160,7 @@ export async function admin(
       "checkpoint verification failed",
     );
     const removed = await tx.exec(
-      "DELETE FROM saa_steps WHERE tenant=? AND sid=? AND turn_id=? AND seq<?",
+      "DELETE FROM agentrt_steps WHERE tenant=? AND sid=? AND turn_id=? AND seq<?",
       ...c.sk,
       turn.turnId,
       turn.journal.base,
@@ -171,7 +171,7 @@ export async function admin(
     return {
       steps: (
         await tx.rows(
-          "SELECT * FROM saa_steps WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq",
+          "SELECT * FROM agentrt_steps WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq",
           ...c.sk,
           id(d.turnId),
         )

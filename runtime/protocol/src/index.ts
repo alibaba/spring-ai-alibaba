@@ -9,7 +9,7 @@ import {
 export * from "./state.js";
 import type { OperationRef, RecoveryView } from "./operations.js";
 export * from "./operations.js";
-export const VERSION = "saa.v1" as const;
+export const VERSION = "agentrt.v1" as const;
 export type Role = "owner" | "editor" | "viewer" | "approver";
 export type Principal = {
   tenant: string;
@@ -102,7 +102,59 @@ export type TurnStatus =
   | "failed"
   | "canceled"
   | "interrupted";
+/** Reviewed, user-visible data only. Native checkpoints stay with their session. */
+export type SessionTransfer = {
+  format: "agentrt.context.v1";
+  source: {
+    service: "cloud" | "local";
+    sessionId: string;
+    sequence: string;
+    agentId: string;
+    version: string;
+    harness: string;
+  };
+  history: { turnId: string; input: string; output: string }[];
+  summary?: string;
+  resources?: { name: string; text: string }[];
+};
+export type TransferPreview = { context: SessionTransfer; digest: string };
+
+/** Missing device bindings run on the session host. Each Turn pins its own revision. */
+export type ExecutionPlacement = {
+  revision: number;
+  harnessDevice?: string;
+  tools: Record<string, string>;
+};
+export type PlacementView = ExecutionPlacement & {
+  capabilities?: {
+    protocol: "agentrt.v1";
+    contextFormat: "agentrt.context.v1";
+    service: "local" | "cloud";
+    deviceExecution: boolean;
+    harnessVersion?: string;
+  };
+  deviceStatus?: Record<string, "online" | "offline" | "changed">;
+  inferenceBlocked?: "incompatible_checkpoint" | "private_context";
+  harness: string;
+  stateVersion: string;
+  definitionVersion: string;
+  model?: string;
+  portable: boolean;
+  availableTools: string[];
+  blockers: string[];
+  devices: {
+    deviceId: string;
+    confirmation: string;
+    tools: string[];
+    inference: boolean;
+    workspace: string;
+    manifest: string;
+    modelEndpoint?: string;
+    expires: number;
+  }[];
+};
 export type TurnView = {
+  placement?: ExecutionPlacement;
   messageId?: string;
   inputRevision?: number;
   handler?: string;
@@ -199,9 +251,13 @@ export type Artifact = {
   subject: string;
 };
 export type Snapshot = {
+  origin?: SessionTransfer["source"];
+  placement?: ExecutionPlacement;
   messages?: SessionMessage[];
   pendingInputs?: {
     turnId: string;
+    action?: "steer" | "inject";
+    sourceTurnId?: string;
     subject: string;
     input: string;
     requestId: string;
@@ -301,6 +357,11 @@ export const operations = {
     "upload",
     "members",
     "handoff",
+    "exportContext",
+    "importContext",
+    "placement",
+    "configurePlacement",
+    "device",
   ],
   worker: [
     "claim",

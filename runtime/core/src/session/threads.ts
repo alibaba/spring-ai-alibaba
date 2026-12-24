@@ -1,5 +1,5 @@
 import { restoreObservable } from "../shared/observable.js";
-import { type Data } from "@saa/protocol";
+import { type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { conflict, allow } from "../shared/records.js";
 import { forkState, requireIdle } from "../execution/index.js";

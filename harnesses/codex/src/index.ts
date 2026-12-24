@@ -10,12 +10,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { check, obj, type Data, type ToolRequest } from "@saa/protocol";
-import type { Handler } from "@saa/adapter-sdk";
-import type { ModelOptions } from "@saa/ts-worker/adapter";
+import { check, obj, type Data, type ToolRequest } from "@agentrt/protocol";
+import type { Handler } from "@agentrt/adapter-sdk";
+import type { ModelOptions } from "@agentrt/ts-worker/adapter";
+
+import { inspectCodex } from "./native.js";
+export { inspectCodex } from "./native.js";
 
 export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
   check(!config.proxy, "Codex requires a Responses endpoint");
+  const binary = process.env.AGENTRT_CODEX_BIN ?? "codex";
+  let checked: ReturnType<typeof inspectCodex> | undefined;
   return async (work, signal, preview) => {
     const prior = work.checkpoint.codex;
     if (work.phase === "apply" && prior) {
@@ -44,8 +49,26 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
     if (work.phase !== "model") return shared(work, signal, preview);
     const input = work.modelInput!;
     signal.throwIfAborted();
-    const dir = await mkdtemp(join(tmpdir(), "saa-codex-"));
-    const marker = "saa-pending-" + randomUUID();
+    const version = await (checked ??= inspectCodex(binary).catch((error) => {
+      checked = undefined;
+      throw error;
+    }));
+    check(
+      work.definition.harness === "codex" &&
+        work.definition.stateVersion === version.stateVersion,
+      "Wrong Codex checkpoint version",
+    );
+    if (prior?.native)
+      check(
+        prior.native.cli === version.cli &&
+          prior.native.protocol === version.protocol &&
+          prior.native.definitionVersion === work.definition.version &&
+          prior.native.agent === work.definition.id,
+        "Resume with the original Codex build and Agent definition",
+      );
+    signal.throwIfAborted();
+    const dir = await mkdtemp(join(tmpdir(), "agentrt-codex-"));
+    const marker = "agentrt-pending-" + randomUUID();
     const lifetime = new AbortController();
     const stop = AbortSignal.any([
       signal,
@@ -88,25 +111,25 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
         },
       );
       const child = spawn(
-        process.env.SAA_CODEX_BIN ?? "codex",
+        binary,
         [
           "app-server",
           "--listen",
           "stdio://",
           "-c",
-          'model_provider="saa"',
+          'model_provider="agentrt"',
           "-c",
-          'model_providers.saa.name="SAA"',
+          'model_providers.agentrt.name="AGENTRT"',
           "-c",
-          "model_providers.saa.base_url=" + JSON.stringify(gate.url),
+          "model_providers.agentrt.base_url=" + JSON.stringify(gate.url),
           "-c",
-          'model_providers.saa.env_key="SAA_CODEX_MODEL_KEY"',
+          'model_providers.agentrt.env_key="AGENTRT_CODEX_MODEL_KEY"',
           "-c",
-          'model_providers.saa.wire_api="responses"',
+          'model_providers.agentrt.wire_api="responses"',
           "-c",
-          "model_providers.saa.request_max_retries=0",
+          "model_providers.agentrt.request_max_retries=0",
           "-c",
-          "model_providers.saa.stream_max_retries=0",
+          "model_providers.agentrt.stream_max_retries=0",
           "-c",
           'web_search="disabled"',
           "-c",
@@ -120,7 +143,7 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
             PATH: process.env.PATH,
             HOME: dir,
             CODEX_HOME: dir,
-            SAA_CODEX_MODEL_KEY: gate.key,
+            AGENTRT_CODEX_MODEL_KEY: gate.key,
           },
           stdio: ["pipe", "pipe", "pipe"],
         },
@@ -161,7 +184,7 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
         stop.throwIfAborted();
         send(1, "initialize", {
           clientInfo: {
-            name: "saa",
+            name: "agentrt",
             title: "Durable Worker",
             version: "0.1.0",
           },
@@ -176,7 +199,7 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
             child.stdin.write('{"method":"initialized"}\n');
             send(2, prior ? "thread/resume" : "thread/start", {
               model: input.model,
-              modelProvider: "saa",
+              modelProvider: "agentrt",
               cwd: dir,
               sandbox: "read-only",
               approvalPolicy: "never",
@@ -283,6 +306,11 @@ export function codexAdapter(config: ModelOptions, shared: Handler): Handler {
         work.checkpoint.codex = {
           ...(await capture(dir, path, threadId, marker, calls)),
           turn: work.turnId,
+          native: {
+            ...version,
+            agent: work.definition.id,
+            definitionVersion: work.definition.version,
+          },
         };
         work.checkpoint.messages.push({
           role: "assistant",

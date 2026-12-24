@@ -1,5 +1,5 @@
 {
-  "name": "@saa/connectors",
+  "name": "@agentrt/connectors",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,8 +14,8 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/core": "workspace:*",
-    "@saa/mcp": "workspace:*"
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/core": "workspace:*",
+    "@agentrt/mcp": "workspace:*"
   }
 }

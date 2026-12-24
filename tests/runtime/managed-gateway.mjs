@@ -21,6 +21,8 @@ import {
 } from "../../sdk/agent/typescript/dist/index.js";
 
 import { checkClients } from "./dual-mode.mjs";
+import { modelRoute } from "../../tools/runtime/model-routes.mjs";
+import { checkPi } from "../../cloud-agents/scripts/check-pi.mjs";
 process.chdir(resolve(import.meta.dirname, "../.."));
 const deploy = resolve("cloud-agents/deploy");
 const file = join(deploy, "local/.env");
@@ -34,32 +36,37 @@ const handsJars = readdirSync(workerTarget).filter((x) =>
   x.endsWith("-exec.jar"),
 );
 assert.equal(handsJars.length, 1, "Package the Tool Worker first");
-const project = "saa-bridge-" + crypto.randomUUID().slice(0, 8);
+const live = process.env.AGENTRT_TEST_QWEN === "1";
+if (live && !process.env.DASHSCOPE_API_KEY)
+  throw Error("Live Pi check requires DASHSCOPE_API_KEY");
+const project = "agentrt-bridge-" + crypto.randomUUID().slice(0, 8);
 const dir = mkdtempSync(join(tmpdir(), project));
 const overlay = join(dir, "test.json");
+const javaOpts =
+  "-XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k";
 writeFileSync(
   overlay,
   JSON.stringify({
     services: {
       ...Object.fromEntries(
-        ["gateway", "agent-worker", "schema-durable"].map((name) => [
+        ["gateway", "schema-durable"].map((name) => [
           name,
           {
             environment: {
-              JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2 -Xmx256m",
+              JAVA_TOOL_OPTIONS: javaOpts + " -Xmx160m",
             },
           },
         ]),
       ),
       "agent-service": {
         environment: {
-          JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2 -Xmx384m",
+          JAVA_TOOL_OPTIONS: javaOpts + " -Xmx240m",
         },
         volumes: [join(target, jars[0]) + ":/app.jar:ro"],
       },
       "tool-worker": {
         environment: {
-          JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2 -Xmx256m",
+          JAVA_TOOL_OPTIONS: javaOpts + " -Xmx160m",
         },
         volumes: [join(workerTarget, handsJars[0]) + ":/app.jar:ro"],
       },
@@ -82,8 +89,8 @@ const env = {
   CONTROL_PLANE_PUBLIC_PORT: "0",
   ...Object.fromEntries(
     [
-      "SAA_RUNTIME_IMAGE",
-      "SAA_AGENT_IMAGE",
+      "AGENTRT_RUNTIME_IMAGE",
+      "AGENTRT_AGENT_IMAGE",
       "IMAGE_REPOSITORY",
       "SERVICE_VERSION",
     ]
@@ -91,6 +98,24 @@ const env = {
       .map((k) => [k, process.env[k]]),
   ),
 };
+// Keep live credentials out of files, command arguments and the fixture service.
+if (live) {
+  const model = {
+    provider: "openai",
+    api: "openai-completions",
+    id: "qwen4-max",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    credentialEnv: "MANAGED_MODEL_API_KEY",
+  };
+  env.AGENTRT_MODEL_ROUTE = modelRoute(model);
+  env.OPENAI_BASE_URL = model.baseUrl;
+  env.AGENTRT_MODEL = model.id;
+  env.MANAGED_MODEL_API_KEY = process.env.DASHSCOPE_API_KEY;
+  env.MANAGED_DURABLE_MODEL_BINDINGS = JSON.stringify({
+    default: model,
+    live: model,
+  });
+}
 const dc = (...args) =>
   execFileSync(
     "docker",
@@ -128,6 +153,14 @@ try {
   // Avoid competing with the application JVMs while mqadmin provisions each topic.
   dc("up", "-d", "--wait", "--wait-timeout", "320", "mq");
   dc("up", "-d", "--wait", "--wait-timeout", "320");
+  const replicas = dc("ps", "--status", "running", "-q", "agent-worker").split(
+    "\n",
+  );
+  assert.equal(
+    replicas.length,
+    2,
+    "Cloud Agents needs two managed Pi replicas for failover",
+  );
   const url = endpoint("gateway", "18080");
   const login = async (u, p) =>
     Client.connect(url, (await Client.login(url, u, p)).token);
@@ -139,9 +172,89 @@ try {
     initialPassword = crypto.randomUUID();
   await admin.call("/api/admin/users", { username, initialPassword });
   const client = await login(username, initialPassword);
+  if (live) {
+    const { agent, definition } = await client.ensurePersonalAgent({
+      model: "live",
+    });
+    const workspace = client.workspace(definition.workspaceId);
+    const marker = "pi-health-" + crypto.randomUUID();
+    await workspace.putSkill(
+      "review",
+      "---\nname: review\ndescription: test the managed engine\n---\n" + marker,
+    );
+    const revision = await workspace.publish();
+    await client.adoptWorkspace(
+      agent.id,
+      definition.workspaceId,
+      revision.version,
+      definition.version,
+    );
+    await checkPi(client, agent.id, marker);
+  } else {
+    await verifyGateway({
+      client,
+      url,
+      admin,
+      login,
+      replicas,
+      username,
+      initialPassword,
+    });
+    if (process.env.AGENTRT_TEST_SUITE === "1") {
+      for (const test of ["test-clients", "test-outage"]) {
+        execFileSync("tools/managed-native.sh", [test], {
+          env: {
+            ...env,
+            JAVA_HOME: process.env.JAVA_HOME,
+            COMPOSE_PROJECT_NAME: project,
+          },
+          stdio: "inherit",
+        });
+      }
+    }
+  }
+} catch (error) {
+  console.error("Gateway scenario failed", error.name, error.status ?? "");
+  console.error(dc("ps", "--all", "--format", "{{.Name}} {{.Status}}"));
+  throw error;
+} finally {
+  dc("down", "-v", "-t", "3", "--remove-orphans");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+async function verifyGateway({
+  client,
+  url,
+  admin,
+  login,
+  replicas,
+  username,
+  initialPassword,
+}) {
   const { agent, definition } = await client.ensurePersonalAgent({
     model: "fixture",
   });
+  assert.equal(definition.harness, "pi");
+  assert.equal(definition.harnessVersion, "1.10.0");
+  await assert.rejects(
+    client.createAgent({ name: "forbidden-" + project, harness: "codex" }),
+    (e) => e.status === 400 && /managed Pi/.test(e.message),
+  );
+  await assert.rejects(
+    client.call(
+      "/api/v1/agents/" + agent.id + "/definition",
+      {
+        name: agent.displayName,
+        version: definition.version,
+        harnessVersion: "latest",
+      },
+      undefined,
+      undefined,
+      "PATCH",
+    ),
+    (e) => e.status === 400 && /managed Pi/.test(e.message),
+  );
+  assert.equal((await client.definition(agent.id)).version, definition.version);
   const create = () => client.createSession({ agentId: agent.id });
   const old = await create();
   const sandbox = await client.call("/api/environments", {
@@ -150,7 +263,6 @@ try {
   });
   const isolated = await client.createAgent({
     name: "Sandbox " + project,
-    harness: "pi",
     model: "fixture",
     defaultEnvironmentId: sandbox.id,
     system: "Report the actual tool result.",
@@ -160,16 +272,16 @@ try {
         type: "agent_toolset",
         defaultConfig: { enabled: true },
         configs: [
-          {
-            name: "execute",
+          ...["execute", "read_file", "write_file"].map((name) => ({
+            name,
             enabled: true,
             permissionPolicy: { type: "always_ask" },
-          },
+          })),
         ],
       },
     ],
   });
-  assert.equal((await old.view()).executionEngine, "saa.v1");
+  assert.equal((await old.view()).executionEngine, "agentrt.v1");
   assert.ok((await old.view()).executionResources.modelRoute);
   const workspace = client.workspace(definition.workspaceId);
   await workspace.setMcp(
@@ -195,15 +307,25 @@ try {
     agentId: isolated.agent.id,
   });
   assert.equal((await isolatedSession.view()).executionResources.harness, "pi");
-  assert.equal((await old.view()).executionResources.harness, "typescript");
+  assert.equal((await old.view()).executionResources.harness, "pi");
+  assert.equal((await old.view()).executionResources.harnessVersion, "1.10.0");
+  assert.equal(
+    (await isolatedSession.view()).executionResources.harnessVersion,
+    "1.10.0",
+  );
+  assert.notEqual(
+    (await old.view()).executionResources.definitionVersion,
+    (await isolatedSession.view()).executionResources.definitionVersion,
+  );
   const session = await publish("original-skill-17 local-skill-marker");
   const current = await publish("changed-skill-32");
   const resources = (await session.snapshot()).executionResources;
   const updated = (await current.snapshot()).executionResources;
+  await checkPi(client, agent.id, "changed-skill-32", "frozen-skill");
   assert.match(resources.skills.review, /^[0-9a-f]{64}$/);
   assert.notEqual(resources.skills.review, updated.skills.review);
   assert.equal(resources.modelRoute, updated.modelRoute);
-  assert.equal((await session.view()).executionEngine, "saa.v1");
+  assert.equal((await session.view()).executionEngine, "agentrt.v1");
   const waitFor = async (id, status, target = session) => {
     for (let i = 0; i < 60; i++) {
       const run = await target.run(id);
@@ -220,7 +342,28 @@ try {
         JSON.stringify(await target.snapshot()).slice(-1800),
     );
   };
-  if (process.env.SAA_TEST_WEB === "true")
+  if (process.env.AGENTRT_TEST_DRAIN === "1") {
+    const { verifyDrain } = await import("./managed-drain.mjs");
+    await verifyDrain({ client, agentId: isolated.agent.id, env, dc, waitFor });
+  }
+  if (process.env.AGENTRT_TEST_CAPACITY === "1") {
+    const { managedBaseline } = await import("./managed-baseline.mjs");
+    await managedBaseline({ client, agentId: isolated.agent.id, dc, waitFor });
+  }
+  if (process.env.AGENTRT_TEST_PLACEMENT === "true") {
+    const { verifyPlacement } = await import("./placement.mjs");
+    await verifyPlacement({
+      dir,
+      env,
+      client,
+      url,
+      agentId: isolated.agent.id,
+      modelEndpoint: endpoint("model", "8090") + "/v1",
+      token: (await Client.login(url, username, initialPassword)).token,
+      waitFor,
+    });
+  }
+  if (process.env.AGENTRT_TEST_WEB === "true")
     await checkClients({
       mode: "cloud",
       endpoint: url,
@@ -335,10 +478,21 @@ try {
     JSON.stringify((await session.run(mcp.turnId)).output),
     /Skill and MCP ready/,
   );
+  // Only one replica can receive this Turn. Swap the two during approval to
+  // exercise recovery with no access to the original process or Control Plane.
+  const replica = (action, id) =>
+    execFileSync(
+      "docker",
+      [action, ...(action === "stop" ? ["-t", "3"] : []), id],
+      { env },
+    );
+  replica("stop", replicas[1]);
   const command = await isolatedSession.submit("durable-probe");
   await waitFor(command.turnId, "WAITING", isolatedSession);
   const pending = (await isolatedSession.snapshot()).interactions[0];
   assert.equal(pending.name, "execute");
+  replica("stop", replicas[0]);
+  replica("start", replicas[1]);
   dc("stop", "-t", "3", "tool-worker");
   assert.equal(dc("ps", "--status", "running", "-q", "tool-worker"), "");
   await isolatedSession.approve(command.turnId, pending.interactionId, true);
@@ -364,12 +518,12 @@ try {
     /Tool result received: durable-ok/,
   );
   console.log(
-    "MCP and approved Sandbox call after Tool Worker replacement verified offline",
+    "Managed Pi handoff, MCP and approved Sandbox tool after Tool Worker replacement verified offline",
   );
   const inference = await session.submit("local-probe");
   await waitFor(inference.turnId, "SUCCEEDED");
   const snapshot = await session.snapshot();
-  assert.equal(snapshot.executionEngine, "saa.v1");
+  assert.equal(snapshot.executionEngine, "agentrt.v1");
   const memory = await session.submit("personal-memory-write");
   await waitFor(memory.turnId, "WAITING");
   await sleep(3800);
@@ -434,13 +588,6 @@ try {
     "Same Turn succeeded. One memory write and SDK replay verified",
     memory.turnId,
   );
-} catch (error) {
-  console.error("Gateway scenario failed", error.name, error.status ?? "");
-  console.error(dc("ps", "--all", "--format", "{{.Name}} {{.Status}}"));
-  throw error;
-} finally {
-  dc("down", "-v", "-t", "3", "--remove-orphans");
-  rmSync(dir, { recursive: true, force: true });
 }
 
 async function checkCollaboration(admin, login) {
@@ -460,6 +607,9 @@ async function checkCollaboration(admin, login) {
     agentId: agent.id,
     collaborative: true,
   });
+  await assert.rejects(other.c.open(shared.sessionId).snapshot(), (e) =>
+    [403, 404].includes(e.status),
+  );
   await shared.invite(other.username, "contributor");
   const sharedRun = await other.c.open(shared.sessionId).submit("local-probe");
   for (
@@ -652,10 +802,10 @@ async function checkDevice(url, token, client, agentId, waitFor) {
   writeFileSync(join(root, "note.txt"), "paired-file-marker");
   const childEnv = {
     ...env,
-    SAA_URL: url,
-    SAA_HOME: home,
-    SAA_TOKEN: token,
-    SAA_AGENT: agentId,
+    AGENTRT_URL: url,
+    AGENTRT_HOME: home,
+    AGENTRT_TOKEN: token,
+    AGENTRT_AGENT: agentId,
   };
   const cli = (...args) =>
     JSON.parse(
@@ -672,8 +822,19 @@ async function checkDevice(url, token, client, agentId, waitFor) {
   assert.equal((await session.snapshot()).deviceId, device.id);
   const { turnId } = cli("send", "device-probe", "--session", view.sessionId);
   let interaction;
-  for (let n = 0; n < 70; n++) {
-    interaction = (await session.snapshot()).interactions.find(
+  for (let n = 0; n < 150; n++) {
+    const snapshot = await session.snapshot();
+    const turn = snapshot.turns.find((t) => t.turnId === turnId);
+    if (["failed", "succeeded", "canceled"].includes(turn?.status))
+      assert.fail(
+        "Expected device approval, got " +
+          JSON.stringify({
+            status: turn.status,
+            error: turn.error,
+            output: turn.output?.slice(0, 160),
+          }),
+      );
+    interaction = snapshot.interactions.find(
       (i) => i.turnId === turnId && i.name === "device_read_file",
     );
     if (interaction) break;
@@ -693,7 +854,7 @@ async function checkDevice(url, token, client, agentId, waitFor) {
   const worker = spawn(
     process.execPath,
     ["clients/cli/dist/index.js", "device", "run", device.id],
-    { env: { ...env, SAA_HOME: home }, stdio: ["ignore", "ignore", "inherit"] },
+    { env: { ...env, AGENTRT_HOME: home }, stdio: ["ignore", "ignore", "inherit"] },
   );
   try {
     await waitFor(turnId, "SUCCEEDED", session);

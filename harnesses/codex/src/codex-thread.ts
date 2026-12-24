@@ -6,8 +6,8 @@ import { basename, join, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { check, type Data, type ToolRequest } from "@saa/protocol";
-import type { ModelOptions } from "@saa/ts-worker/adapter";
+import { check, type Data, type ToolRequest } from "@agentrt/protocol";
+import type { ModelOptions } from "@agentrt/ts-worker/adapter";
 
 const limit = 16 * 1024 * 1024;
 function unpack(state: Data) {

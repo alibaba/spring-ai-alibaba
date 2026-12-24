@@ -8,7 +8,7 @@ import {
   type OperationRef,
   type AttemptView,
   type Meter,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import type { Context } from "../shared/context.js";
 import { hash, conflict, uuid, type Thread } from "../shared/records.js";
 import { toolRecovery, type Turn, type Call } from "./records.js";
@@ -40,7 +40,7 @@ async function save(c: Context, e: Entry) {
   const v = e.view;
   v.updatedAt = c.now;
   await c.tx.exec(
-    `INSERT INTO saa_operations(tenant,sid,turn_id,op_id,seq,kind,status,payload) VALUES(?,?,?,?,?,?,?,?)
+    `INSERT INTO agentrt_operations(tenant,sid,turn_id,op_id,seq,kind,status,payload) VALUES(?,?,?,?,?,?,?,?)
  ON CONFLICT(tenant,sid,turn_id,op_id) DO UPDATE SET status=excluded.status,payload=excluded.payload`,
     ...c.sk,
     v.turnId,
@@ -53,7 +53,7 @@ async function save(c: Context, e: Entry) {
 }
 async function read(c: Context, turnId: string, opId: string): Promise<Entry> {
   const row = await c.tx.one(
-    "SELECT payload FROM saa_operations WHERE tenant=? AND sid=? AND turn_id=? AND op_id=?",
+    "SELECT payload FROM agentrt_operations WHERE tenant=? AND sid=? AND turn_id=? AND op_id=?",
     ...c.sk,
     turnId,
     opId,
@@ -76,7 +76,7 @@ function verified(payload: string, turnId: string, opId: string): Entry {
 // round trip per replayed action. Never send raw provider responses to the SDK.
 export async function programOperations(c: Context, t: Turn) {
   const rows = await c.tx.rows(
-    "SELECT op_id,payload FROM saa_operations WHERE tenant=? AND sid=? AND turn_id=?",
+    "SELECT op_id,payload FROM agentrt_operations WHERE tenant=? AND sid=? AND turn_id=?",
     ...c.sk,
     t.turnId,
   );
@@ -108,7 +108,7 @@ async function endAttempt(
   if (!e.ordinal) return;
   const keys = [...c.sk, e.view.turnId, e.view.operationId, e.ordinal];
   const row = await c.tx.one(
-    "SELECT payload FROM saa_attempts WHERE tenant=? AND sid=? AND turn_id=? AND op_id=? AND ordinal=?",
+    "SELECT payload FROM agentrt_attempts WHERE tenant=? AND sid=? AND turn_id=? AND op_id=? AND ordinal=?",
     ...keys,
   );
   conflict(row, "missing attempt");
@@ -128,7 +128,7 @@ async function endAttempt(
       );
     }
     await c.tx.exec(
-      "INSERT INTO saa_metering(tenant,sid,attempt_id,input_tokens,output_tokens,cost_micros) VALUES(?,?,?,?,?,?)",
+      "INSERT INTO agentrt_metering(tenant,sid,attempt_id,input_tokens,output_tokens,cost_micros) VALUES(?,?,?,?,?,?)",
       ...c.sk,
       a.attemptId,
       usage.input,
@@ -137,7 +137,7 @@ async function endAttempt(
     );
   }
   await c.tx.exec(
-    "UPDATE saa_attempts SET payload=? WHERE tenant=? AND sid=? AND turn_id=? AND op_id=? AND ordinal=?",
+    "UPDATE agentrt_attempts SET payload=? WHERE tenant=? AND sid=? AND turn_id=? AND op_id=? AND ordinal=?",
     JSON.stringify(a),
     ...keys,
   );
@@ -155,7 +155,7 @@ async function begin(c: Context, e: Entry, runId: string, action: string) {
   e.view.attemptId = a.attemptId;
   e.view.status = "running";
   await c.tx.exec(
-    "INSERT INTO saa_attempts(tenant,sid,turn_id,op_id,ordinal,attempt_id,run_id,payload) VALUES(?,?,?,?,?,?,?,?)",
+    "INSERT INTO agentrt_attempts(tenant,sid,turn_id,op_id,ordinal,attempt_id,run_id,payload) VALUES(?,?,?,?,?,?,?,?)",
     ...c.sk,
     e.view.turnId,
     e.view.operationId,
@@ -408,7 +408,7 @@ export async function closeOpen(
 export async function operationViews(c: Context, turnId: string) {
   const ops = new Map<string, OperationView>();
   for (const row of await c.tx.rows(
-    "SELECT payload FROM saa_operations WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq,op_id",
+    "SELECT payload FROM agentrt_operations WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq,op_id",
     ...c.sk,
     turnId,
   )) {
@@ -416,7 +416,7 @@ export async function operationViews(c: Context, turnId: string) {
     ops.set(view.operationId, { ...view, attempts: [] });
   }
   for (const row of await c.tx.rows(
-    "SELECT op_id,payload FROM saa_attempts WHERE tenant=? AND sid=? AND turn_id=? ORDER BY op_id,ordinal",
+    "SELECT op_id,payload FROM agentrt_attempts WHERE tenant=? AND sid=? AND turn_id=? ORDER BY op_id,ordinal",
     ...c.sk,
     turnId,
   )) {

@@ -6,7 +6,7 @@ import type {
   Meter,
   PatchOp,
   StateChange,
-} from "@saa/runtime-sdk";
+} from "@agentrt/runtime-sdk";
 import type { Claim, Handler } from "./index.js";
 
 type Saved<S> = { checkpoint: S; appState: Data; stateChange?: StateChange };

@@ -14,10 +14,10 @@ test("MCP client configuration delegates work, Pi extension reopens the same tur
   s.mock.options.calls = [];
   const token = s.dir + "/token";
   writeFileSync(token, s.tokens.alice, { mode: 0o600 });
-  const config = claudeOptions(s.server.url, token, "ts").mcpServers.saa;
+  const config = claudeOptions(s.server.url, token, "ts").mcpServers.agentrt;
   const mcp = s.host(config.command, config.args, {
     ...config.env,
-    SAA_TOKEN: s.tokens.alice,
+    AGENTRT_TOKEN: s.tokens.alice,
   });
   const results = [];
   createInterface({ input: mcp.stdout }).on("line", (line) =>
@@ -40,7 +40,7 @@ test("MCP client configuration delegates work, Pi extension reopens the same tur
   await request(undefined, "notifications/initialized", {});
   assert.equal((await request(2, "tools/list", {})).tools.length, 4);
   const requestId = randomUUID(),
-    params = { name: "saa_start", arguments: { input: "run", requestId } };
+    params = { name: "agentrt_start", arguments: { input: "run", requestId } };
   const first = JSON.parse(
     (await request(3, "tools/call", params)).content[0].text,
   );
@@ -51,8 +51,8 @@ test("MCP client configuration delegates work, Pi extension reopens the same tur
   await s.stop(mcp);
   s.worker("typescript");
   const previous = {
-    SAA_URL: process.env.SAA_URL,
-    SAA_TOKEN: process.env.SAA_TOKEN,
+    AGENTRT_URL: process.env.AGENTRT_URL,
+    AGENTRT_TOKEN: process.env.AGENTRT_TOKEN,
   };
   t.after(() => {
     for (const [k, v] of Object.entries(previous))
@@ -60,8 +60,8 @@ test("MCP client configuration delegates work, Pi extension reopens the same tur
       else process.env[k] = v;
   });
   Object.assign(process.env, {
-    SAA_URL: s.server.url,
-    SAA_TOKEN: s.tokens.alice,
+    AGENTRT_URL: s.server.url,
+    AGENTRT_TOKEN: s.tokens.alice,
   });
   const registered = {},
     entries = [];
@@ -72,7 +72,7 @@ test("MCP client configuration delegates work, Pi extension reopens the same tur
     appendEntry: (name, data) => entries.push(data),
   });
   const outcome = await until(async () => {
-    const r = await registered.saa_status.execute("pi-id", {
+    const r = await registered.agentrt_status.execute("pi-id", {
       sessionId: first.sessionId,
       turnId: first.turnId,
     });

@@ -24,95 +24,104 @@ export interface Database {
   close(): Promise<void>;
 }
 const schema = [
-  "CREATE TABLE IF NOT EXISTS saa_gc(object_key TEXT PRIMARY KEY)",
-  `CREATE TABLE IF NOT EXISTS saa_deadlines(tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,due BIGINT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_timers ON saa_deadlines(due)",
-  `CREATE TABLE IF NOT EXISTS saa_outbox(tenant TEXT NOT NULL, sid TEXT NOT NULL, message_id TEXT NOT NULL,
+  "CREATE TABLE IF NOT EXISTS agentrt_gc(object_key TEXT PRIMARY KEY)",
+  `CREATE TABLE IF NOT EXISTS agentrt_deadlines(tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,due BIGINT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_timers ON agentrt_deadlines(due)",
+  `CREATE TABLE IF NOT EXISTS agentrt_outbox(tenant TEXT NOT NULL, sid TEXT NOT NULL, message_id TEXT NOT NULL,
   available BIGINT NOT NULL, receipt TEXT, body TEXT NOT NULL,PRIMARY KEY(tenant,message_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_hints ON saa_outbox(tenant,available)",
-  `CREATE TABLE IF NOT EXISTS saa_artifacts(
+  "CREATE INDEX IF NOT EXISTS agentrt_hints ON agentrt_outbox(tenant,available)",
+  `CREATE TABLE IF NOT EXISTS agentrt_artifacts(
    tenant TEXT NOT NULL, sid TEXT NOT NULL, artifact_id TEXT NOT NULL, created BIGINT NOT NULL,
    metadata TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant,sid,artifact_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_pending_objects ON saa_artifacts(created) WHERE body NOT LIKE '@%'",
-  `CREATE TABLE IF NOT EXISTS saa_restrictions(
+  "CREATE INDEX IF NOT EXISTS agentrt_pending_objects ON agentrt_artifacts(created) WHERE body NOT LIKE '@%'",
+  `CREATE TABLE IF NOT EXISTS agentrt_restrictions(
    tenant TEXT NOT NULL, subject TEXT NOT NULL, disabled INTEGER NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY(tenant,subject))`,
-  `CREATE TABLE IF NOT EXISTS saa_tombstones(tenant TEXT NOT NULL,sid TEXT NOT NULL,removed BIGINT NOT NULL, PRIMARY KEY(tenant,sid))`,
+  `CREATE TABLE IF NOT EXISTS agentrt_tombstones(tenant TEXT NOT NULL,sid TEXT NOT NULL,removed BIGINT NOT NULL, PRIMARY KEY(tenant,sid))`,
 
-  `CREATE TABLE IF NOT EXISTS saa_sessions(
+  `CREATE TABLE IF NOT EXISTS agentrt_sessions(
    tenant TEXT NOT NULL, sid TEXT NOT NULL, seq BIGINT NOT NULL, floor_seq BIGINT NOT NULL DEFAULT 0,
    payload TEXT NOT NULL, PRIMARY KEY(tenant,sid))`,
-  `CREATE TABLE IF NOT EXISTS saa_members(
+  `CREATE TABLE IF NOT EXISTS agentrt_members(
    tenant TEXT NOT NULL, sid TEXT NOT NULL, subject TEXT NOT NULL, role TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,subject))`,
-  "CREATE INDEX IF NOT EXISTS saa_directory ON saa_members(tenant,subject,sid)",
-  `CREATE TABLE IF NOT EXISTS saa_threads(
+  "CREATE INDEX IF NOT EXISTS agentrt_directory ON agentrt_members(tenant,subject,sid)",
+  `CREATE TABLE IF NOT EXISTS agentrt_threads(
    tenant TEXT NOT NULL, sid TEXT NOT NULL, tid TEXT NOT NULL, payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,tid))`,
-  `CREATE TABLE IF NOT EXISTS saa_turns(
+  `CREATE TABLE IF NOT EXISTS agentrt_turns(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,tid TEXT NOT NULL,turn_id TEXT NOT NULL,
    ordinal BIGINT NOT NULL,harness TEXT NOT NULL,version TEXT NOT NULL,model_route TEXT NOT NULL,
    status TEXT NOT NULL, active INTEGER NOT NULL,due BIGINT NOT NULL,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id),UNIQUE(tenant,sid,ordinal))`,
-  "CREATE INDEX IF NOT EXISTS saa_route_queue ON saa_turns(tenant,harness,version,model_route,due,ordinal) WHERE active=1",
-  "CREATE INDEX IF NOT EXISTS saa_runs_thread ON saa_turns(tenant,sid,tid,ordinal)",
-  "CREATE INDEX IF NOT EXISTS saa_runs_status ON saa_turns(tenant,sid,status,ordinal)",
-  "CREATE INDEX IF NOT EXISTS saa_fifo ON saa_turns(tenant,sid,tid,ordinal) WHERE active=1",
-  `CREATE TABLE IF NOT EXISTS saa_calls(
+  `CREATE TABLE IF NOT EXISTS agentrt_task_budgets(
+   tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,owner TEXT NOT NULL,
+   max_calls INTEGER NOT NULL,used INTEGER NOT NULL,parallelism INTEGER NOT NULL,
+   deadline BIGINT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
+  `CREATE TABLE IF NOT EXISTS agentrt_task_members(
+   tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,
+   root_sid TEXT NOT NULL,root_turn TEXT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_task_roots ON agentrt_task_members(tenant,root_sid,root_turn)",
+  "CREATE INDEX IF NOT EXISTS agentrt_route_queue ON agentrt_turns(tenant,harness,version,model_route,due,ordinal) WHERE active=1",
+  "CREATE INDEX IF NOT EXISTS agentrt_runs_thread ON agentrt_turns(tenant,sid,tid,ordinal)",
+  "CREATE INDEX IF NOT EXISTS agentrt_runs_status ON agentrt_turns(tenant,sid,status,ordinal)",
+  "CREATE INDEX IF NOT EXISTS agentrt_fifo ON agentrt_turns(tenant,sid,tid,ordinal) WHERE active=1",
+  `CREATE TABLE IF NOT EXISTS agentrt_calls(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,exec_id TEXT NOT NULL,
    call_id TEXT NOT NULL,route TEXT NOT NULL,target TEXT NOT NULL,status TEXT NOT NULL,due BIGINT NOT NULL,
    payload TEXT NOT NULL, PRIMARY KEY(tenant,exec_id),UNIQUE(tenant,sid,turn_id,call_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_dispatch ON saa_calls(tenant,route,target,due)",
-  `CREATE TABLE IF NOT EXISTS saa_checkpoints(
+  "CREATE INDEX IF NOT EXISTS agentrt_dispatch ON agentrt_calls(tenant,route,target,due)",
+  `CREATE TABLE IF NOT EXISTS agentrt_checkpoints(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,tid TEXT NOT NULL,position BIGINT NOT NULL,turn_id TEXT,created BIGINT NOT NULL,
    fingerprint TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tenant,sid,tid,position))`,
-  `CREATE TABLE IF NOT EXISTS saa_messages(
+  `CREATE TABLE IF NOT EXISTS agentrt_messages(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,seq BIGINT NOT NULL,tid TEXT NOT NULL,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,seq))`,
-  "CREATE INDEX IF NOT EXISTS saa_thread_messages ON saa_messages(tenant,sid,tid,seq)",
-  `CREATE TABLE IF NOT EXISTS saa_events(
+  "CREATE INDEX IF NOT EXISTS agentrt_thread_messages ON agentrt_messages(tenant,sid,tid,seq)",
+  `CREATE TABLE IF NOT EXISTS agentrt_events(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,seq BIGINT NOT NULL,tid TEXT,turn_id TEXT,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,seq))`,
-  `CREATE TABLE IF NOT EXISTS saa_receipts(
+  `CREATE TABLE IF NOT EXISTS agentrt_receipts(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,scope TEXT NOT NULL,rid TEXT NOT NULL,
    subject TEXT NOT NULL,digest TEXT NOT NULL,response TEXT NOT NULL,PRIMARY KEY(tenant,sid,scope,rid))`,
-  `CREATE TABLE IF NOT EXISTS saa_drains(
+  `CREATE TABLE IF NOT EXISTS agentrt_drains(
    tenant TEXT NOT NULL,subject TEXT NOT NULL,PRIMARY KEY(tenant,subject))`,
-  `CREATE TABLE IF NOT EXISTS saa_wakeups(
+  `CREATE TABLE IF NOT EXISTS agentrt_wakeups(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,generation BIGINT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
-  `CREATE TABLE IF NOT EXISTS saa_consumers(
+  `CREATE TABLE IF NOT EXISTS agentrt_consumers(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,subject TEXT NOT NULL,tid TEXT NOT NULL,name TEXT NOT NULL,position BIGINT NOT NULL,
    PRIMARY KEY(tenant,sid,subject,tid,name))`,
-  `CREATE TABLE IF NOT EXISTS saa_jobs(
+  `CREATE TABLE IF NOT EXISTS agentrt_jobs(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,parent_id TEXT NOT NULL,mode TEXT NOT NULL,exec_id TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id),UNIQUE(tenant,sid,exec_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_parent_jobs ON saa_jobs(tenant,sid,parent_id)",
-  `CREATE TABLE IF NOT EXISTS saa_observable(
+  "CREATE INDEX IF NOT EXISTS agentrt_parent_jobs ON agentrt_jobs(tenant,sid,parent_id)",
+  `CREATE TABLE IF NOT EXISTS agentrt_observable(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,tid TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tenant,sid,tid))`,
-  `CREATE TABLE IF NOT EXISTS saa_turn_routes(
+  `CREATE TABLE IF NOT EXISTS agentrt_turn_routes(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,queue_name TEXT NOT NULL,definition_version TEXT NOT NULL,worker_role TEXT NOT NULL,agent_id TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_route_workers ON saa_turn_routes(tenant,worker_role,queue_name,definition_version)",
-  `CREATE TABLE IF NOT EXISTS saa_requirements(
+  "CREATE INDEX IF NOT EXISTS agentrt_route_workers ON agentrt_turn_routes(tenant,worker_role,queue_name,definition_version)",
+  `CREATE TABLE IF NOT EXISTS agentrt_requirements(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,capability TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id,capability))`,
-  `CREATE TABLE IF NOT EXISTS saa_operations(
+  `CREATE TABLE IF NOT EXISTS agentrt_operations(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,op_id TEXT NOT NULL,seq BIGINT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id,op_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_operation_order ON saa_operations(tenant,sid,turn_id,seq)",
-  `CREATE TABLE IF NOT EXISTS saa_attempts(
+  "CREATE INDEX IF NOT EXISTS agentrt_operation_order ON agentrt_operations(tenant,sid,turn_id,seq)",
+  `CREATE TABLE IF NOT EXISTS agentrt_attempts(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,op_id TEXT NOT NULL,ordinal INTEGER NOT NULL,attempt_id TEXT NOT NULL,run_id TEXT NOT NULL,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,turn_id,op_id,ordinal),UNIQUE(tenant,sid,attempt_id))`,
-  "CREATE INDEX IF NOT EXISTS saa_run_attempts ON saa_attempts(tenant,sid,run_id)",
-  `CREATE TABLE IF NOT EXISTS saa_metering(
+  "CREATE INDEX IF NOT EXISTS agentrt_run_attempts ON agentrt_attempts(tenant,sid,run_id)",
+  `CREATE TABLE IF NOT EXISTS agentrt_metering(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,attempt_id TEXT NOT NULL,
    input_tokens BIGINT NOT NULL,output_tokens BIGINT NOT NULL,cost_micros BIGINT,
    PRIMARY KEY(tenant,sid,attempt_id))`,
-  `CREATE TABLE IF NOT EXISTS saa_steps(
+  `CREATE TABLE IF NOT EXISTS agentrt_steps(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,seq BIGINT NOT NULL,
    run_id TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tenant,sid,turn_id,seq))`,
-  `CREATE TABLE IF NOT EXISTS saa_devices(
+  `CREATE TABLE IF NOT EXISTS agentrt_devices(
    tenant TEXT NOT NULL,target TEXT NOT NULL,subject TEXT NOT NULL,expires BIGINT NOT NULL,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,target))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_peer_devices ON agentrt_devices(tenant,subject,expires)",
 ];
 function placeholder(sql: string) {
   let count = 0;
@@ -237,7 +246,7 @@ class Sqlite implements Database {
     this.db.close();
   }
 }
-export async function openDatabase(url = ".saa/runtime.db"): Promise<Database> {
+export async function openDatabase(url = ".agentrt/runtime.db"): Promise<Database> {
   const db = /^postgres(ql)?:/.test(url)
     ? new Postgres(url)
     : new Sqlite(url.replace(/^sqlite:/, ""));
@@ -249,25 +258,25 @@ export async function openDatabase(url = ".saa/runtime.db"): Promise<Database> {
       // pinned thread definition, never from the live agent catalogue.
       const agentColumn = await tx.one(
         tx.pg
-          ? "SELECT 1 FROM pg_attribute WHERE attrelid='saa_turn_routes'::regclass AND attname='agent_id' AND NOT attisdropped"
-          : "SELECT 1 FROM pragma_table_info('saa_turn_routes') WHERE name='agent_id'",
+          ? "SELECT 1 FROM pg_attribute WHERE attrelid='agentrt_turn_routes'::regclass AND attname='agent_id' AND NOT attisdropped"
+          : "SELECT 1 FROM pragma_table_info('agentrt_turn_routes') WHERE name='agent_id'",
       );
       if (!agentColumn) {
         await tx.exec(
-          "ALTER TABLE saa_turn_routes ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''",
+          "ALTER TABLE agentrt_turn_routes ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''",
         );
         const agent = tx.pg
           ? "h.payload::json -> 'definition' ->> 'id'"
           : "json_extract(h.payload, '$.definition.id')";
         await tx.exec(
-          `UPDATE saa_turn_routes SET agent_id=(SELECT ${agent}
-           FROM saa_turns t JOIN saa_threads h ON h.tenant=t.tenant AND h.sid=t.sid AND h.tid=t.tid
-           WHERE t.tenant=saa_turn_routes.tenant AND t.sid=saa_turn_routes.sid
-             AND t.turn_id=saa_turn_routes.turn_id)`,
+          `UPDATE agentrt_turn_routes SET agent_id=(SELECT ${agent}
+           FROM agentrt_turns t JOIN agentrt_threads h ON h.tenant=t.tenant AND h.sid=t.sid AND h.tid=t.tid
+           WHERE t.tenant=agentrt_turn_routes.tenant AND t.sid=agentrt_turn_routes.sid
+             AND t.turn_id=agentrt_turn_routes.turn_id)`,
         );
       }
       await tx.exec(
-        "CREATE INDEX IF NOT EXISTS saa_route_agents ON saa_turn_routes(tenant,agent_id,worker_role,queue_name,definition_version)",
+        "CREATE INDEX IF NOT EXISTS agentrt_route_agents ON agentrt_turn_routes(tenant,agent_id,worker_role,queue_name,definition_version)",
       );
     });
   } catch (err) {

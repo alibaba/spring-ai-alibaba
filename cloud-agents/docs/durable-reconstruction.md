@@ -2,7 +2,7 @@
 
 ## 运行架构
 
-所有会话都由独立 Runtime 调度。客户端使用平台 API，Agent Service 负责平台授权和会话目录。Agent Worker 运行 Harness，可独立于会话服务扩缩容。
+所有会话都由独立 Runtime 调度。客户端使用平台 API，Agent Service 负责平台授权和会话目录。Agent Worker 运行受管 Pi，可独立于会话服务扩缩容。每个副本都从冻结版本恢复当前任务的模型路由、工具权限和工作区，审批与工具执行仍由平台管控。
 
 ```mermaid
 flowchart LR
@@ -10,8 +10,8 @@ flowchart LR
   Gateway -->|Management| CP[Control Plane]
   Gateway -->|Sessions · SSE| AS[Agent Service]
   CP -.->|RocketMQ| AS
-  AS -->|saa.v1| RT[Durable Runtime]
-  AW[Agent Worker] -->|Claim · commit| RT
+  AS -->|agentrt.v1| RT[Durable Runtime]
+  AW[Pi Worker × N] -->|Claim · commit| RT
   AW --> Model
   TW[Tool Worker] -->|Claim · result| RT
   TW -->|Authorize| AS

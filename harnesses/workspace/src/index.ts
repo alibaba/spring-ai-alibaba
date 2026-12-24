@@ -20,13 +20,13 @@ import {
   resolve,
   sep,
 } from "node:path";
-import type { Handler } from "@saa/adapter-sdk";
-import { check, type Data, type Binding } from "@saa/protocol";
+import type { Handler } from "@agentrt/adapter-sdk";
+import { check, type Data, type Binding } from "@agentrt/protocol";
 
 const run = promisify(execFile);
 const maxBytes = 1024 * 1024;
 const restricted =
-  /^(?:\.git|\.saa|\.ssh|\.aws|\.env(?:\..*)?|runtime\.db(?:-.*)?|local\.env|\.npmrc|.*\.(?:pem|key))$/i;
+  /^(?:\.git|\.agentrt|\.ssh|\.aws|\.env(?:\..*)?|runtime\.db(?:-.*)?|local\.env|\.npmrc|.*\.(?:pem|key))$/i;
 const visible = (s: string) => !restricted.test(s) && s !== "node_modules";
 
 export function workspace(path: string) {
@@ -85,7 +85,7 @@ async function read(root: string, path: string) {
 async function write(root: string, path: string, content: string) {
   check(Buffer.byteLength(content) <= maxBytes, "Oversized file");
   const target = await checked(root, path);
-  const tmp = join(dirname(target), ".saa-" + randomUUID());
+  const tmp = join(dirname(target), ".agentrt-" + randomUUID());
   const previous = await lstat(target).catch((e) => {
     if (e.code !== "ENOENT") throw e;
   });

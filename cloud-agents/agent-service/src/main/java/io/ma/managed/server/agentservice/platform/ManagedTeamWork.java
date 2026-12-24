@@ -29,6 +29,7 @@ import io.ma.managed.server.agentservice.execution.TurnAdmissions;
 import io.ma.managed.server.durable.ManagedProfile;
 import io.ma.managed.server.durable.ManagedProfileStore;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -139,29 +140,45 @@ final class ManagedTeamWork {
     Object audit(ManagedProfile profile, JsonNode actor) {
         if (!profile.resolved().path("teamwork").asBoolean() || actor.has("connection"))
             throw new SecurityException("Team required");
-        return records.snapshot(
-                SessionSharing.scope(profile),
-                tx -> {
-                    SessionSharing.role(tx, profile, actor, "approve");
-                    var entries = new ArrayList<ObjectNode>();
-                    String after = null;
-                    while (true) {
-                        var page = tx.parts(PREFIX, after, 100);
-                        for (var part : page) {
-                            after = part.key();
-                            var value = (ObjectNode) part.value().deepCopy();
-                            for (String k : List.of("approver", "initiator"))
-                                value.put(k, value.path(k).path("user").asText());
-                            value.remove(List.of("command", "request"));
-                            var limit =
-                                    tx.get(TurnAdmissions.LIMIT + value.path("rootRunId").asText());
-                            if (limit != null) value.set("budget", limit);
-                            entries.add(value);
-                        }
-                        if (page.size() < 100) break;
-                    }
-                    return entries;
-                });
+        var audit =
+                records.snapshot(
+                        SessionSharing.scope(profile),
+                        tx -> {
+                            SessionSharing.role(tx, profile, actor, "approve");
+                            var entries = new ArrayList<ObjectNode>();
+                            String after = null;
+                            while (true) {
+                                var page = tx.parts(PREFIX, after, 100);
+                                for (var part : page) {
+                                    after = part.key();
+                                    var value = (ObjectNode) part.value().deepCopy();
+                                    for (String k : List.of("approver", "initiator"))
+                                        value.put(k, value.path(k).path("user").asText());
+                                    value.remove(List.of("command", "request"));
+                                    var limit =
+                                            tx.get(
+                                                    TurnAdmissions.LIMIT
+                                                            + value.path("rootRunId").asText());
+                                    if (limit != null) value.set("budget", limit.deepCopy());
+                                    entries.add(value);
+                                }
+                                if (page.size() < 100) break;
+                            }
+                            return entries;
+                        });
+        // Read the counters after releasing the platform transaction. Repeated
+        // audit entries in the same tree should see the same execution snapshot.
+        var totals = new HashMap<String, Long>();
+        for (var value : audit) {
+            if (value.path("budget") instanceof ObjectNode budget) {
+                String run = value.required("rootRunId").asText();
+                budget.put(
+                        "used",
+                        totals.computeIfAbsent(
+                                run, id -> tasks.modelCalls(profile.session().key(), id)));
+            }
+        }
+        return audit;
     }
 
     private static long approvalWindow(ManagedProfile profile) {
@@ -517,14 +534,14 @@ final class ManagedTeamWork {
         var prior =
                 records.snapshot(
                         ManagedTasks.scope(child), tx -> tx.get(TurnAdmissions.RUN + source));
+        long used = tasks.modelCalls(key, run);
         records.transaction(
                 ManagedTasks.scope(key),
                 tx -> {
                     var limits = tx.get(TurnAdmissions.LIMIT + run);
                     if (limits == null
                             || limits.path("deadline").asLong() <= tx.now()
-                            || limits.path("used").asLong()
-                                    >= limits.path("maxModelCalls").asLong())
+                            || used >= limits.path("maxModelCalls").asLong())
                         throw new DurableException(
                                 DurableException.Code.CONFLICT, "Team budget or deadline reached");
                     SessionSharing.role(tx, root, prior.required("actor"), "invoke");

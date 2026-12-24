@@ -17,8 +17,8 @@ import {
   type Artifact,
   type TurnView,
   type Role,
-} from "@saa/protocol";
-export * from "@saa/protocol";
+} from "@agentrt/protocol";
+export * from "@agentrt/protocol";
 import { delay, type Token } from "./shared.js";
 export { delay, type Token } from "./shared.js";
 export interface StreamOptions {
@@ -220,6 +220,7 @@ export class Session<H extends string = string> {
       maxModelCalls?: number;
       maxTokensPerTurn?: number;
       handler?: H;
+      expectedPlacementRevision?: number;
     } = {},
   ) {
     return this.request<Receipt>("submit", {

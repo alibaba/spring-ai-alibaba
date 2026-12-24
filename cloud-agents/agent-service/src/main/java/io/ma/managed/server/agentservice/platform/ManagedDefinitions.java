@@ -59,11 +59,13 @@ public final class ManagedDefinitions {
         var frozen = (ObjectNode) resolved.deepCopy();
         freezeFiles(frozen);
         var raw = frozen.required("agentSnapshot");
+        RemoteSessions.validatePublication(raw);
         var effective =
                 EffectiveAgentDefinition.resolve(
                         DurableJson.convert(raw, Map.class),
                         frozen.path("session").path("agentOverridesJson").asText(null));
         frozen.set("agentSnapshot", DurableJson.value(effective));
+        RemoteSessions.validatePublication(frozen.required("agentSnapshot"));
         var spec =
                 DurableJson.convert(frozen.required("agentSnapshot"), AgentVersionSnapshot.class);
         if (frozen.path("agentSnapshot").hasNonNull("jev"))
@@ -85,6 +87,8 @@ public final class ManagedDefinitions {
                         spec.model() == null || spec.model().isBlank() ? "default" : spec.model());
         if (model == null)
             throw new IllegalArgumentException("Agent model alias is not configured");
+        if (!"openai-completions".equals(model.path("api").asText()))
+            throw new IllegalArgumentException("Managed Pi requires openai-completions");
         var tools = new LinkedHashMap<String, ManagedProfile.Tool>();
         var settings = AgentSpecCodec.managedToolsConfig(spec.tools(), spec.mcpServers());
         var policies = AgentSpecCodec.toPermissionPolicyMap(spec.tools());

@@ -1,5 +1,5 @@
 {
-  "name": "@saa/web",
+  "name": "@agentrt/web",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,6 +14,6 @@
     }
   },
   "dependencies": {
-    "@saa/agent-sdk": "workspace:*"
+    "@agentrt/agent-sdk": "workspace:*"
   }
 }

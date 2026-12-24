@@ -6,17 +6,18 @@
 
 ## 启动
 
-先按 [平台部署指南](../cloud-agents/deploy/README.md) 初始化本地平台。在 `spring-ai-alibaba` 根目录使用 Node.js 22 和项目指定的 pnpm 版本安装工作区依赖。完整构建 `tools/managed-native.sh build` 会带上客户端。升级个人设备功能时需完整重建平台，随后运行 `tools/managed-native.sh up -d --wait`，确保控制面完成数据库迁移，并同步更新 Agent Service（含 Harness）和 Tool Worker。仅更新客户端及控制面时可执行下面的命令。
+先按 [平台部署指南](../cloud-agents/deploy/README.md) 初始化本地平台。在 Agent Runtime 仓库根目录使用 Node.js 22 和项目指定的 pnpm 版本安装工作区依赖。完整构建 `tools/managed-native.sh build` 会带上客户端。升级个人设备功能时需完整重建平台，随后运行 `tools/managed-native.sh up -d --wait`，确保控制面完成数据库迁移，并同步更新 Agent Service、Durable Runtime、Pi Worker 和 Tool Worker。仅更新客户端及控制面时可执行下面的命令。
 
 ```bash
 pnpm install --frozen-lockfile
 tools/managed-native.sh clients
+export PATH="$PWD/bin:$PATH"
 tools/managed-native.sh up -d --no-deps --wait control-plane
 ```
 
 进入[控制台的个人会话](http://127.0.0.1:18080/personal) 后用平台账号登录。开发环境账号是 `admin`，本机密码保存在 `cloud-agents/deploy/local/.env` 的 `CONTROL_PLANE_BOOTSTRAP_PASSWORD` 中。个人会话和管理控制台共用同一站点的登录状态，切换页面时无需重复登录。旧的 `/personal.html` 会话链接仍可使用。在个人空间点击“创建个人 Agent”，平台会准备个人 Agent、默认执行环境、独立记忆库和已发布的工作区。打开“Agent 设置”可以修改名称、专属指令、模型和默认环境。新建会话时可以指定已发布版本或执行环境。
 
-更新 AgentScope Java 快照时，先从指定源码目录打包，再构建平台。`sdk` 会记录源码提交、工作区是否有改动和依赖的 SHA-256。`build` 会在构建镜像前校验服务包。运行中可随时用 `sdk-info` 核对两个 Java 服务真正使用的依赖。
+平台 Java 服务构建仍需 AgentScope Java 依赖，托管推理由独立 Pi Worker 执行。更新 Java 快照时，先从指定源码目录打包，再构建平台。`sdk` 会记录源码提交、工作区是否有改动和依赖的 SHA-256。`build` 会在构建镜像前校验服务包。运行中可随时用 `sdk-info` 核对两个 Java 服务真正使用的依赖。
 
 ```bash
 tools/managed-native.sh sdk "$HOME/agentscope-3/agentscope-java"
@@ -309,7 +310,7 @@ TypeScript 可以通过 `client.createSession({ agentId, teamwork: true })` 创�
 
 ## 个人身份与跨会话记忆
 
-`init` 在当前用户的个人空间取得或创建 `personal-default`，重复调用保留已有配置。创建会话时优先使用显式指定的 `--agent` 或 `SAA_AGENT`，其次是个人默认 Agent 或唯一可用的 Agent。没有 Agent 的个人空间也可以直接执行 `new`。有多个候选且没有默认项时，显式选择一个。用 `agent show` 获取当前版本，用 `agent update FILE.json` 提交含 `version` 和修改字段的 JSON。版本冲突后重新读取，避免覆盖其他端的修改。
+`init` 在当前用户的个人空间取得或创建 `personal-default`，重复调用保留已有配置。创建会话时优先使用显式指定的 `--agent` 或 `AGENTRT_AGENT`，其次是个人默认 Agent 或唯一可用的 Agent。没有 Agent 的个人空间也可以直接执行 `new`。有多个候选且没有默认项时，显式选择一个。用 `agent show` 获取当前版本，用 `agent update FILE.json` 提交含 `version` 和修改字段的 JSON。版本冲突后重新读取，避免覆盖其他端的修改。
 
 个人空间控制资源访问，Workspace 保存 Agent 的指令和工具草稿。多次对话共享同一个 Agent 的已绑定记忆库，各自保留独立的对话记录。
 
@@ -341,7 +342,46 @@ tools/managed-native.sh cli agent tools
 
 替换示例地址为平台可达的 MCP 地址。`SKILL.md` 的 YAML 头包含 `name` 和 `description`。新增 MCP 默认每次询问，只有明确指定 `--allow` 才默认允许调用。可在“工作区 → 沙箱工具权限”单独控制托管环境中的命令和文件操作。工作区有多个时使用 `--workspace <id>`。若发布成功但绑定冲突，重新核对 Agent 配置，再用已发布版本执行 `workspace adopt`。新版本保留 Agent 已声明的自定义覆盖项。
 
-## 个人设备 Hands
+## 设备与执行位置
+
+从浏览器切到 CLI 时，在同一个服务上打开会话即可。需要用自己的模型服务或访问本机文件时，可以单独选择执行位置。**云端仍然保存原会话、消息、任务、模型输出和允许返回的工具结果。** 设备上的工作目录不会自动同步到云端。
+
+| 目标 | Pi 推理 | 文件工具 |
+| --- | --- | --- |
+| 设备随时可以关机 | 云端 | 云端 |
+| 只使用本机资料 | 云端 | 选定设备上的 `read_file`，可选 `write_file` |
+| 使用自己配置的模型服务 | 选定设备发起模型请求 | 仍可留在云端，或按工具分别选择设备 |
+
+执行位置只允许已登录的私有会话所有者修改。使用启用身份验证的平台，打开新的个人会话，保持主会话处于空闲状态。共享会话、待审批、排队、运行中及结果待核实等情况可能阻止切换。先用 `agentrt placement` 查看实际限制。模型或工具目标离线时，在途任务等待原绑定恢复，避免切换设备后重复写入。
+
+### 配对与确认
+
+在设备端登录目标平台，选择只包含可共享文件的专用目录。配对返回设备 ID。在该设备保留运行窗口，为指定会话提供服务。
+
+```sh
+mkdir -p ./notes
+agentrt device pair desk --root ./notes
+agentrt device run "$DEVICE_ID" --session "$SESSION_ID"
+```
+
+默认只提供读取。加 `--allow-write` 后可创建新文件，不覆盖已有文件。需要由该设备执行模型请求时，在设备上配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`，启动时加 `--inference`。模型凭据留在设备上。请核对模型服务地址和允许发给它的对话内容。云端仍负责准备输入、压缩历史、审批及记录结果。
+
+在另一终端查看当前会话，把准备调整的工具和设备写入命令。未带确认参数时只显示预览。检查 `current`、`next`、模型服务地址、工作区标识和 `blockers`。
+
+```sh
+agentrt placement --session "$SESSION_ID"
+agentrt placement tool read_file "$DEVICE_ID" --session "$SESSION_ID"
+```
+
+预览通过后，取本次输出的 `revision` 和 `digest` 作为 `REVISION` 和 `DIGEST`。确认时可直接把输出中的 `apply` 参数追加到刚才的目标命令。
+
+```sh
+agentrt placement tool read_file "$DEVICE_ID" --session "$SESSION_ID" --revision "$REVISION" --confirm "$DIGEST" --yes
+```
+
+需要切换推理位置时用 `agentrt placement harness "$DEVICE_ID"`，同样先预览并核对新摘要。用 `cloud` 替换设备 ID 可把单项切回云端。多项依赖同一台已离线设备时，使用 `agentrt placement cloud` 一次性预览并确认全部切回云端。修改只作用于后续请求。若登录身份、会话、目标、设备目录或模型服务发生变化，旧摘要会失效。设备无法接收私有记忆、受限工具结果或不兼容的 Pi 检查点时，请保留云端执行。也可在 Web Chat 或个人工作台的“执行位置”面板检查并确认。
+
+### 创建时绑定专用只读工具
 
 默认情况下，推理和工具都在托管环境执行。需要读取自己电脑上的资料时，可以给**新建的个人会话**增加一台设备。推理、记忆和其他工具继续在平台执行。只有 `device_read_file` 由指定设备处理。每次读取前，请先核对设备和文件路径。批准后，文件内容会传回平台，进入任务记录和模型上下文。
 
@@ -356,7 +396,7 @@ DEVICE_ID='替换为设备 ID'
 tools/managed-native.sh cli device run "$DEVICE_ID"
 ```
 
-在 Web Chat 新建会话，选择“工具执行位置 → 托管环境 + laptop”。也可以从另一个终端新建，或者在 ACP 进程的环境变量中设置 `SAA_DEVICE`。已有会话保持创建时的绑定。要更换设备或切回纯托管模式，请新建会话。
+在 Web Chat 新建会话，选择“工具执行位置 → 托管环境 + laptop”。也可以从另一个终端新建，或者在 ACP 进程的环境变量中设置 `AGENTRT_DEVICE`。已有会话保持创建时的绑定。要更换设备或切回纯托管模式，请新建会话。
 
 ```bash
 DEVICE_ID='替换为同一个设备 ID'
@@ -366,22 +406,38 @@ tools/managed-native.sh cli send '请读取 note.txt 并概括主要内容'
 
 - **目录边界**　仅支持专用目录下的 UTF-8 文本，扩展名为 `.txt` 或 `.md`，每个文件最多 64 KiB。使用相对路径。隐藏路径、软链接、硬链接、跨目录访问、写文件和执行命令均不开放。不要把凭据、密钥或敏感资料放进该目录。
 - **离线和恢复**　退出设备进程后，已批准的读取可以等待设备上线。在同一台设备上重新运行 `device run` 即可接续，原任务无需重发。失去租约后可能重新读取文件，平台对同一次调用只采纳一份有效结果。取消生效后，迟到的读取结果会被拒绝。
-- **解除配对**　在 Web Chat 新建会话的设备选择器中撤销，或运行 `tools/managed-native.sh cli device revoke <device-id> --yes`。撤销后，等待中的读取失败，设备凭据失效。撤销不会清除先前已提交的内容。`logout` 和关闭终端都不会撤销配对。设备凭据单独保存在 `~/.saa/managed/devices/`，可用 `SAA_HOME` 调整位置。
+- **解除配对**　在 Web Chat 新建会话的设备选择器中撤销，或运行 `tools/managed-native.sh cli device revoke <device-id> --yes`。撤销后，等待中的读取失败，设备凭据失效。撤销不会清除先前已提交的内容。`logout` 和关闭终端都不会撤销配对。设备凭据单独保存在 `~/.agentrt/managed/devices/`，可用 `AGENTRT_HOME` 调整位置。
 
 开发环境使用内置测试模型时，可在专用目录的 `note.txt` 中写入测试文本 `paired-file-marker`，向新建的设备会话发送 `device-mixed-probe`。平台先访问个人记忆，再请求读取文件。批准后，看到 `Device result received` 即可确认结果已经回到原任务。自然语言请求需要配置支持工具调用的模型。
 
+## 跨服务或框架迁移
+
+`agentrt connect` 改变客户端默认连接。若要把部分历史带到另一个服务或不同 Harness，需要创建一段新会话。使用原会话所有者身份，在私有会话空闲后导出。以下命令假设已分别为本地与云端配置登录信息。清除会覆盖连接的全局地址、令牌环境变量，核对目标地址与账号。
+
+```sh
+agentrt transfer export "$SESSION_ID" --mode local --last 3 --out context.json
+agentrt transfer inspect context.json
+agentrt transfer import context.json --mode cloud --agent "$AGENT_ID" --confirm "$DIGEST" --request move-001
+```
+
+逐条检查预览中的来源、用户输入、回复和附带文本。把预览中的 `digest` 赋给 `DIGEST`，确认目标服务可接收这些数据后再导入。导出文件包含明文，请妥善保存。也可用多个 `--turn` 选择已完成的任务，用 `--summary-only --summary "…"` 只传摘要，或以 `--text NAME=FILE` 明确加入文本资源。最多 32 轮、16 项文本资源，合计不超过 96 KiB。
+
+导入返回关联的新会话 ID，保留来源信息，首次提交新请求后才开始推理。目标服务使用自己的 Agent 版本、模型、工具和权限。原生检查点、设备绑定、工作目录、登录凭据、审批和在途执行记录不会随文本迁移。重试同一次导入请沿用请求号、目标 Agent 和原预览。
+
 ## 身份和编辑器接入
 
-命令行和 ACP 使用同一个凭据目录，默认为 `~/.saa/managed`，可用 `SAA_HOME` 指定父目录。凭据文件权限为 `0600`。也可用 `SAA_TOKEN_FILE` 或 `SAA_TOKEN` 提供平台访问令牌，服务地址由 `SAA_URL` 指定。使用 `cli logout` 退出。工作空间默认取登录用户的个人空间，用 `cli spaces` 查看有权访问的空间。团队空间使用 `--tenant` 和 `--namespace` 或环境变量 `SAA_TENANT`、`SAA_NAMESPACE` 明确指定。
+命令行和 ACP 使用同一个凭据目录，默认为 `~/.agentrt/managed`，可用 `AGENTRT_HOME` 指定父目录。凭据文件权限为 `0600`。也可用 `AGENTRT_TOKEN_FILE` 或 `AGENTRT_TOKEN` 提供平台访问令牌，服务地址由 `AGENTRT_URL` 指定。使用 `cli logout` 退出。工作空间默认取登录用户的个人空间，用 `cli spaces` 查看有权访问的空间。团队空间使用 `--tenant` 和 `--namespace` 或环境变量 `AGENTRT_TENANT`、`AGENTRT_NAMESPACE` 明确指定。
 
-在支持 ACP 的编辑器中，把进程命令设为本项目 `tools/managed-native.sh` 的绝对路径，参数为 `["acp"]`。默认按 CLI 的规则选择 Agent，也可以用 `SAA_AGENT` 指定 ID。编辑器可列出和加载已有会话、回放消息、发起文本任务、处理权限请求和取消任务。工具由平台管控，在编辑器中加载会话不会自动上传本地工作区。
+在支持 ACP 的编辑器中，把进程命令设为本项目 `tools/managed-native.sh` 的绝对路径，参数为 `["acp"]`。默认按 CLI 的规则选择 Agent，也可以用 `AGENTRT_AGENT` 指定 ID。编辑器可列出和加载已有会话、回放消息、发起文本任务、处理权限请求和取消任务。工具由平台管控，在编辑器中加载会话不会自动上传本地工作区。
+
+编辑器可用 `/status`、`/watch [turnId]` 查看或继续跟踪已有请求，`/steer` 补充指令，`/cancel-turn` 取消，`/members` 和 `/share` 管理协作。用 `/placement` 查看位置，`/placement read_file=设备ID` 预览调整，核对后在一分钟内执行 `/confirm-placement 确认码`。恢复连接只需重新加载已有会话并跟踪任务，避免再次发送原问题。
 
 ## Agent SDK
 
-Node.js 和浏览器使用 `@saa/agent-sdk` 导出的 `ManagedAgentClient`。也可从 `@saa/agent-sdk/managed` 引入。Java 使用平台的 [ManagedSessionClient](../sdk/agent/java/README_zh.md)，见 [Java 跨端续聊示例](../examples/managed/PersonalChat.java)。
+Node.js 和浏览器使用 `@agentrt/agent-sdk` 导出的 `ManagedAgentClient`。也可从 `@agentrt/agent-sdk/managed` 引入。Java 使用平台的 [ManagedSessionClient](../sdk/agent/java/README_zh.md)，见 [Java 跨端续聊示例](../examples/managed/PersonalChat.java)。
 
 ```ts
-import { ManagedAgentClient } from "@saa/agent-sdk";
+import { ManagedAgentClient } from "@agentrt/agent-sdk";
 
 const client = await ManagedAgentClient.connect(endpoint, token);
 const session = client.open(sessionId);
@@ -410,7 +466,25 @@ for await (const item of session.watch({
 
 可用 `client.ensurePersonalAgent()` 取回 `{ agent, definition }`。`client.memory(storeId)` 和 `client.workspace(workspaceId)` 提供对应的资源操作。`session.listMessages()` 返回消息，`session.listEvents()` 返回事件。分支操作前可以检查 `capabilities.fork`，提交结果不确定时用 `session.receipt(requestId)` 核对。SDK 不会用新的请求 ID 自动重发。
 
-### 使用 SDK 选择设备
+### 使用 SDK 调整云端会话
+
+读取 `placement()` 后把设备、目录、模型地址和限制展示给用户。用户确认后基于同一份视图提交配置。若版本或设备配置变化，请再次获取并确认。
+
+```ts
+const view = await session.placement();
+if (view.blockers.length) throw new Error(view.blockers.join(", "));
+// 确认后仅改变读取工具的位置，保留其他绑定
+const next = await session.configurePlacement(
+  view, { tools: { read_file: selectedDeviceId } }, requestId,
+);
+await session.submit(text, {
+  requestId: nextRequestId, expectedPlacementRevision: next.revision,
+});
+```
+
+`harnessDevice` 指定推理设备。将对应的字段设为 `null` 可恢复到云端。Node.js 设备进程通过 `@agentrt/agent-sdk/node` 的 `runSessionDevice` 按会话提供能力。
+
+### 使用 SDK 绑定专用只读工具
 
 ```ts
 const devices = await client.devices();
@@ -419,13 +493,13 @@ if (!device) throw new Error("设备不可用");
 const session = await client.createSession({ agentId, deviceId: device.id });
 ```
 
-Node.js 应用可从 `@saa/agent-sdk/node` 引入 `pairDirectory(client, name, directory)` 和 `runDevice(id, signal)`，复用 CLI 的本地目录限制和设备凭据。`client.revokeDevice(id)` 解除配对。自定义设备端用 `DeviceHandsClient` 认领、续租和提交回执，设备进程只需要配对返回的专用令牌。不要把用户登录凭据交给设备端。
+Node.js 应用可从 `@agentrt/agent-sdk/node` 引入 `pairDirectory(client, name, directory)` 和 `runDevice(id, signal)`，复用 CLI 的本地目录限制和设备凭据。`client.revokeDevice(id)` 解除配对。自定义设备端用 `DeviceHandsClient` 认领、续租和提交回执，设备进程只需要配对返回的专用令牌。不要把用户登录凭据交给设备端。
 
 ## 离线部署与验证
 
 准备好本地平台的运行依赖并安装工作区依赖后，可以用 `tools/managed-native.sh release /绝对路径/新目录` 完成构建、契约检查、初始化、运行版本检查、客户端回归和打包。用专用测试环境执行。已有构建可单独运行 `tools/managed-native.sh bundle /绝对路径/新目录`，打包前请确认镜像来自当前源码。发布清单记录两个仓库的提交、源码指纹、SDK 哈希、镜像 ID 和文件校验和。打包时不会复制数据库或本地登录凭据。
 
-在与镜像架构相同的机器上准备 Docker Compose、Python 3、Bash 和 OpenSSL。启动 CLI 和 ACP 还需 Node.js 22。首次运行会生成独立的 `local/.env`，请妥善保存。默认监听本机 18081 端口，Compose 项目为 `saa-offline`，命令行配置目录默认为 `~/.saa-offline`。
+在与镜像架构相同的机器上准备 Docker Compose、Python 3、Bash 和 OpenSSL。启动 CLI 和 ACP 还需 Node.js 22。首次运行会生成独立的 `local/.env`，请妥善保存。默认监听本机 18081 端口，Compose 项目为 `agentrt-offline`，命令行配置目录默认为 `~/.agentrt-offline`。
 
 ```bash
 cd /绝对路径/新目录
@@ -440,14 +514,14 @@ cd /绝对路径/新目录
 
 ## 验证
 
-在源码目录中使用 `tools/managed-native.sh test-team` 验证多人协作。`SAA_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team` 仅限独占的本机开发栈，会替换 Agent Service 和 Tool Worker，临时加入测试代理，分别丢弃写入回执和拦下一次请求。运行中的离线包可用 `tools/managed-native.sh test-bundle /绝对路径/新目录` 检查。测试需要开发机上的 Java、Playwright、Node 和项目依赖。
+在源码目录中使用 `tools/managed-native.sh test-team` 验证多人协作。`AGENTRT_TEST_TEAM_FAULTS=1 tools/managed-native.sh test-team` 仅限独占的本机开发栈，会替换 Agent Service 和 Tool Worker，临时加入测试代理，分别丢弃写入回执和拦下一次请求。运行中的离线包可用 `tools/managed-native.sh test-bundle /绝对路径/新目录` 检查。测试需要开发机上的 Java、Playwright、Node 和项目依赖。
 
-单独验证渠道交付时运行 `tools/managed-native.sh test-delivery`。可用 `SAA_TEST_SESSIONS=1000` 调整生成的历史会话数，用 `SAA_TEST_SUBSCRIBERS=64` 调整并发订阅数。测试会在本机平台创建用户、会话和业务单，使用本地模型及渠道替身。要同时运行飞书调度器与本地 Java 服务的联调，设置 `SAA_TEST_DM_LIVE=1`，并把 `CONTROL_PLANE_TEST_POSTGRES_DSN` 指向单独的、可丢弃的 PostgreSQL 测试数据库，避免使用平台自身或生产数据库。
+单独验证渠道交付时运行 `tools/managed-native.sh test-delivery`。可用 `AGENTRT_TEST_SESSIONS=1000` 调整生成的历史会话数，用 `AGENTRT_TEST_SUBSCRIBERS=64` 调整并发订阅数。测试会在本机平台创建用户、会话和业务单，使用本地模型及渠道替身。要同时运行飞书调度器与本地 Java 服务的联调，设置 `AGENTRT_TEST_DM_LIVE=1`，并把 `CONTROL_PLANE_TEST_POSTGRES_DSN` 指向单独的、可丢弃的 PostgreSQL 测试数据库，避免使用平台自身或生产数据库。
 
-在专用开发环境执行 `tools/managed-native.sh test-clients`。首次执行前在平台的 `cloud-agents/control-plane/console` 目录运行 `npx playwright install chromium`。验收使用真实 Control Plane、Durable SDK、PostgreSQL、RocketMQ 和本地 Hands，创建测试 Agent、环境、会话和产物，使用本地测试模型。它覆盖 CLI、桌面和移动视口、ACP、TypeScript 与 Java SDK 的交叉操作。用 `tools/managed-native.sh test-management` 单独验证个人身份、记忆和工作区管理。测试会创建普通账号，结束时停用该账号，数据保留在本地开发库中。
+在专用开发环境执行 `tools/managed-native.sh test-clients`。首次执行前在平台的 `cloud-agents/control-plane/console` 目录运行 `npx playwright install chromium`。验收使用真实 Control Plane、Durable Runtime、PostgreSQL、RocketMQ 和本地 Hands，创建测试 Agent、环境、会话和产物，使用本地测试模型。它覆盖 CLI、桌面和移动视口、ACP、TypeScript 与 Java SDK 的交叉操作。用 `tools/managed-native.sh test-management` 单独验证个人身份、记忆和工作区管理。测试会创建普通账号，结束时停用该账号，数据保留在本地开发库中。
 
-`tools/managed-native.sh test-sharing` 单独验证四个账号的邀请、角色权限、渠道重投、审批竞争、撤权和过期。渠道消息在本地测试环境中模拟，无需配置外部机器人。独占测试环境可用 `SAA_TEST_RESTART=1 tools/managed-native.sh test-sharing` 在审批期间替换 Agent Service 容器，检查会话授权、渠道凭据、原任务和待办能否恢复。
+`tools/managed-native.sh test-sharing` 单独验证四个账号的邀请、角色权限、渠道重投、审批竞争、撤权和过期。渠道消息在本地测试环境中模拟，无需配置外部机器人。独占测试环境可用 `AGENTRT_TEST_RESTART=1 tools/managed-native.sh test-sharing` 在审批期间替换 Agent Service 容器，检查会话授权、渠道凭据、原任务和待办能否恢复。
 
-`tools/managed-native.sh test-devices` 单独验证设备配对、拒绝、混合调用、离线续接、取消和撤销。仅在独占的本地测试环境使用 `SAA_TEST_RESTART=1 tools/managed-native.sh test-devices`，这会在等待设备时替换 Agent Service 容器。
+`tools/managed-native.sh test-devices` 单独验证设备配对、拒绝、混合调用、离线续接、取消和撤销。仅在独占的本地测试环境使用 `AGENTRT_TEST_RESTART=1 tools/managed-native.sh test-devices`，这会在等待设备时替换 Agent Service 容器。
 
-`tools/managed-native.sh test-tasks` 验证并行委派、部分失败、跨端审批、异步汇报、取消、触发去重和通知。在独占本地环境运行 `SAA_TEST_RESTART=1 tools/managed-native.sh test-tasks`，会在等待子任务审批时替换 Agent Service 实例。
+`tools/managed-native.sh test-tasks` 验证并行委派、部分失败、跨端审批、异步汇报、取消、触发去重和通知。在独占本地环境运行 `AGENTRT_TEST_RESTART=1 tools/managed-native.sh test-tasks`，会在等待子任务审批时替换 Agent Service 实例。

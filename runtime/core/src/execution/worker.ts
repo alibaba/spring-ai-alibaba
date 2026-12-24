@@ -1,11 +1,11 @@
-import { check, id, type Data, type Principal } from "@saa/protocol";
+import { check, id, type Data, type Principal, type Work } from "@agentrt/protocol";
 import { Context, type RuntimeTransaction } from "../shared/context.js";
 import { NEVER, conflict, allow } from "../shared/records.js";
 import { visible } from "./records.js";
 import { upload } from "../shared/artifacts.js";
 import { saveTurn, readTurn } from "./store.js";
 import { release } from "./turn.js";
-import { owns, authorizeDefinition, claim } from "./scheduler.js";
+import { owns, authorizeDefinition, claim, workView } from "./scheduler.js";
 import { commit } from "./commit.js";
 
 export async function worker(
@@ -14,18 +14,24 @@ export async function worker(
   op: string,
   d: Data,
   lease: number,
+  device?: {
+    sid: string;
+    deviceId: string;
+    project: (work: Work) => Work;
+    accept: (work: Work, data: Data) => Data;
+  },
 ) {
   allow(p.kind === "worker");
   if (
     op === "claim" &&
     (await tx.one(
-      "SELECT 1 FROM saa_drains WHERE tenant=? AND subject=?",
+      "SELECT 1 FROM agentrt_drains WHERE tenant=? AND subject=?",
       p.tenant,
       p.subject,
     ))
   )
     return { draining: true };
-  if (op === "claim") return claim(tx, p, d, lease);
+  if (op === "claim") return claim(tx, p, d, lease, device);
   if (op === "capabilities")
     return {
       harnesses: p.harnesses,
@@ -40,7 +46,12 @@ export async function worker(
   const model = p.workerRole === "model";
   if (model)
     allow(
-      thread.definition.modelExecution === "worker" &&
+      (device
+        ? device.sid === c.sid &&
+          device.deviceId === t.placement?.harnessDevice &&
+          t.threadId === "main"
+        : !t.placement?.harnessDevice &&
+          thread.definition.modelExecution === "worker") &&
         op !== "artifact" &&
         (op !== "context" || d.kind === "model"),
     );
@@ -70,6 +81,45 @@ export async function worker(
   if (op === "commit") {
     return c.once("step:" + t.turnId, d.commitId, d, async () => {
       allow(model === !!(t.modelWorker && t.phase === "model"));
+      if (device) {
+        owns(c, t, d);
+        const {
+          runId,
+          turnId,
+          threadId,
+          epoch,
+          revision,
+          commitId,
+          operation,
+        } = d;
+        const work = await workView(c, thread, t);
+        conflict(work?.phase === "model", "not a portable model step");
+        const change =
+          d.kind === "fail"
+            ? {
+                kind: "fail",
+                reason: "Device inference failed",
+                retry: d.retry !== false,
+              }
+            : {
+                kind: "response",
+                ...device.accept(work, {
+                  decision: d.decision,
+                  usage: d.usage,
+                }),
+              };
+        return commit(c, t, thread, {
+          runId,
+          turnId,
+          threadId,
+          epoch,
+          revision,
+          commitId,
+          operation,
+          ...change,
+          leaseMs: lease,
+        });
+      }
       return commit(c, t, thread, { ...d, leaseMs: lease });
     });
   }

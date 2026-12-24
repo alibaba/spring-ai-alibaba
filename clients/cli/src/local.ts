@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AgentSession } from "@saa/agent-sdk";
+import { AgentSession } from "@agentrt/agent-sdk";
 import { runSession } from "./session.js";
 import {
   existsSync,
@@ -9,12 +9,12 @@ import {
   renameSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { clientHome, connection, localToken } from "@saa/agent-sdk/node";
+import { clientHome, connection, localToken } from "@agentrt/agent-sdk/node";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { stdin } from "node:process";
-import { AgentClient, type Data, type Snapshot } from "@saa/runtime-sdk";
+import { AgentClient, type Data, type Snapshot } from "@agentrt/runtime-sdk";
 
 export async function localCli(endpoint?: string) {
   const {
@@ -41,12 +41,15 @@ export async function localCli(endpoint?: string) {
       help: { type: "boolean", short: "h" },
     },
   });
-  const help = `saa [--url <url>] [--agent <name>] [--session <id>] [--thread <id>] [--json]
+  const help = `agentrt [--url <url>] [--agent <name>] [--session <id>] [--thread <id>] [--json]
   server [--harness <name>] [--mode embedded|subprocess|remote] [--demo] [--workspace DIR] [--allow-shell]
+  doctor [--harness pi|codex]    Check managed integration and identity
+  install pi|codex --token-file FILE    Install delegation into an existing CLI
+  delegated [sessionId]    Find delegated sessions and turns after disconnect
   serve                 Local demo with an in-process model and job fixture
-  login                 Read a bearer token from stdin (or SAA_TOKEN)
+  login                 Read a bearer token from stdin (or AGENTRT_TOKEN)
   new [title] [--private]           Start a session, remembered by endpoint and working directory
-  list | open <id> | status | history | events | usage
+  reference | follow SUBSCRIPTION\n  list | open <id> | status | history | events | usage
   send <text> [-f] [--request <id>]     Submit once and optionally follow
   chat | watch [--cursor <id>] | turn <id> | graph <id>
   steer <turn> <text> | pause <turn> | resume <turn> | cancel <turn>
@@ -57,7 +60,7 @@ export async function localCli(endpoint?: string) {
   thread <name> | fork <name> [position] | close
   handoff <from> <to> <workspace> <manifestSha256>
   files | upload <path> | download <artifactId> <new-path> | members
-Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
+Set AGENTRT_URL, AGENTRT_TOKEN or AGENTRT_HOME to override local settings.`;
   const home = clientHome();
   const path = join(home, "client.json");
   function read(): Data {
@@ -82,7 +85,7 @@ Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
     v.url || endpoint || "http://127.0.0.1:8100",
   ).endpoint;
   const token = localToken(url);
-  const agentId = v.agent || process.env.SAA_AGENT || "default";
+  const agentId = v.agent || process.env.AGENTRT_AGENT || "default";
   const key = JSON.stringify([
     url,
     createHash("sha256")
@@ -145,7 +148,7 @@ Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
       return;
     }
     if (cmd === "login") {
-      let input = process.env.SAA_TOKEN || "";
+      let input = process.env.AGENTRT_TOKEN || "";
       if (!input) {
         for await (const chunk of stdin) input += chunk;
         input = input.trim();
@@ -163,7 +166,7 @@ Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
       });
       return print({ signedOut: true });
     }
-    if (!token) throw Error("Run saa login or set SAA_TOKEN");
+    if (!token) throw Error("Run agentrt login or set AGENTRT_TOKEN");
     if (cmd === "list") return print((await client.list()).items);
     if (cmd === "new" || cmd === "open") {
       const session =
@@ -181,7 +184,7 @@ Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
     }
     const sid = v.session || cfg.projects[key];
     if (!sid && !["chat", "send"].includes(cmd))
-      throw Error("Select a session with --session or saa open");
+      throw Error("Select a session with --session or agentrt open");
     const session = sid
       ? client.open(sid)
       : remember(
@@ -291,7 +294,7 @@ Set SAA_URL, SAA_TOKEN or SAA_HOME to override local settings.`;
           }),
         );
       default:
-        throw Error("Unknown command. Run saa help");
+        throw Error("Unknown command. Run agentrt help");
     }
   }
   await run();

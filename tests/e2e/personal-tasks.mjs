@@ -126,7 +126,7 @@ export async function tasks({
   console.log(
     "Parallel workers, partial failure, one pending review and root authorization verified",
   );
-  if (process.env.SAA_TEST_RESTART === "1") {
+  if (process.env.AGENTRT_TEST_RESTART === "1") {
     const scheduled = await c.createSession({
       agentId: agent.id,
       title: "Resume timer",
@@ -173,7 +173,7 @@ export async function tasks({
   cli("inbox", "read", item.id);
   assert.equal((await notices())[0].unread, false);
   const editor = execFileSync(launcher, ["acp"], {
-    env: { ...env, SAA_AGENT: agent.id },
+    env: { ...env, AGENTRT_AGENT: agent.id },
     encoding: "utf8",
     timeout: 20000,
     input: [
@@ -207,9 +207,9 @@ export async function tasks({
       env: {
         ...env,
         JAVA_HOME: process.env.JAVA_HOME,
-        SAA_TOKEN: token,
-        SAA_NAMESPACE: c.space.name,
-        SAA_TENANT: c.space.tenant,
+        AGENTRT_TOKEN: token,
+        AGENTRT_NAMESPACE: c.space.name,
+        AGENTRT_TENANT: c.space.tenant,
       },
     },
   );
@@ -289,7 +289,7 @@ export async function tasks({
   console.log("Parent cancellation propagated");
   const approved = await editorApproval(
     launcher,
-    { ...env, SAA_AGENT: agent.id },
+    { ...env, AGENTRT_AGENT: agent.id },
     sid,
   );
   const approvedTree = await s.taskTree(approved);

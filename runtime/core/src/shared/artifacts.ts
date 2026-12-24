@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { id, check, content, type Artifact, type Data } from "@saa/protocol";
+import { id, check, content, type Artifact, type Data } from "@agentrt/protocol";
 import { Context } from "./context.js";
 import { found, uuid } from "./records.js";
 
@@ -8,7 +8,7 @@ export async function artifactList(
   threadId?: string,
 ): Promise<Artifact[]> {
   const rows = await c.tx.rows(
-    "SELECT metadata FROM saa_artifacts WHERE tenant=? AND sid=? ORDER BY created DESC",
+    "SELECT metadata FROM agentrt_artifacts WHERE tenant=? AND sid=? ORDER BY created DESC",
     ...c.sk,
   );
   return rows
@@ -55,7 +55,7 @@ export async function upload(
         createdAt: c.now,
       };
       await c.tx.exec(
-        "INSERT INTO saa_artifacts(tenant,sid,artifact_id,created,metadata,body) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO agentrt_artifacts(tenant,sid,artifact_id,created,metadata,body) VALUES(?,?,?,?,?,?)",
         ...c.sk,
         meta.artifactId,
         meta.createdAt,
@@ -70,7 +70,7 @@ export async function upload(
 export async function download(c: Context, d: Data) {
   const row = found(
     await c.tx.one(
-      "SELECT metadata,body FROM saa_artifacts WHERE tenant=? AND sid=? AND artifact_id=?",
+      "SELECT metadata,body FROM agentrt_artifacts WHERE tenant=? AND sid=? AND artifact_id=?",
       ...c.sk,
       id(d.artifactId),
     ),

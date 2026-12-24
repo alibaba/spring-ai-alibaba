@@ -1,5 +1,5 @@
 {
-  "name": "@saa/mcp",
+  "name": "@agentrt/mcp",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,7 +14,7 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.25.2"
   }
 }

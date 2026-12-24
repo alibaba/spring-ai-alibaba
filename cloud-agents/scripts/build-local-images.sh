@@ -3,7 +3,7 @@
 # Build only the native platform, using the executable JARs from Maven verify.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-repo=${IMAGE_REPOSITORY:-saa-native}
+repo=${IMAGE_REPOSITORY:-agentrt-native}
 version=${SERVICE_VERSION:-2.1.0-dev}
 revision=${REVISION:-2.1.0-SNAPSHOT}
 if [ "$#" -eq 0 ]; then

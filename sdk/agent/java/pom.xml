@@ -18,13 +18,14 @@
         <version>${revision}</version>
         <relativePath>../../../pom.xml</relativePath>
     </parent>
-    <artifactId>managed-agents-client</artifactId>
-    <name>Managed Agents Java Client</name>
-    <description>Public Agent Service client for Java applications</description>
+    <groupId>com.alibaba.agentrt</groupId>
+    <artifactId>agent-sdk</artifactId>
+    <name>Agent Runtime Java SDK</name>
+    <description>Java client for App Server and Cloud Agents</description>
     <dependencies>
         <dependency>
-            <groupId>com.alibaba.cloud.ai.durable</groupId>
-            <artifactId>agent-sdk</artifactId>
+            <groupId>com.alibaba.agentrt</groupId>
+            <artifactId>runtime-sdk</artifactId>
             <version>0.1.0</version>
         </dependency>
         <dependency>

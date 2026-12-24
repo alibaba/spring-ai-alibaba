@@ -7,18 +7,20 @@ import {
   type ManagedTask,
   type Data,
   Fault,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 import { resolve } from "node:path";
-import { connectProfile } from "@saa/agent-sdk/node";
+import { commands, command, revision } from "./commands.js";
+import { connectProfile } from "@agentrt/agent-sdk/node";
 
 const client = await connectProfile();
-const agent = process.env.SAA_AGENT ?? "default";
+const agent = process.env.AGENTRT_AGENT ?? "default";
 type Active = {
   session: AgentSession;
   turn?: string;
   stop: AbortController;
   pending: Set<string>;
   cancel: boolean;
+  observing: boolean;
 };
 const loaded = new Map<string, AgentSession>();
 const active = new Map<string, Active>();
@@ -59,7 +61,9 @@ function presentTool(call: Data) {
             : "";
   return {
     toolCallId: call.executionId,
-    title: note ? call.name + " · " + note : call.name,
+    title: [call.name, call.deviceId && "Device " + call.deviceId, note]
+      .filter(Boolean)
+      .join(" · "),
     kind: "other",
     status: toolStatus(call.status),
     ...(recovery && { _meta: { toolRecovery: recovery } }),
@@ -84,7 +88,11 @@ async function permission(
       sessionId: task.session.sessionId,
       toolCall: {
         toolCallId: interaction.executionId,
-        title: interaction.name,
+        title:
+          interaction.name +
+          (interaction.deviceId
+            ? " · Device " + interaction.deviceId + " · returns to cloud"
+            : ""),
         rawInput: interaction.args,
       },
       options: [
@@ -176,16 +184,16 @@ function stop(task: Active) {
 }
 function complete(session: AgentSession, t: ChatSnapshot["turns"][number]) {
   if (t.output) chunk(session, "agent_message_chunk", t.output);
-  if (t.status === "failed")
+  if (t.status === "failed" || t.status === "interrupted")
     throw Error("Turn failed: " + (t.reason ?? t.output ?? "unknown"));
   return {
     stopReason: t.status === "canceled" ? "cancelled" : "end_turn",
     _meta: { turnId: t.turnId },
   };
 }
-async function prompt(session: AgentSession, params: Data) {
+async function prompt(session: AgentSession, params: Data, follow?: string) {
   const sid = session.sessionId;
-  checkInput(!active.has(sid), "a prompt is already active");
+
   checkInput(
     Array.isArray(params.prompt) &&
       params.prompt.every(
@@ -193,22 +201,38 @@ async function prompt(session: AgentSession, params: Data) {
       ),
     "only text prompts supported",
   );
+  const input = params.prompt.map((b: Data) => b.text).join("\n");
+  if (!follow && input.trim().startsWith("/")) {
+    const result = await command(
+      session,
+      input,
+      (id) => prompt(session, params, id),
+      (value) => chunk(session, "agent_message_chunk", value),
+    );
+    if (result) return result;
+  }
+  checkInput(!active.has(sid), "a prompt is already active");
   const task: Active = {
     session,
     stop: new AbortController(),
     pending: new Set(),
     cancel: false,
+    observing: !!follow,
   };
   active.set(sid, task);
   const seen = new Map<string, string>();
   let trackingChildren = false;
   try {
-    const input = params.prompt.map((b: Data) => b.text).join("\n");
-    task.turn = (
-      await session.submit(input, { requestId: params._meta?.requestId })
-    ).turnId;
+    task.turn =
+      follow ??
+      (
+        await session.submit(input, {
+          requestId: params._meta?.requestId,
+          expectedPlacementRevision: revision(session),
+        })
+      ).turnId;
     checkInput(task.turn, "Missing turn identifier");
-    if (task.cancel) await session.cancel(task.turn);
+    if (task.cancel && !follow) await session.cancel(task.turn);
     for await (const ev of session.watch({
       signal: task.stop.signal,
       fromSnapshot: true,
@@ -254,7 +278,9 @@ async function prompt(session: AgentSession, params: Data) {
           );
         }
       }
-      if (["succeeded", "failed", "canceled"].includes(turn.status))
+      if (
+        ["succeeded", "failed", "canceled", "interrupted"].includes(turn.status)
+      )
         return complete(session, turn);
     }
     return { stopReason: "cancelled" };
@@ -269,8 +295,8 @@ async function dispatch(method: string, params: Data) {
     return {
       protocolVersion: 1,
       agentInfo: {
-        name: "saa",
-        title: "Agent Durable Runtime",
+        name: "agentrt-acp",
+        title: "Agent Runtime",
         version: "0.1.0",
       },
       agentCapabilities: {
@@ -311,7 +337,7 @@ async function dispatch(method: string, params: Data) {
     return {
       sessions: result.items.map((s) => ({
         sessionId: s.sessionId,
-        cwd: resolve(process.env.SAA_CWD ?? process.cwd()),
+        cwd: resolve(process.env.AGENTRT_CWD ?? process.cwd()),
         title: s.title,
         updatedAt: new Date(
           ("updatedAt" in s && Number(s.updatedAt)) || s.createdAt,
@@ -326,16 +352,19 @@ async function dispatch(method: string, params: Data) {
       "Use registered tools instead of client-provided MCP servers",
     );
     let selectedAgent = agent;
-    if (client.cloud && method === "session/new" && !process.env.SAA_AGENT) {
+    if (client.cloud && method === "session/new" && !process.env.AGENTRT_AGENT) {
       selectedAgent = await client.cloud.resolveAgentId();
     }
     const session =
       method === "session/new"
         ? await client.createSession({
             agentId: selectedAgent,
+            ...(params._meta?.collaborative === true
+              ? { collaborative: true }
+              : {}),
             ...(params._meta?.teamwork === true ? { teamwork: true } : {}),
-            ...(process.env.SAA_DEVICE
-              ? { deviceId: process.env.SAA_DEVICE }
+            ...(process.env.AGENTRT_DEVICE
+              ? { deviceId: process.env.AGENTRT_DEVICE }
               : {}),
             title: "IDE · " + new Date().toISOString(),
           })
@@ -353,6 +382,10 @@ async function dispatch(method: string, params: Data) {
       }
     }
     loaded.set(session.sessionId, session);
+    update(session, {
+      sessionUpdate: "available_commands_update",
+      availableCommands: commands,
+    });
     return method === "session/new" ? { sessionId: session.sessionId } : {};
   }
   const session = loaded.get(params.sessionId);
@@ -453,7 +486,8 @@ async function dispatch(method: string, params: Data) {
     const task = active.get(session.sessionId);
     if (task) {
       task.cancel = true;
-      if (task.turn) await session.cancel(task.turn);
+      if (task.observing) task.stop.abort();
+      else if (task.turn) await session.cancel(task.turn);
     }
     return {};
   }

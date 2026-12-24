@@ -1,0 +1,7 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.agentrt</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../../runtime/pom.xml</relativePath></parent>
+  <artifactId>native-java-examples</artifactId>
+  <packaging>pom</packaging>
+  <modules><module>common</module><module>spring-ai</module><module>agentscope</module><module>codex</module></modules>
+</project>

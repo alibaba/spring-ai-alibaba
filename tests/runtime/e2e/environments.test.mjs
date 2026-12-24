@@ -55,7 +55,7 @@ test("MCP handshake, discovery, schema check and recovery by execution identity"
         content: [],
         structuredContent: {
           status: params.name === "start" ? "running" : "succeeded",
-          executionId: params._meta["saa/executionId"],
+          executionId: params._meta["agentrt/executionId"],
           handle: "job-9",
           result: "ok",
         },
@@ -124,7 +124,7 @@ test("isolated Docker job can be observed after executor replacement", async (t)
   const op = operation();
   t.after(() => {
     try {
-      execFileSync("docker", ["rm", "-f", "saa-" + op.job.executionId], {
+      execFileSync("docker", ["rm", "-f", "agentrt-" + op.job.executionId], {
         stdio: "ignore",
       });
     } catch {}

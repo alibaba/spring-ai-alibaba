@@ -65,7 +65,8 @@ model-config.yaml
 dist/
 *.tsbuildinfo
 .pnpm-store/
-.saa/
+.agentrt/
+local.env
 .artifacts/
 .coverage/
 *.db-wal

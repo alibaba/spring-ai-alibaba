@@ -1,4 +1,4 @@
-import type { Data } from "@saa/protocol";
+import type { Data } from "@agentrt/protocol";
 import type { Context } from "../shared/context.js";
 import { hash, type Thread } from "../shared/records.js";
 import type { Turn } from "./records.js";
@@ -27,6 +27,7 @@ function identity(th: Thread, t: Turn) {
     t.subject,
     t.input,
     t.business,
+    ...(t.placement ? [t.placement] : []),
   ]);
 }
 export async function appendStep(
@@ -54,7 +55,7 @@ export async function appendStep(
   };
   const digest = hash([c.seq, t.runId, kind, frame]);
   await c.tx.exec(
-    "INSERT INTO saa_steps(tenant,sid,turn_id,seq,run_id,kind,payload) VALUES(?,?,?,?,?,?,?)",
+    "INSERT INTO agentrt_steps(tenant,sid,turn_id,seq,run_id,kind,payload) VALUES(?,?,?,?,?,?,?)",
     ...c.sk,
     t.turnId,
     c.seq,
@@ -74,7 +75,7 @@ export async function recover(c: Context, t: Turn, th: Thread) {
   const tail = t.journal;
   if (!tail || tail.depth < 1 || tail.depth > depthLimit) return false;
   const rows = await c.tx.rows(
-    "SELECT seq,run_id,kind,payload FROM saa_steps WHERE tenant=? AND sid=? AND turn_id=? AND seq>=? AND seq<=? ORDER BY seq LIMIT 13",
+    "SELECT seq,run_id,kind,payload FROM agentrt_steps WHERE tenant=? AND sid=? AND turn_id=? AND seq>=? AND seq<=? ORDER BY seq LIMIT 13",
     ...c.sk,
     t.turnId,
     tail.base,

@@ -1,7 +1,7 @@
-import { id, integer, type Principal, type Data } from "@saa/protocol";
-import { queueObjectDeletes } from "@saa/storage";
+import { id, integer, type Principal, type Data } from "@agentrt/protocol";
+import { queueObjectDeletes } from "@agentrt/storage";
 import { Context, type RuntimeTransaction } from "./shared/context.js";
-import { conflict, allow } from "./shared/records.js";
+import { conflict, allow, peerSubject } from "./shared/records.js";
 import { requireIdle } from "./execution/index.js";
 
 // Event expiry affects only the stream. Purging a closed session must clean
@@ -16,7 +16,7 @@ export async function retention(
   if (
     op === "purge" &&
     (await tx.one(
-      "SELECT 1 FROM saa_tombstones WHERE tenant=? AND sid=?",
+      "SELECT 1 FROM agentrt_tombstones WHERE tenant=? AND sid=?",
       p.tenant,
       id(d.sessionId),
     ))
@@ -28,18 +28,30 @@ export async function retention(
     await requireIdle(c);
     conflict(
       !(await tx.one(
-        "SELECT 1 FROM saa_calls WHERE tenant=? AND sid=? AND status NOT IN ('succeeded','failed','canceled')",
+        "SELECT 1 FROM agentrt_calls WHERE tenant=? AND sid=? AND status NOT IN ('succeeded','failed','canceled')",
         ...c.sk,
       )),
       "unresolved tool",
     );
     await tx.exec(
-      "INSERT INTO saa_tombstones(tenant,sid,removed) VALUES(?,?,?)",
+      "INSERT INTO agentrt_tombstones(tenant,sid,removed) VALUES(?,?,?)",
       ...c.sk,
       tx.now,
     );
+    conflict(!(await tx.one(
+      `SELECT 1 FROM agentrt_task_members m JOIN agentrt_turns t USING(tenant,sid,turn_id)
+       WHERE m.tenant=? AND m.root_sid=? AND t.active=1`, ...c.sk,
+    )), "active delegated task");
+    await tx.exec("DELETE FROM agentrt_task_members WHERE tenant=? AND root_sid=?", ...c.sk);
     await queueObjectDeletes(tx, ...c.sk);
+    await tx.exec(
+      "DELETE FROM agentrt_devices WHERE tenant=? AND subject=? AND target LIKE 'personal:%'",
+      c.tenant,
+      peerSubject(c.sk,c.session.owner),
+    );
     for (const table of [
+      "task_budgets",
+      "task_members",
       "deadlines",
       "outbox",
       "artifacts",
@@ -64,7 +76,7 @@ export async function retention(
       "sessions",
     ])
       await tx.exec(
-        "DELETE FROM saa_" + table + " WHERE tenant=? AND sid=?",
+        "DELETE FROM agentrt_" + table + " WHERE tenant=? AND sid=?",
         ...c.sk,
       );
     return { deleted: true };
@@ -72,12 +84,12 @@ export async function retention(
 
   const seq = integer(d.before, c.floor, c.seq);
   await tx.exec(
-    "UPDATE saa_sessions SET floor_seq=? WHERE tenant=? AND sid=?",
+    "UPDATE agentrt_sessions SET floor_seq=? WHERE tenant=? AND sid=?",
     seq,
     ...c.sk,
   );
   await tx.exec(
-    "DELETE FROM saa_events WHERE tenant=? AND sid=? AND seq<=?",
+    "DELETE FROM agentrt_events WHERE tenant=? AND sid=? AND seq<=?",
     ...c.sk,
     seq,
   );

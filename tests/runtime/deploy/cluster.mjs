@@ -4,9 +4,9 @@ import { AgentClient } from "../../../sdk/agent/runtime-ts/dist/index.js";
 import { completed, until } from "../e2e/lab.mjs";
 const kube = (...args) => execFileSync("kubectl", args, { encoding: "utf8" });
 const name = process.env.KIND_TEST_NAME;
-assert.match(name, /^saa-[a-f0-9]{8}$/);
+assert.match(name, /^agentrt-[a-f0-9]{8}$/);
 assert.equal(kube("config", "current-context").trim(), "kind-" + name);
-const multi = process.env.SAA_KIND_MULTINODE === "true";
+const multi = process.env.AGENTRT_KIND_MULTINODE === "true";
 const fixture = (path, options) =>
   JSON.parse(
     kube(
@@ -29,8 +29,8 @@ const pod = () =>
     kube("get", "pods", "-l", "app=test-worker", "-o", "json"),
   ).items.find((p) => !p.metadata.deletionTimestamp);
 const session = await new AgentClient(
-  process.env.SAA_URL,
-  process.env.SAA_TOKEN,
+  process.env.AGENTRT_URL,
+  process.env.AGENTRT_TOKEN,
 ).createSession({ agentId: "review" });
 const { turnId } = await session.submit("Build");
 const pending = await until(

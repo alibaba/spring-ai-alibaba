@@ -1,5 +1,5 @@
 {
-  "name": "@saa/acp",
+  "name": "@agentrt/acp",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,9 +14,9 @@
     }
   },
   "dependencies": {
-    "@saa/agent-sdk": "workspace:*"
+    "@agentrt/agent-sdk": "workspace:*"
   },
   "bin": {
-    "saa-acp": "dist/index.js"
+    "agentrt-acp": "dist/index.js"
   }
 }

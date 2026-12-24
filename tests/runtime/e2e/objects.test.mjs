@@ -41,10 +41,10 @@ test("S3-compatible artifacts survive failed copy and restart, integrity check a
     server.close();
   });
   const store = s3({
-    SAA_OBJECT_URL: "http://127.0.0.1:" + server.address().port + "/bucket",
-    SAA_ALLOW_HTTP_OBJECTS: "true",
-    SAA_OBJECT_ACCESS_KEY: "local",
-    SAA_OBJECT_SECRET_KEY: "testing",
+    AGENTRT_OBJECT_URL: "http://127.0.0.1:" + server.address().port + "/bucket",
+    AGENTRT_ALLOW_HTTP_OBJECTS: "true",
+    AGENTRT_OBJECT_ACCESS_KEY: "local",
+    AGENTRT_OBJECT_SECRET_KEY: "testing",
   });
   let rt;
   t.after(async () => {

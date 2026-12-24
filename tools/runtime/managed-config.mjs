@@ -16,9 +16,9 @@ if (!existsSync(file)) {
     [
       "MANAGED_AGENTS_RUNTIME_KEY=" + key(),
       "MANAGED_AGENTS_RUNTIME_HANDS_TOKEN=" + key(),
-      "SAA_WORKER_TOKEN=" + key(),
-      "SAA_MODEL_ROUTE=" + modelRoute(connection),
-      "SAA_MODEL=" + connection.id,
+      "AGENTRT_WORKER_TOKEN=" + key(),
+      "AGENTRT_MODEL_ROUTE=" + modelRoute(connection),
+      "AGENTRT_MODEL=" + connection.id,
       "OPENAI_BASE_URL=" + connection.baseUrl,
       "",
     ].join("\n"),

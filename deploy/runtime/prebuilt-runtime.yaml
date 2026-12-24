@@ -1,4 +1,4 @@
 services:
-  fixture: {image: saa-runtime:0.1.0, build: !reset null}
-  runtime: {image: saa-runtime:0.1.0, build: !reset null}
-  worker: {image: saa-worker:0.1.0, build: !reset null}
+  fixture: {image: agentrt-runtime:0.1.0, build: !reset null}
+  runtime: {image: agentrt-runtime:0.1.0, build: !reset null}
+  worker: {image: agentrt-worker:0.1.0, build: !reset null}

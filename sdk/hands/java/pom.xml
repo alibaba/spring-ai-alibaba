@@ -1,0 +1,10 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.agentrt</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../../runtime/pom.xml</relativePath></parent>
+  <artifactId>hands-sdk</artifactId>
+  <dependencies>
+    <dependency><groupId>com.alibaba.agentrt</groupId><artifactId>runtime-sdk</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.xerial</groupId><artifactId>sqlite-jdbc</artifactId><version>3.53.4.0</version></dependency>
+  </dependencies>
+
+</project>

@@ -17,6 +17,7 @@ package io.ma.managed.server.agentservice.platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -52,6 +53,45 @@ class ManagedDefinitionsTest {
                         """
                         {"agentSnapshot":{"name":"agent","model":"model"},"session":{"ownerId":"owner"},"environment":{"id":"environment","type":"local"}}
                         """);
+    }
+
+    @Test
+    void managedPiFreezesModelRoutesAndRefusesIncompatiblePublications() {
+        var definitions =
+                new ManagedDefinitions(
+                        DurableJson.parse(
+                                """
+                                {
+                                  "model":{"provider":"openai","api":"openai-completions","id":"a","credentialEnv":"MANAGED_MODEL_KEY"},
+                                  "other":{"provider":"openai","api":"openai-completions","id":"b","credentialEnv":"MANAGED_MODEL_OTHER"},
+                                  "legacy":{"provider":"openai","api":"openai-responses","id":"a","credentialEnv":"MANAGED_MODEL_KEY"}
+                                }
+                                """),
+                        mock(ManagedMcpClients.class));
+        var input = resolved();
+        var spec =
+                input.withObject("/agentSnapshot")
+                        .put("harness", "pi")
+                        .put("harnessVersion", "1.10.0");
+        var first = definitions.freeze("tenant", "namespace", "id", input);
+        spec.put("model", "other");
+        var second = definitions.freeze("tenant", "namespace", "id2", input);
+        assertEquals("a", first.model().path("id").asText());
+        assertNotEquals(
+                RuntimeDefinition.route(first.model()), RuntimeDefinition.route(second.model()));
+        assertNotEquals(first.binding().definitionVersion(), second.binding().definitionVersion());
+        spec.put("model", "legacy");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> definitions.freeze("tenant", "namespace", "id3", input));
+        spec.put("model", "model").put("harnessVersion", "next");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> definitions.freeze("tenant", "namespace", "id4", input));
+        spec.put("harness", "codex").remove("harnessVersion");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> definitions.freeze("tenant", "namespace", "id5", input));
     }
 
     @Test

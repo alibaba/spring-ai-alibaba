@@ -1,4 +1,4 @@
-import { check, integer, id, obj, type Definition } from "@saa/protocol";
+import { check, integer, id, obj, type Definition } from "@agentrt/protocol";
 import { bound } from "./records.js";
 import { argumentsFor } from "./arguments.js";
 
@@ -91,6 +91,12 @@ export function validateDefinition(def: Definition) {
   const seen = new Set<string>();
   for (const tool of def.tools) {
     id(tool.name);
+    check(
+      tool.target === undefined ||
+        (typeof tool.target === "string" &&
+          !tool.target.startsWith("personal:")),
+      "reserved device route",
+    );
     if (tool.completionSubject !== undefined) {
       check(
         tool.route === "connector" || tool.route === "hands",

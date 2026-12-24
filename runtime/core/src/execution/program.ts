@@ -6,7 +6,7 @@ import {
   type Data,
   type ProgramFrame,
   type ProgramHistory,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import type { Context } from "../shared/context.js";
 import { conflict, NEVER, type Thread } from "../shared/records.js";
 import type { Turn } from "./records.js";

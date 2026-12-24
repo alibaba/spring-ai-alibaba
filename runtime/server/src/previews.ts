@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Data } from "@saa/protocol";
+import type { Data } from "@agentrt/protocol";
 
 // This window only bridges live platform polls. It never advances an event cursor.
 // The first poll (including reconnect) starts at the head. Process changes discard the window.

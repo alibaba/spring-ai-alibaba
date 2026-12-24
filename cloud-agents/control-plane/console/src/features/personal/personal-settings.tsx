@@ -15,7 +15,7 @@ import {
   type ManagedWorkspace,
   type ManagedCheckpoint,
   type Data,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 
 export type Action = (task: () => Promise<unknown>, note?: string) => void;
 export function Window({

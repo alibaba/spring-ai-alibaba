@@ -85,7 +85,7 @@ class GitHubReleaseTests(unittest.TestCase):
                 (control / 'go.mod').write_text(f'module {module}\n')
                 with self.subTest(revision=revision, go_version=go_version, module=module), \
                         mock.patch.object(release, 'ROOT', root), \
-                        mock.patch.object(release, 'SERVICE', root / 'managed-agents'), \
+                        mock.patch.object(release, 'SERVICE', root / 'cloud-agents'), \
                         mock.patch.object(release, 'require_clean'), \
                         mock.patch.object(release, 'run', return_value=COMMIT):
                     if revision == go_version == VERSION and module.endswith('/v2'):

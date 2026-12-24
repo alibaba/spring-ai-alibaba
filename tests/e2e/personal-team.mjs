@@ -21,16 +21,16 @@ export async function team({
   logs,
 }) {
   const cleanup = [];
-  const faults = process.env.SAA_TEST_TEAM_FAULTS === "1";
-  if (process.env.SAA_TEST_BUNDLE)
-    assert.ok(!faults && process.env.SAA_TEST_RESTART !== "1");
+  const faults = process.env.AGENTRT_TEST_TEAM_FAULTS === "1";
+  if (process.env.AGENTRT_TEST_BUNDLE)
+    assert.ok(!faults && process.env.AGENTRT_TEST_RESTART !== "1");
   const compose = (...args) =>
     execFileSync(
       "docker",
       [
         "compose",
         "-p",
-        process.env.COMPOSE_PROJECT_NAME || "saa-independent",
+        process.env.COMPOSE_PROJECT_NAME || "agentrt-independent",
         "--env-file",
         "local/.env",
         "--env-file",
@@ -127,7 +127,7 @@ export async function team({
     const viewer = a.client.open(sid),
       reviewer = d.client.open(sid);
     await assert.rejects(viewer.teamAudit(), rejected);
-    const restart = faults || process.env.SAA_TEST_RESTART === "1";
+    const restart = faults || process.env.AGENTRT_TEST_RESTART === "1";
     if (faults) {
       changed = true;
       compose(...relaunch, "team-faults");
@@ -232,7 +232,7 @@ export async function team({
     );
     assert.equal(completed.length, 1);
     const java =
-      process.env.SAA_TEST_JAVA_CP ||
+      process.env.AGENTRT_TEST_JAVA_CP ||
       "sdk/agent/java/target/classes:" +
         readFileSync(logs + "/managed-classpath.txt", "utf8").trim();
     execFileSync(
@@ -249,15 +249,15 @@ export async function team({
         env: {
           ...env,
           JAVA_HOME: process.env.JAVA_HOME,
-          SAA_TOKEN: token,
-          SAA_NAMESPACE: c.space.name,
-          SAA_TENANT: c.space.tenant,
+          AGENTRT_TOKEN: token,
+          AGENTRT_NAMESPACE: c.space.name,
+          AGENTRT_TENANT: c.space.tenant,
         },
         timeout: 30000,
       },
     );
     const editor = spawn(launcher, ["acp"], {
-      env: { ...env, SAA_AGENT: agent.id },
+      env: { ...env, AGENTRT_AGENT: agent.id },
       timeout: 23000,
       stdio: ["pipe", "pipe", "inherit"],
     });
@@ -346,8 +346,8 @@ export async function team({
       );
     }
     if (
-      process.env.SAA_TEST_APPROVAL_EXPIRY === "1" &&
-      !process.env.SAA_TEST_BUNDLE &&
+      process.env.AGENTRT_TEST_APPROVAL_EXPIRY === "1" &&
+      !process.env.AGENTRT_TEST_BUNDLE &&
       !faults
     ) {
       publish({ approvalSeconds: 7 });

@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import { resolve, relative, isAbsolute, sep } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { Operation, Report, Tool } from "@saa/hands-sdk";
-import { check } from "@saa/protocol";
+import type { Operation, Report, Tool } from "@agentrt/hands-sdk";
+import { check } from "@agentrt/protocol";
 
 const exec = promisify(execFile);
 const denied = (result: string): Report => ({ status: "failed", result });
@@ -86,7 +86,7 @@ export function sandbox(
     "pin the sandbox image by digest",
   );
   check(!folder.includes(","), "invalid mount");
-  const name = (op: Operation) => "saa-" + op.job.executionId;
+  const name = (op: Operation) => "agentrt-" + op.job.executionId;
   const docker = async (op: Operation, ...args: string[]) =>
     exec("docker", args, {
       timeout: 20000,
@@ -131,7 +131,7 @@ export function sandbox(
         "--name",
         name(op),
         "--label",
-        "saa.tool=1",
+        "agentrt.tool=1",
         "--network=none",
         "--read-only",
         "--cap-drop=ALL",
@@ -165,4 +165,4 @@ export function sandbox(
   };
 }
 
-export { mcp } from "@saa/mcp";
+export { mcp } from "@agentrt/mcp";

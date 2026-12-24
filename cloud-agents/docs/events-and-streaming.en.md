@@ -23,6 +23,6 @@ for await (const { version, value } of session.watchState("main", { signal })) {
 }
 ```
 
-The application explicitly publishes public fields through `ctx.publish`. The SDK loads a per-thread snapshot, applies versioned `state.patch` events and fetches an authorized snapshot again on a version gap. Private application state and model inputs remain isolated. Subscribe with `saa state [THREAD] -f` in the CLI or read the current version with `_managed/state` over ACP. Restoring a checkpoint creates a new public version. Forks track their own progress.
+The application explicitly publishes public fields through `ctx.publish`. The SDK loads a per-thread snapshot, applies versioned `state.patch` events and fetches an authorized snapshot again on a version gap. Private application state and model inputs remain isolated. Subscribe with `agentrt state [THREAD] -f` in the CLI or read the current version with `_managed/state` over ACP. Restoring a checkpoint creates a new public version. Forks track their own progress.
 
 [API reference](api-reference.en.md)

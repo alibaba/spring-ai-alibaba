@@ -7,8 +7,8 @@ import { AgentClient } from "../../../sdk/agent/runtime-ts/dist/index.js";
 
 const [phase, dir] = process.argv.slice(2);
 const [user, guest] = JSON.parse(readFileSync(dir + "/clients.json", "utf8"));
-const api = process.env.SAA_URL || "http://api:8100";
-const fixtureUrl = process.env.SAA_TEST_FIXTURE_URL || "http://fixture:9401";
+const api = process.env.AGENTRT_URL || "http://api:8100";
+const fixtureUrl = process.env.AGENTRT_TEST_FIXTURE_URL || "http://fixture:9401";
 const client = new AgentClient(api, user);
 const record = dir + "/scenario.json";
 async function fixture(body) {

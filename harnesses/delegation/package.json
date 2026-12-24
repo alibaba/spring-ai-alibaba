@@ -1,5 +1,5 @@
 {
-  "name": "@saa/harness-tools",
+  "name": "@agentrt/harness-tools",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -18,11 +18,11 @@
     }
   },
   "dependencies": {
-    "@saa/runtime-sdk": "workspace:*",
-    "@saa/protocol": "workspace:*",
+    "@agentrt/runtime-sdk": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.25.2"
   },
   "bin": {
-    "saa-mcp": "dist/stdio.js"
+    "agentrt-mcp": "dist/stdio.js"
   }
 }

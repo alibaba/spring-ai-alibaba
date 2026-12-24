@@ -449,6 +449,12 @@ func (s *Server) createCatalogAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
+	if req.Definition != nil {
+		if err := req.Definition.ValidateEngine(); err != nil {
+			c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+			return
+		}
+	}
 	if req.PersonalDefaults {
 		access := accessFrom(c)
 		if access == nil || access.Namespace == nil || access.User == "" || access.Namespace.Kind != "personal" || access.Namespace.Owner != access.User {
@@ -714,6 +720,10 @@ func (s *Server) patchManagedAgentDefinition(c *gin.Context) {
 	}
 	if err = c.ShouldBindJSON(&req); err != nil || req.Version <= 0 || req.Name == "" {
 		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "name and valid version are required"})
+		return
+	}
+	if err = req.ValidateEngine(); err != nil {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		return
 	}
 	definition, err := s.product.UpdateManagedDefinition(c.Request.Context(), agent.OwnerRef, agent.ID.String(), req.ManagedDefinitionInput, req.Version)

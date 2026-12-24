@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 mkdir -p .artifacts
-name="saa-rocket-$$"
+name="agentrt-rocket-$$"
 image=${MQ_IMAGE:-apache/rocketmq:5.3.3}
 finish(){
  docker rm -fv "$name-broker" "$name-ns" >/dev/null 2>&1 || :
@@ -27,5 +27,5 @@ for i in $(seq 1 20); do
  sleep 2
 done
 sleep 3
-export SAA_ROCKETMQ=$(docker port "$name-broker" 8081/tcp |head -1)
-SAA_TEST_BROKER="$name-broker" node --test tests/runtime/deploy/relay.mjs
+export AGENTRT_ROCKETMQ=$(docker port "$name-broker" 8081/tcp |head -1)
+AGENTRT_TEST_BROKER="$name-broker" node --test tests/runtime/deploy/relay.mjs

@@ -7,8 +7,8 @@ import {
   parseStrict,
   type Principal,
   type Data,
-} from "@saa/protocol";
-import type { DurableRuntime } from "@saa/core";
+} from "@agentrt/protocol";
+import type { DurableRuntime } from "@agentrt/core";
 
 export interface Route {
   tenant: string;
@@ -71,15 +71,15 @@ export async function proxyModel(
   res: ServerResponse,
   signal: AbortSignal,
 ) {
-  const { saaLease, ...request } = body;
+  const { agentrtLease, ...request } = body;
   check(
-    saaLease && actor.kind === "worker",
+    agentrtLease && actor.kind === "worker",
     "worker lease required",
     "FORBIDDEN",
     403,
   );
   const binding = await runtime.call(actor, "worker", "context", {
-    ...saaLease,
+    ...agentrtLease,
     kind: "model",
   });
   check(!binding.stop, "authorization changed", "FORBIDDEN", 403);

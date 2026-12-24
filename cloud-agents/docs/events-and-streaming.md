@@ -23,6 +23,6 @@ for await (const { version, value } of session.watchState("main", { signal })) {
 }
 ```
 
-应用通过 `ctx.publish` 显式发布公开字段。SDK 按 Thread 加载快照，按版本应用 `state.patch`，遇到版本缺口时重新获取授权快照。会话检查点的私有业务状态和模型输入保持隔离。CLI 通过 `saa state [THREAD] -f` 订阅，ACP 通过 `_managed/state` 读取当前版本。会话恢复会提交新的公开版本，分支独立维护自己的进度。
+应用通过 `ctx.publish` 显式发布公开字段。SDK 按 Thread 加载快照，按版本应用 `state.patch`，遇到版本缺口时重新获取授权快照。会话检查点的私有业务状态和模型输入保持隔离。CLI 通过 `agentrt state [THREAD] -f` 订阅，ACP 通过 `_managed/state` 读取当前版本。会话恢复会提交新的公开版本，分支独立维护自己的进度。
 
 [API 参考](api-reference.md)

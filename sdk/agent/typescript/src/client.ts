@@ -4,15 +4,28 @@ import {
   type Role,
   type Snapshot,
   type StreamOptions,
+  type TransferPreview,
   type Data,
-} from "@saa/runtime-sdk";
+  canonical,
+} from "@agentrt/runtime-sdk";
 import {
   ManagedAgentClient,
   ManagedSession,
   type ManagedSnapshot,
+  type PlacementView,
 } from "./managed.js";
 import type { Token } from "./shared.js";
 
+export type { TransferPreview, SessionTransfer } from "@agentrt/runtime-sdk";
+async function sha256(value: string) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(bytes), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
 export type Mode = "local" | "cloud";
 export interface Connection {
   mode: Mode;
@@ -21,6 +34,34 @@ export interface Connection {
   tenant?: string;
   namespace?: string;
 }
+function referenceEndpoint(endpoint: string) {
+  const url = new URL(endpoint);
+  if (
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.search
+  )
+    throw Error(
+      "A session reference requires an HTTP endpoint without credentials, query or fragment",
+    );
+  return endpoint;
+}
+/** Safe to copy into a link. Identity is checked when reopening the reference. */
+export type SessionReference = {
+  mode: Mode;
+  endpoint: string;
+  tenant?: string;
+  namespace?: string;
+  sessionId: string;
+  threadId?: string;
+};
+export type StreamBookmark = {
+  scope: string;
+  sequence: string;
+  cursor: string;
+};
 export type SessionOptions = {
   agentId?: string;
   title?: string;
@@ -31,6 +72,8 @@ export type SessionOptions = {
 export type ChatSnapshot = Pick<
   Snapshot,
   | "sessionId"
+  | "origin"
+  | "placement"
   | "cursor"
   | "sequence"
   | "title"
@@ -45,6 +88,7 @@ export type ChatSnapshot = Pick<
   turns: {
     turnId: string;
     threadId: string;
+    placement?: import("./managed.js").ExecutionPlacement;
     input: string;
     subject: string;
     status: string;
@@ -122,6 +166,12 @@ export class AgentClient {
   open(id: string) {
     return new AgentSession(this.transport.open(id));
   }
+  openReference(ref: SessionReference) {
+    const session = this.open(ref.sessionId);
+    if (canonical(session.reference(ref.threadId)) !== canonical(ref))
+      throw Error("Open this session using its original service and workspace");
+    return session;
+  }
   async createSession(options: SessionOptions = {}) {
     if (this.transport instanceof ManagedAgentClient) {
       const agentId =
@@ -139,9 +189,47 @@ export class AgentClient {
       }),
     );
   }
-  async list(
-    after?: string,
-  ): Promise<{
+  async importSession(
+    preview: TransferPreview,
+    options: {
+      confirmedDigest: string;
+      requestId: string;
+      agentId: string;
+      title?: string;
+    },
+  ) {
+    const actual = await sha256(canonical(preview.context));
+    if (
+      !options.requestId ||
+      !options.agentId ||
+      actual !== preview.digest ||
+      actual !== options.confirmedDigest
+    )
+      throw Error("Confirm the exact preview digest and select a target Agent");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,76}$/.test(options.requestId))
+      throw Error("Invalid transfer request ID");
+    const requestId = "transfer-" + options.requestId;
+    const title = options.title || "Imported conversation";
+    const session =
+      this.transport instanceof ManagedAgentClient
+        ? await this.transport.createSession({
+            agentId: options.agentId,
+            title,
+            requestId,
+          })
+        : await this.transport.createSession({
+            agentId: options.agentId,
+            title,
+            sessionId: requestId,
+            private: true,
+          });
+    const data = { context: preview.context, confirmedDigest: actual };
+    if (session instanceof ManagedSession)
+      await session.request("importContext", data, requestId);
+    else await session.request("importContext", { ...data, requestId });
+    return new AgentSession(session);
+  }
+  async list(after?: string): Promise<{
     items: { sessionId: string; title: string; createdAt: number }[];
     nextCursor?: string;
   }> {
@@ -168,6 +256,102 @@ export class AgentSession {
       ? this.transport
       : undefined;
   }
+  reference(threadId?: string): SessionReference {
+    this.checkThread(threadId);
+    if (this.transport instanceof ManagedSession) {
+      const { endpoint, space } = this.transport.client;
+      return {
+        mode: "cloud",
+        endpoint: referenceEndpoint(endpoint),
+        tenant: space.tenant,
+        namespace: space.name,
+        sessionId: this.sessionId,
+        threadId,
+      };
+    }
+    return {
+      mode: "local",
+      endpoint: referenceEndpoint(this.transport.transport.endpoint),
+      sessionId: this.sessionId,
+      threadId,
+    };
+  }
+  async streamScope(subscriber: string, threadId?: string) {
+    if (!subscriber.trim()) throw Error("Choose a distinct subscription ID");
+    const authorization =
+      this.transport instanceof ManagedSession
+        ? (await this.transport.client.headers()).Authorization
+        : (await this.transport.transport.headers()).authorization;
+    return sha256(
+      canonical([this.reference(threadId), subscriber, authorization]),
+    );
+  }
+  // Persist only after the consumer has accepted a snapshot or committed event.
+  async follow(
+    subscriber: string,
+    bookmarks: {
+      load: (scope: string) => Promise<StreamBookmark | undefined>;
+      save: (bookmark: StreamBookmark) => Promise<void>;
+    },
+    receive: (update: ChatUpdate) => Promise<void>,
+    options: Omit<StreamOptions, "cursor" | "fromSnapshot"> = {},
+  ) {
+    const scope = await this.streamScope(subscriber, options.threadId);
+    const saved = await bookmarks.load(scope);
+    if (saved && (saved.scope !== scope || !/^\d+$/.test(saved.sequence)))
+      throw Error("Invalid subscription bookmark");
+    let sequence = saved ? BigInt(saved.sequence) : -1n;
+    const stream = {
+      ...options,
+      fromSnapshot: !saved,
+      cursor: saved?.cursor,
+      sequence: saved?.sequence,
+    };
+    for await (const update of this.watch(stream)) {
+      if (options.signal?.aborted) return;
+      if (update.type === "preview") {
+        await receive(update);
+        continue;
+      }
+      const cursor =
+        update.type === "snapshot"
+          ? update.snapshot.cursor
+          : update.event.cursor;
+      const seq = BigInt(
+        update.type === "snapshot"
+          ? update.snapshot.sequence
+          : update.event.seq,
+      );
+      if (update.type === "committed" && seq <= sequence) continue;
+      await receive(update);
+      await bookmarks.save({ scope, cursor, sequence: String(seq) });
+      sequence = seq;
+    }
+  }
+  exportContext(
+    options: {
+      limit?: number;
+      turnIds?: string[];
+      summary?: string;
+      resources?: { name: string; text: string }[];
+    } = {},
+  ): Promise<TransferPreview> {
+    return this.transport.request<TransferPreview>("exportContext", options);
+  }
+  placement(): Promise<PlacementView> {
+    return this.transport instanceof RuntimeSession
+      ? this.transport.request<import("@agentrt/runtime-sdk").PlacementView>(
+          "placement",
+        )
+      : this.transport.placement();
+  }
+  configurePlacement(
+    ...args: Parameters<ManagedSession["configurePlacement"]>
+  ) {
+    if (!this.cloud)
+      throw Error("Connect to Cloud Agents to assign a personal device");
+    return this.cloud.configurePlacement(...args);
+  }
   private checkThread(threadId?: string) {
     if (this.cloud && threadId && threadId !== "main")
       throw Error("Cloud sessions select their own thread");
@@ -182,7 +366,11 @@ export class AgentSession {
   }
   submit(
     input: string,
-    options: { requestId?: string; threadId?: string } = {},
+    options: {
+      requestId?: string;
+      threadId?: string;
+      expectedPlacementRevision?: number;
+    } = {},
   ) {
     this.checkThread(options.threadId);
     return this.transport.submit(input, options);

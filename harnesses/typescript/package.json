@@ -1,5 +1,5 @@
 {
-  "name": "@saa/ts-worker",
+  "name": "@agentrt/ts-worker",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -15,11 +15,11 @@
     }
   },
   "dependencies": {
-    "@saa/adapter-sdk": "workspace:*",
-    "@saa/protocol": "workspace:*",
-    "@saa/runtime-sdk": "workspace:*"
+    "@agentrt/adapter-sdk": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/runtime-sdk": "workspace:*"
   },
   "bin": {
-    "saa-ts-worker": "dist/index.js"
+    "agentrt-ts-worker": "dist/index.js"
   }
 }

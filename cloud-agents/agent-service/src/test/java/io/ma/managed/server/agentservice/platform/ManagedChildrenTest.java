@@ -34,6 +34,7 @@ import io.ma.managed.server.durable.ManagedProfile;
 import io.ma.managed.server.durable.ManagedProfileStore;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -109,7 +110,20 @@ class ManagedChildrenTest extends ManagedUserApiTestBase {
                                 run.runId(),
                                 parent.binding("agent__worker", "platform")
                                         .call("child", DurableJson.value(Map.of("input", "work"))));
+                assertEquals(
+                        Optional.empty(),
+                        children.cancellationTarget(
+                                request.session(), request.turnId(), request.executionId()));
                 var pending = children.cancel(request, null);
+                assertEquals(
+                        ManagedChildren.childSession(request),
+                        children.cancellationTarget(
+                                        request.session(), request.turnId(), request.executionId())
+                                .orElseThrow());
+                assertEquals(
+                        Optional.empty(),
+                        children.cancellationTarget(
+                                request.session(), "different-run", request.executionId()));
                 assertEquals(ExecutionState.CANCELLED, pending.state());
                 try (var runtime =
                         DurableRuntime.builder()

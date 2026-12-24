@@ -10,7 +10,7 @@ export async function checkClients({ mode, endpoint, agentId, token, dir }) {
   const env = {
     HOME: process.env.HOME,
     PATH: process.env.PATH,
-    SAA_HOME: dir + "/clients",
+    AGENTRT_HOME: dir + "/clients",
   };
   const cli = (args, input) =>
     JSON.parse(
@@ -101,12 +101,12 @@ export async function checkClients({ mode, endpoint, agentId, token, dir }) {
   } finally {
     await browser.close();
   }
-  if (process.env.SAA_TEST_JAVA_CP) {
+  if (process.env.AGENTRT_TEST_JAVA_CP) {
     execFileSync(
       "java",
       [
         "-cp",
-        process.env.SAA_TEST_JAVA_CP,
+        process.env.AGENTRT_TEST_JAVA_CP,
         "tests/runtime/SessionProbe.java",
         mode,
         sessionId,
@@ -117,10 +117,10 @@ export async function checkClients({ mode, endpoint, agentId, token, dir }) {
         env: {
           ...env,
           JAVA_HOME: process.env.JAVA_HOME,
-          SAA_URL: endpoint,
-          SAA_TOKEN: token,
-          SAA_TENANT: sdk.cloud?.space.tenant,
-          SAA_NAMESPACE: sdk.cloud?.space.name,
+          AGENTRT_URL: endpoint,
+          AGENTRT_TOKEN: token,
+          AGENTRT_TENANT: sdk.cloud?.space.tenant,
+          AGENTRT_NAMESPACE: sdk.cloud?.space.name,
         },
         timeout: 25000,
       },

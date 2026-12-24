@@ -1,4 +1,4 @@
-name: saa
+name: agentrt
 services:
   db:
     image: postgres:17-alpine
@@ -15,16 +15,16 @@ services:
     command: [node, tests/runtime/e2e/fixture.mjs]
     environment: {FIXTURE_HOST: 0.0.0.0}
   runtime:
-    user: "${SAA_UID:-1000}"
+    user: "${AGENTRT_UID:-1000}"
     build: {context: ../.., dockerfile: deploy/runtime/Dockerfile, target: runtime}
     depends_on:
       db: {condition: service_healthy}
     ports: ["127.0.0.1:8100:8100"]
     environment:
-      SAA_HOST: 0.0.0.0
-      SAA_CONFIG: /run/secrets/config
-      SAA_PLATFORM_KEY: ${SAA_PLATFORM_KEY:-}
-      SAA_LOCAL_JOB_URL: http://fixture:9401/jobs
+      AGENTRT_HOST: 0.0.0.0
+      AGENTRT_CONFIG: /run/secrets/config
+      AGENTRT_PLATFORM_KEY: ${AGENTRT_PLATFORM_KEY:-}
+      AGENTRT_LOCAL_JOB_URL: http://fixture:9401/jobs
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db/postgres
     secrets: [config]
     healthcheck:
@@ -36,11 +36,11 @@ services:
     depends_on:
       runtime: {condition: service_healthy}
     environment:
-      SAA_URL: http://runtime:8100
-      SAA_TOKEN: ${SAA_WORKER_TOKEN}
+      AGENTRT_URL: http://runtime:8100
+      AGENTRT_TOKEN: ${AGENTRT_WORKER_TOKEN}
       OPENAI_BASE_URL: http://fixture:9401/v1
 volumes:
   data:
 secrets:
   config:
-    file: ../../.saa/config.json
+    file: ../../.agentrt/config.json

@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 umask 077
 tmp=$(mktemp -d)
-name="saa-$(node -p 'crypto.randomUUID().slice(0,8)')"
+name="agentrt-$(node -p 'crypto.randomUUID().slice(0,8)')"
 export KUBECONFIG="$tmp/kubeconfig"
 cleanup() {
   if [ -n "${fwd:-}" ]; then kill "$fwd" 2>/dev/null || true; fi
@@ -13,8 +13,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-node_image=${SAA_KIND_IMAGE:-kindest/node@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5}
-multi="${SAA_KIND_MULTINODE:-false}"
+node_image=${AGENTRT_KIND_IMAGE:-kindest/node@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5}
+multi="${AGENTRT_KIND_MULTINODE:-false}"
 workers=1
 cat > "$tmp/cluster.yaml" <<'YAML'
 kind: Cluster
@@ -34,8 +34,8 @@ if [ "$multi" = true ]; then
   kubectl -n kube-system rollout restart deployment/coredns
   kubectl -n kube-system rollout status deployment/coredns --timeout=90s
 fi
-runtime="${SAA_IMAGE_PREFIX:-saa}-runtime:0.1.0"
-worker="${SAA_IMAGE_PREFIX:-saa}-worker:0.1.0"
+runtime="${AGENTRT_IMAGE_PREFIX:-agentrt}-runtime:0.1.0"
+worker="${AGENTRT_IMAGE_PREFIX:-agentrt}-worker:0.1.0"
 # Docker Desktop may cache only the local architecture of a multi-platform index.
 platform="linux/$(docker image inspect "$runtime" --format '{{.Architecture}}')"
 for image in "$runtime" "$worker" postgres:17-alpine; do
@@ -48,15 +48,15 @@ for image in "$runtime" "$worker" postgres:17-alpine; do
 done
 cp -R examples "$tmp/examples"
 (cd "$tmp" && JOB_URL=http://fixture:9401/jobs node "$OLDPWD/tools/runtime/config.mjs")
-. "$tmp/.saa/local.env"
+. "$tmp/.agentrt/local.env"
 kubectl run db --image=postgres:17-alpine --env="POSTGRES_PASSWORD=$POSTGRES_PASSWORD" --port=5432 --expose
 kubectl run fixture --image="$runtime" --env=FIXTURE_HOST=0.0.0.0 --port=9401 --expose --command -- node tests/runtime/e2e/fixture.mjs
-kubectl create secret generic saa-runtime-env \
+kubectl create secret generic agentrt-runtime-env \
   --from-literal="DATABASE_URL=postgres://postgres:$POSTGRES_PASSWORD@db/postgres" \
-  --from-literal="SAA_PREVIEW_KEY=$(node -p 'crypto.randomUUID()')"
-kubectl create secret generic saa-runtime-config --from-file="$tmp/.saa/config.json"
-kubectl create secret generic saa-worker-env --from-literal="SAA_TOKEN=$SAA_WORKER_TOKEN" \
-  --from-literal=OPENAI_BASE_URL=http://fixture:9401/v1 --from-literal=OPENAI_API_KEY=test --from-literal=SAA_MODEL=fixture
+  --from-literal="AGENTRT_PREVIEW_KEY=$(node -p 'crypto.randomUUID()')"
+kubectl create secret generic agentrt-runtime-config --from-file="$tmp/.agentrt/config.json"
+kubectl create secret generic agentrt-worker-env --from-literal="AGENTRT_TOKEN=$AGENTRT_WORKER_TOKEN" \
+  --from-literal=OPENAI_BASE_URL=http://fixture:9401/v1 --from-literal=OPENAI_API_KEY=test --from-literal=AGENTRT_MODEL=fixture
 kubectl wait pod/db pod/fixture --for=condition=Ready --timeout=90s
 helm install test deploy/runtime/helm --set "images.runtime=$runtime,images.worker=$worker" \
   --set replicas.api=1,replicas.coordinator=1,replicas.worker="$workers" --wait --timeout 120s || {
@@ -79,4 +79,4 @@ until grep -q 'Forwarding from' "$tmp/forward"; do
   sleep 1
 done
 endpoint=$(awk '/Forwarding from/ {print $3; exit}' "$tmp/forward")
-SAA_URL="http://$endpoint" SAA_TOKEN="$SAA_TOKEN" KIND_TEST_NAME="$name" SAA_KIND_MULTINODE="$multi" node tests/runtime/deploy/cluster.mjs
+AGENTRT_URL="http://$endpoint" AGENTRT_TOKEN="$AGENTRT_TOKEN" KIND_TEST_NAME="$name" AGENTRT_KIND_MULTINODE="$multi" node tests/runtime/deploy/cluster.mjs

@@ -5,8 +5,10 @@ import {
   type ChatSnapshot as Snapshot,
   type Role,
   type Data,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 
+import { mountPlacement } from "./placement.js";
+let placement: ReturnType<typeof mountPlacement> | undefined;
 const mode =
   document.documentElement.dataset.mode === "cloud" ? "cloud" : "local";
 const el = (id: string) => document.getElementById(id)!;
@@ -79,6 +81,12 @@ function render(s: Snapshot, current: Session) {
     s.sequence;
   el("share").hidden = s.role !== "owner" || s.collaborative === false;
   el("copy").hidden = false;
+  const launcher = el("placement") as HTMLButtonElement;
+  launcher.hidden = s.role !== "owner";
+  if (launcher.hidden) {
+    placement?.dispose();
+    placement = undefined;
+  } else placement ??= mountPlacement(launcher, current, mode === "cloud");
   el("compose").hidden = !write;
   const thread = field("thread"),
     previous = thread.value;
@@ -123,11 +131,27 @@ function render(s: Snapshot, current: Session) {
         );
     }
     for (const tool of s.tools.filter((x) => x.turnId === t.turnId)) {
-      row.append(element("div", "↳ " + tool.name + " · " + tool.status));
+      row.append(
+        element(
+          "div",
+          "↳ " +
+            tool.name +
+            (tool.deviceId ? " · 设备 " + tool.deviceId : "") +
+            " · " +
+            tool.status,
+        ),
+      );
       const ask = s.interactions.find(
         (x) => x.executionId === tool.executionId && x.canRespond,
       );
       if (ask?.status === "approval") {
+        if (ask.deviceId)
+          row.append(
+            element(
+              "small",
+              "将在设备 " + ask.deviceId + " 上执行，结果保存到云端会话。",
+            ),
+          );
         row.append(element("pre", JSON.stringify(ask.args, null, 2)));
         for (const ok of [true, false])
           row.append(
@@ -158,6 +182,9 @@ function render(s: Snapshot, current: Session) {
 }
 function clear() {
   subscription?.abort();
+  placement?.dispose();
+  placement = undefined;
+  el("placement").hidden = true;
   session = undefined;
   snapshot = undefined;
   previews.clear();
@@ -333,7 +360,11 @@ async function send(steer: boolean) {
     if (steer) {
       if (!turn) throw Error("当前任务已结束");
       await current.steer(turn.turnId, text, turn.threadId);
-    } else await current.submit(text, { threadId: field("thread").value });
+    } else
+      await current.submit(text, {
+        threadId: field("thread").value,
+        expectedPlacementRevision: placement?.revision,
+      });
     if (session === current && input.value.trim() === text) input.value = "";
   } finally {
     sending = false;

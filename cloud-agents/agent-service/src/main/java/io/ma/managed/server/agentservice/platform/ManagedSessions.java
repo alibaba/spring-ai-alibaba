@@ -86,6 +86,23 @@ public final class ManagedSessions {
         deliveries = new ManagedDeliveries(records, runtime);
     }
 
+    Object device(String id, HttpHeaders headers, JsonNode input) {
+        var bearer = headers.getFirst(HttpHeaders.AUTHORIZATION);
+        if (bearer == null || !bearer.matches("Bearer hands_[0-9a-f]{64}") || !input.isObject())
+            throw new SecurityException("Paired device credential required");
+        var lookup = requestProfile(profiles.key(id), "device");
+        var profile = lookup.profile();
+        if (profile.collaborative()
+                || lookup.child()
+                || !profile.resolved().path("personalExecution").asBoolean())
+            throw new SecurityException("Private root session required");
+        var digest = ObjectStore.digest(bearer.substring(7).getBytes(StandardCharsets.UTF_8));
+        var device = control.verifyExecutionDevice(profile.owner(), digest);
+        var command = (ObjectNode) input.deepCopy();
+        command.put("deviceId", device);
+        return runtime.request(profile.session().key(), "device", command, device);
+    }
+
     public Object create(JsonNode body, HttpHeaders headers, String requestId) {
         if (!body.isObject()
                 || body.hasNonNull("title") && !body.get("title").isTextual()
@@ -150,6 +167,7 @@ public final class ManagedSessions {
                                     ManagedProfileStore.currentPolicy(tx, permissions),
                                     "invoke",
                                     tx.now());
+                            runtime.checkNewSession(template);
                             var first =
                                     DurableJson.value(
                                             Map.of(
@@ -289,6 +307,7 @@ public final class ManagedSessions {
         } catch (DurableException missing) {
             if (missing.code() != DurableException.Code.NOT_FOUND) throw missing;
             profile = definitions.freeze(tenant, namespace, id, resolved);
+            runtime.checkNewSession(profile);
         }
         if (!profile.owner().equals(resolved.required("session").required("ownerId").asText()))
             throw new SecurityException("Resource owner differs");
@@ -707,7 +726,7 @@ public final class ManagedSessions {
             details.put("deviceId", profile.resolved().required("personalDeviceId").asText());
         details.put("definitionVersion", profile.binding().definitionVersion());
         details.put("snapshot", snapshot);
-        details.put("executionEngine", "saa.v1");
+        details.put("executionEngine", "agentrt.v1");
         details.put("executionResources", runtime.resources(profile));
         String agentId = profile.resolved().path("session").path("agentId").asText();
         details.put("agentId", agentId);
@@ -746,7 +765,7 @@ public final class ManagedSessions {
         return ApprovalVisibility.project(
                 operation,
                 result,
-                () ->
+                action ->
                         records.snapshot(
                                 SessionSharing.scope(profile),
                                 tx -> {
@@ -754,7 +773,7 @@ public final class ManagedSessions {
                                     if (lifecycle != null && !"active".equals(lifecycle.asText()))
                                         return false;
                                     try {
-                                        SessionSharing.role(tx, profile, actor, "approve");
+                                        SessionSharing.role(tx, profile, actor, action);
                                         return true;
                                     } catch (SecurityException denied) {
                                         return false;
@@ -860,11 +879,17 @@ public final class ManagedSessions {
                         });
             }
         }
-        if ("evaluation".equals(operation)
-                && (!profile.owner().equals(actor.path("user").asText())
-                        || actor.has("connection")
-                        || !actor.path("key_hash").asText().isEmpty()))
-            throw new SecurityException("Evaluation export requires the signed-in owner");
+        if ("device".equals(operation))
+            throw new SecurityException("Use the paired device endpoint");
+        if ("configurePlacement".equals(operation)
+                && (lookup.child() || !profile.resolved().path("personalExecution").asBoolean()))
+            throw new SecurityException("Only a private root session can use personal devices");
+        boolean signedInOwner =
+                profile.owner().equals(actor.path("user").asText())
+                        && !actor.has("connection")
+                        && actor.path("key_hash").asText().isEmpty();
+        if (OWNER_COMMANDS.contains(operation) && !signedInOwner)
+            throw new SecurityException("Operation requires the signed-in owner");
         if (profile.collaborative()
                 && payload.hasNonNull("threadId")
                 && !"main".equals(payload.path("threadId").asText())
@@ -889,7 +914,9 @@ public final class ManagedSessions {
                     case "steerTask", "createTrigger", "fireTrigger", "disableTrigger" -> "invoke";
                     case "respond" -> "approve";
                     case "jobs" -> "read";
-                    case "evaluation",
+                    case "configurePlacement",
+                            "importContext",
+                            "evaluation",
                             "restore",
                             "fork",
                             "metadata",
@@ -912,6 +939,31 @@ public final class ManagedSessions {
         }
         try (var timing = ManagedStageTiming.start("service.authorization", identity)) {
             authorize(profile, actor, scope);
+        }
+        if ("capabilities".equals(operation)) {
+            var view = (ObjectNode) runtime.request(key, operation, payload, requestId).deepCopy();
+            boolean interact = false;
+            if (signedInOwner && !lookup.child()) {
+                try {
+                    authorize(profile, actor, "interact");
+                    interact = true;
+                } catch (SecurityException ignored) {
+                    // Archived sessions and read-only callers cannot change execution placement.
+                }
+            }
+            var advertised = view.path("commands");
+            var commands = view.putArray("commands");
+            for (var item : advertised) {
+                String command = item.asText();
+                if (OWNER_COMMANDS.contains(command) && !signedInOwner) continue;
+                if ("configurePlacement".equals(command)
+                        && (!interact || !profile.resolved().path("personalExecution").asBoolean()))
+                    continue;
+                if (("importContext".equals(command) || "evaluation".equals(command)) && !interact)
+                    continue;
+                commands.add(item);
+            }
+            return view;
         }
         boolean mutation = !"read".equals(scope);
         String part = TurnAdmissions.commandPart(requestId);
@@ -968,6 +1020,14 @@ public final class ManagedSessions {
                     });
         return response;
     }
+
+    private static final List<String> OWNER_COMMANDS =
+            List.of(
+                    "evaluation",
+                    "configurePlacement",
+                    "placement",
+                    "importContext",
+                    "exportContext");
 
     private Object perform(
             SessionKey key, JsonNode actor, String operation, JsonNode payload, String requestId) {

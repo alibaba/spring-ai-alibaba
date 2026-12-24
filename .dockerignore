@@ -51,7 +51,7 @@ docs/_build
 **/dist
 
 .artifacts
-**/.saa
+**/.agentrt
 .github
 **/.DS_Store
 **/dist

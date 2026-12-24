@@ -1,0 +1,70 @@
+dialog.execution-placement {
+  margin: auto;
+  padding: 1.35rem;
+  width: min(34rem, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #173b32;
+  background: white;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  border: 1px solid #ccdfd8;
+  border-radius: 16px;
+  box-shadow: 0 24px 80px #102a2433;
+}
+.execution-placement::backdrop {
+  background: #0b262357;
+}
+.execution-placement > div,
+.execution-placement label {
+  display: flex;
+  gap: 0.65rem;
+  justify-content: space-between;
+  align-items: center;
+}
+.execution-placement h2 {
+  font-size: 1.18rem;
+  font-weight: 600;
+}
+.execution-placement p {
+  margin: 0.6rem 0;
+}
+.execution-placement section > div {
+  border-top: 1px solid #dce6df;
+  padding: 0.5rem 0;
+}
+.execution-placement label {
+  margin: 0.4rem 0;
+}
+.execution-placement select {
+  width: 55%;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid #ccdcd5;
+  background: #f6faf7;
+  border-radius: 8px;
+}
+.execution-placement button {
+  padding: 0.55rem 0.8rem;
+  border-radius: 8px;
+  border: 0;
+  background: #eff5f2;
+  color: #086a56;
+  font-weight: 550;
+}
+.execution-placement section button {
+  display: block;
+  width: 100%;
+  color: white;
+  background: #086a56;
+  margin: 0.7rem 0;
+}
+.execution-placement button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.execution-placement [role="alert"] {
+  color: #973115;
+}

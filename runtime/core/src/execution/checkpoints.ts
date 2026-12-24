@@ -1,5 +1,11 @@
 import { observable, restoreObservable } from "../shared/observable.js";
-import { integer, type Data, type ObservableState } from "@saa/protocol";
+import {
+  check,
+  id,
+  integer,
+  type Data,
+  type ObservableState,
+} from "@agentrt/protocol";
 import type { Context } from "../shared/context.js";
 import {
   allow,
@@ -11,17 +17,19 @@ import {
 } from "../shared/records.js";
 import { type Turn } from "./records.js";
 
-export async function requireIdle(c: Context, threadId?: string) {
-  conflict(
-    !(await c.tx.one(
-      "SELECT 1 FROM saa_turns WHERE tenant=? AND sid=? AND active=1" +
-        (threadId ? " AND tid=?" : "") +
-        " LIMIT 1",
-      ...c.sk,
-      ...(threadId ? [threadId] : []),
-    )),
-    "unfinished turns",
+export function hasTurns(c: Context, activeOnly: boolean, threadId?: string) {
+  return c.tx.one(
+    "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=?" +
+      (activeOnly ? " AND active=1" : "") +
+      (threadId ? " AND tid=?" : "") +
+      " LIMIT 1",
+    ...c.sk,
+    ...(threadId ? [threadId] : []),
   );
+}
+
+export async function requireIdle(c: Context, threadId?: string) {
+  conflict(!(await hasTurns(c, true, threadId)), "unfinished turns");
 }
 
 type State = Pick<Thread, "checkpoint" | "appState"> & {
@@ -41,7 +49,7 @@ async function capture(c: Context, th: Thread): Promise<State> {
 async function save(c: Context, th: Thread, turnId?: string) {
   const state = await capture(c, th);
   await c.tx.exec(
-    "INSERT INTO saa_checkpoints(tenant,sid,tid,position,turn_id,created,fingerprint,payload) VALUES(?,?,?,?,?,?,?,?)",
+    "INSERT INTO agentrt_checkpoints(tenant,sid,tid,position,turn_id,created,fingerprint,payload) VALUES(?,?,?,?,?,?,?,?)",
     ...c.sk,
     th.threadId,
     c.seq,
@@ -59,7 +67,7 @@ export async function settle(c: Context, t: Turn) {
 }
 async function head(c: Context, tid: string) {
   const row = await c.tx.one(
-    "SELECT MAX(position) AS latest FROM saa_checkpoints WHERE tenant=? AND sid=? AND tid=?",
+    "SELECT MAX(position) AS latest FROM agentrt_checkpoints WHERE tenant=? AND sid=? AND tid=?",
     ...c.sk,
     tid,
   );
@@ -67,7 +75,7 @@ async function head(c: Context, tid: string) {
 }
 export async function checkpoints(c: Context, tid: string, d: Data) {
   const active = !!(await c.tx.one(
-    "SELECT 1 FROM saa_turns WHERE tenant=? AND sid=? AND active=1 LIMIT 1",
+    "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=? AND active=1 LIMIT 1",
     ...c.sk,
   ));
   const th = await c.thread(tid);
@@ -82,7 +90,7 @@ export async function checkpoints(c: Context, tid: string, d: Data) {
           ? "unfinished_turns"
           : undefined;
   const rows = await c.tx.rows(
-    "SELECT position,turn_id,created,fingerprint FROM saa_checkpoints WHERE tenant=? AND sid=? AND tid=? AND position>? ORDER BY position LIMIT ?",
+    "SELECT position,turn_id,created,fingerprint FROM agentrt_checkpoints WHERE tenant=? AND sid=? AND tid=? AND position>? ORDER BY position LIMIT ?",
     ...c.sk,
     tid,
     integer(d.after ?? 0, 0, NEVER),
@@ -113,7 +121,7 @@ export async function checkpoints(c: Context, tid: string, d: Data) {
 
 async function load(c: Context, th: Thread, position: number): Promise<State> {
   const row = await c.tx.one(
-    "SELECT fingerprint,payload FROM saa_checkpoints WHERE tenant=? AND sid=? AND tid=? AND position=?",
+    "SELECT fingerprint,payload FROM agentrt_checkpoints WHERE tenant=? AND sid=? AND tid=? AND position=?",
     ...c.sk,
     th.threadId,
     position,
@@ -170,4 +178,36 @@ export async function restore(c: Context, tid: string, d: Data) {
     sourcePosition: position,
     requestId: d.requestId,
   };
+}
+
+export async function completedHistory(c: Context, d: Data) {
+  const args: (string | number)[] = [...c.sk];
+  let filter = "";
+  if (d.turnIds !== undefined) {
+    check(
+      Array.isArray(d.turnIds) && d.turnIds.length <= 32,
+      "invalid selection",
+    );
+    if (!d.turnIds.length) filter = " AND 1=0";
+    else {
+      filter = " AND turn_id IN (" + d.turnIds.map(() => "?").join(",") + ")";
+      args.push(...d.turnIds.map((key: unknown) => id(key)));
+    }
+  }
+  const limit = d.turnIds === undefined ? integer(d.limit ?? 8, 1, 32) : 32;
+  const entries = await c.tx.rows(
+    "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=? AND tid='main' AND status='succeeded'" +
+      filter +
+      " ORDER BY ordinal DESC LIMIT ?",
+    ...args,
+    limit,
+  );
+  conflict(
+    !d.turnIds || d.turnIds.length === entries.length,
+    "selection contains unavailable turns",
+  );
+  return entries.reverse().map((r) => {
+    const { turnId, input, output } = JSON.parse(r.payload);
+    return { turnId, input, output };
+  });
 }

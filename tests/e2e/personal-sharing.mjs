@@ -93,9 +93,9 @@ export async function sharing({
         env: {
           ...env,
           JAVA_HOME: process.env.JAVA_HOME,
-          SAA_TOKEN: token,
-          SAA_NAMESPACE: c.space.name,
-          SAA_TENANT: c.space.tenant,
+          AGENTRT_TOKEN: token,
+          AGENTRT_NAMESPACE: c.space.name,
+          AGENTRT_TENANT: c.space.tenant,
         },
       },
     );
@@ -169,7 +169,7 @@ export async function sharing({
     const reviewChannel = new ManagedChannel(
       await reviewer.connectChannel("inbox", "approver_1"),
     );
-    if (process.env.SAA_TEST_RESTART === "1") {
+    if (process.env.AGENTRT_TEST_RESTART === "1") {
       const instance = () =>
         execFileSync(launcher, ["ps", "-q", "agent-service"], {
           encoding: "utf8",
@@ -278,7 +278,7 @@ export async function sharing({
     assert.equal(statSync(file).mode & 0o777, 0o600);
     const status = JSON.parse(
       execFileSync(launcher, ["cli", "--json", "channel", "status", file], {
-        env: { ...env, SAA_HOME: resolve(home, "no-login") },
+        env: { ...env, AGENTRT_HOME: resolve(home, "no-login") },
       }),
     );
     assert.equal(status.sessionId, sid);

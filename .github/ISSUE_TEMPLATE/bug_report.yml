@@ -14,7 +14,7 @@
 # limitations under the License.
 #
 name: 🐛 Bug Report
-description: Problems and issues with code of Spring AI Alibaba 🤔.
+description: Problems and issues with code of Agent Runtime 🤔.
 title: "[BUG] "
 labels: ["needs-triage", "kind/bug"]
 body:
@@ -53,8 +53,8 @@ body:
       label: Environment
       description: |
         examples:
-          - **Spring AI Alibaba(s)**: 1.0.0.2?
-      value: "Spring AI Alibaba version(s):"
+          - **Agent Runtime version**: 0.1.0
+      value: "Agent Runtime version(s):"
       render: markdown
     validations:
       required: false

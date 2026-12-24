@@ -170,7 +170,7 @@ export async function delivery({
       "One channel Turn, web approval, one issue, 2 attempts, 1 confirmed receipt",
     );
     const rpc = execFileSync(launcher, ["acp"], {
-      env: { ...env, SAA_AGENT: agent.id },
+      env: { ...env, AGENTRT_AGENT: agent.id },
       encoding: "utf8",
       timeout: 20000,
       input: [
@@ -231,7 +231,7 @@ export async function delivery({
     const dm = localDM(launcher, privateSession.sessionId);
     const me = { id: user.userId };
     dm(a, "submit", { input: "denied" }, undefined, 403);
-    const concurrency = Number(process.env.SAA_TEST_SUBSCRIBERS || 4);
+    const concurrency = Number(process.env.AGENTRT_TEST_SUBSCRIBERS || 4);
     const streams = Array.from({ length: concurrency }, async () => {
       const seen = new Set();
       let first;
@@ -303,7 +303,7 @@ export async function delivery({
       "concurrent history batch ms",
       elapsed,
     );
-    if (process.env.SAA_TEST_DM_LIVE === "1") {
+    if (process.env.AGENTRT_TEST_DM_LIVE === "1") {
       assert.ok(
         process.env.CONTROL_PLANE_TEST_POSTGRES_DSN,
         "Provide a disposable test Postgres",
@@ -325,8 +325,8 @@ export async function delivery({
           cwd: "cloud-agents/control-plane",
           env: {
             ...process.env,
-            SAA_TEST_DM_SESSION: live.sessionId,
-            SAA_TEST_DM_USER: user.userId,
+            AGENTRT_TEST_DM_SESSION: live.sessionId,
+            AGENTRT_TEST_DM_USER: user.userId,
             GIN_MODE: "release",
           },
         },
@@ -352,7 +352,7 @@ export async function delivery({
         "Postgres scheduler → native Java → approval → Feishu HTTP fixture → durable receipt",
       );
     }
-    const count = Number(process.env.SAA_TEST_SESSIONS || 64);
+    const count = Number(process.env.AGENTRT_TEST_SESSIONS || 64);
     for (let i = 0; i < count; i += 4)
       await Promise.all(
         Array.from({ length: Math.min(4, count - i) }, (_, j) =>

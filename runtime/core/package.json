@@ -1,5 +1,5 @@
 {
-  "name": "@saa/core",
+  "name": "@agentrt/core",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,8 +14,8 @@
     }
   },
   "dependencies": {
-    "@saa/protocol": "workspace:*",
-    "@saa/storage": "workspace:*",
+    "@agentrt/protocol": "workspace:*",
+    "@agentrt/storage": "workspace:*",
     "ajv": "^8.20.0"
   }
 }

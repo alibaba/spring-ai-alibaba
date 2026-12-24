@@ -10,11 +10,12 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-export * from "./device-worker.js";
+export { runDevice, pairDirectory, readDeviceText } from "./device-worker.js";
+export * from "./session-device.js";
 import { ManagedAgentClient, type Space } from "./managed.js";
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 const dir = () =>
-  join(process.env.SAA_HOME || join(homedir(), ".saa"), "managed");
+  join(process.env.AGENTRT_HOME || join(homedir(), ".agentrt"), "managed");
 function read(path: string) {
   try {
     return readFileSync(path, "utf8").trim();
@@ -30,7 +31,7 @@ function save(path: string, value: string) {
   renameSync(tmp, path);
 }
 export function managedProfile(
-  url = process.env.SAA_URL || "http://127.0.0.1:18080",
+  url = process.env.AGENTRT_URL || "http://127.0.0.1:18080",
 ) {
   const endpoint = new URL(url);
   if (
@@ -71,13 +72,13 @@ export function managedProfile(
     },
     async connect(options: { tenant?: string; namespace?: string } = {}) {
       const token =
-        process.env.SAA_TOKEN ||
-        (process.env.SAA_TOKEN_FILE
-          ? read(process.env.SAA_TOKEN_FILE)
+        process.env.AGENTRT_TOKEN ||
+        (process.env.AGENTRT_TOKEN_FILE
+          ? read(process.env.AGENTRT_TOKEN_FILE)
           : read(file));
-      if (!token) throw Error("Run saa login or configure SAA_TOKEN_FILE");
-      const tenant = options.tenant || process.env.SAA_TENANT;
-      const namespace = options.namespace || process.env.SAA_NAMESPACE;
+      if (!token) throw Error("Run agentrt login or configure AGENTRT_TOKEN_FILE");
+      const tenant = options.tenant || process.env.AGENTRT_TENANT;
+      const namespace = options.namespace || process.env.AGENTRT_NAMESPACE;
       const matches = (spaces: Route[]) =>
         spaces.filter(
           (s) =>
@@ -120,18 +121,32 @@ export function managedProfile(
   };
 }
 
-export const clientHome = () => process.env.SAA_HOME || join(homedir(), ".saa");
+export const sessionBookmarks = {
+  async load(scope: string) {
+    const value = read(join(dir(), digest(scope) + ".cursor"));
+    return value
+      ? (JSON.parse(value) as import("./client.js").StreamBookmark)
+      : undefined;
+  },
+  async save(bookmark: import("./client.js").StreamBookmark) {
+    save(
+      join(dir(), digest(bookmark.scope) + ".cursor"),
+      JSON.stringify(bookmark),
+    );
+  },
+};
+export const clientHome = () => process.env.AGENTRT_HOME || join(homedir(), ".agentrt");
 function connectionPath() {
   return join(clientHome(), "connection.json");
 }
 export function connection(mode?: string, url?: string) {
   const selected = JSON.parse(read(connectionPath()) || "{}");
-  const name = mode ?? process.env.SAA_MODE ?? selected.mode ?? "cloud";
+  const name = mode ?? process.env.AGENTRT_MODE ?? selected.mode ?? "cloud";
   if (name !== "local" && name !== "cloud")
     throw Error("Select local or cloud");
   const endpoint = new URL(
     url ||
-      process.env.SAA_URL ||
+      process.env.AGENTRT_URL ||
       (selected.mode === name && selected.endpoint) ||
       (name === "local" ? "http://127.0.0.1:8100" : "http://127.0.0.1:18080"),
   );
@@ -151,8 +166,8 @@ export function selectConnection(mode: string, url?: string) {
   return choice;
 }
 export function localToken(endpoint: string) {
-  if (process.env.SAA_TOKEN) return process.env.SAA_TOKEN;
-  if (process.env.SAA_TOKEN_FILE) return read(process.env.SAA_TOKEN_FILE);
+  if (process.env.AGENTRT_TOKEN) return process.env.AGENTRT_TOKEN;
+  if (process.env.AGENTRT_TOKEN_FILE) return read(process.env.AGENTRT_TOKEN_FILE);
   const saved = JSON.parse(read(join(clientHome(), "client.json")) || "{}");
   return saved.tokens?.[endpoint] as string | undefined;
 }
@@ -162,6 +177,6 @@ export async function connectProfile(options = connection()) {
       (await managedProfile(options.endpoint).connect()).client,
     );
   const token = localToken(options.endpoint);
-  if (!token) throw Error("Run saa login or set SAA_TOKEN");
+  if (!token) throw Error("Run agentrt login or set AGENTRT_TOKEN");
   return AgentClient.connect({ ...options, token });
 }

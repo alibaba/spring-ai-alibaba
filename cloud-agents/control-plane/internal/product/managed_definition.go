@@ -39,8 +39,7 @@ var ErrManagedDefinitionConflict = errors.New("managed definition version confli
 // this definition; logical identity and lifecycle remain owned by the rt
 // Agent Catalog.
 type ManagedDefinitionInput struct {
-	// nil preserves the current revision; an empty value resets to the service default.
-	Harness               *string           `json:"harness,omitempty"`
+	ManagedEngine
 	Name                  string            `json:"name"`
 	Description           string            `json:"description,omitempty"`
 	System                string            `json:"system,omitempty"`
@@ -62,26 +61,41 @@ type ManagedDefinitionInput struct {
 	ProvisionDefaultEnvironment bool `json:"-"`
 }
 
-// Only a logical Harness name can be published. Executables, endpoints and
-// credentials are selected by the operator, never by a definition.
-func pinHarness(snapshot map[string]any, requested *string) error {
-	if requested == nil || *requested == "" {
-		return nil
+// Published definitions pin the managed engine. Readers can return its
+// identity, but CLI commands, endpoints and executable paths are never inputs.
+const (
+	managedHarness        = "pi"
+	managedHarnessVersion = "1.10.0"
+)
+
+type ManagedEngine struct {
+	Harness        string `json:"harness,omitempty"`
+	HarnessVersion string `json:"harnessVersion,omitempty"`
+}
+
+func (e ManagedEngine) ValidateEngine() error {
+	if (e.Harness != "" && e.Harness != managedHarness) ||
+		(e.HarnessVersion != "" && e.HarnessVersion != managedHarnessVersion) {
+		return fmt.Errorf("Cloud Agents runs managed Pi %s; omit harness and harnessVersion when publishing", managedHarnessVersion)
 	}
-	switch *requested {
-	case "typescript", "pi", "codex", "spring-ai", "agentscope", "agentscope-harness":
-		snapshot["harness"] = *requested
-		snapshot["definitionDigest"] = contentDigest(map[string]any{"definition": snapshot["definitionDigest"], "harness": *requested})
-		return nil
-	default:
-		return fmt.Errorf("unsupported agent harness")
-	}
+	return nil
+}
+
+func pinHarness(snapshot map[string]any) {
+	snapshot["harness"] = managedHarness
+	snapshot["harnessVersion"] = managedHarnessVersion
+	snapshot["definitionDigest"] = contentDigest(map[string]any{
+		"definition": snapshot["definitionDigest"], "harness": managedHarness, "harnessVersion": managedHarnessVersion,
+	})
 }
 
 // EnsureManagedDefinition implements the idempotent cp step of the v5
 // cross-store creation workflow. agentID is the rt Catalog UUID string, so cp
 // never creates a second logical identity.
 func (s *Server) EnsureManagedDefinition(ctx context.Context, ownerID, agentID string, in ManagedDefinitionInput) (map[string]any, error) {
+	if err := in.ValidateEngine(); err != nil {
+		return nil, err
+	}
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("managed control plane is unavailable")
 	}
@@ -149,9 +163,6 @@ func (s *Server) EnsureManagedDefinition(ctx context.Context, ownerID, agentID s
 		if err != nil {
 			return nil, err
 		}
-		if err = pinHarness(snapshot, in.Harness); err != nil {
-			return nil, err
-		}
 		if _, err = tx.Exec(ctx, `INSERT INTO agent_versions(owner_id,agent_id,version,snapshot_json,created_at)
 			VALUES($1,$2,1,$3,$4) ON CONFLICT(owner_id,agent_id,version) DO NOTHING`, ownerID, agentID,
 			mustJSON(snapshot), now); err != nil {
@@ -167,7 +178,7 @@ func (s *Server) EnsureManagedDefinition(ctx context.Context, ownerID, agentID s
 	}
 	out := map[string]any(definition.toJSON())
 	if snapshot, err := s.definitionSnapshot(ctx, ownerID, agentID, definition.HeadVersion); err == nil {
-		for _, key := range []string{"workspaceBinding", "workspaceVersion", "definitionDigest", "harness"} {
+		for _, key := range []string{"workspaceBinding", "workspaceVersion", "definitionDigest", "harness", "harnessVersion"} {
 			if value, ok := snapshot[key]; ok {
 				out[key] = value
 			}
@@ -187,7 +198,7 @@ func (s *Server) ManagedDefinition(ctx context.Context, ownerID, agentID string)
 	}
 	out := map[string]any(definition.toJSON())
 	if snapshot, err := s.definitionSnapshot(ctx, ownerID, agentID, definition.HeadVersion); err == nil {
-		for _, key := range []string{"workspaceBinding", "workspaceVersion", "definitionDigest", "harness"} {
+		for _, key := range []string{"workspaceBinding", "workspaceVersion", "definitionDigest", "harness", "harnessVersion"} {
 			if value, ok := snapshot[key]; ok {
 				out[key] = value
 			}
@@ -279,6 +290,9 @@ func (s *Server) ManagedDefinitionVersion(ctx context.Context, ownerID, agentID 
 
 // UpdateManagedDefinition writes the next immutable cp definition version.
 func (s *Server) UpdateManagedDefinition(ctx context.Context, ownerID, agentID string, in ManagedDefinitionInput, expectedVersion int) (map[string]any, error) {
+	if err := in.ValidateEngine(); err != nil {
+		return nil, err
+	}
 	a, err := s.loadAgent(ctx, ownerID, agentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrManagedDefinitionNotFound
@@ -299,15 +313,12 @@ func (s *Server) UpdateManagedDefinition(ctx context.Context, ownerID, agentID s
 		in.DefaultEnvironmentID = id
 	}
 	preserveWorkspace := in.WorkspaceID != "" && in.WorkspaceID == deref(a.WorkspaceID) && in.WorkspaceBinding == nil
-	if preserveWorkspace || in.Harness == nil {
+	if preserveWorkspace {
 		snapshot, e := s.definitionSnapshot(ctx, ownerID, agentID, a.HeadVersion)
 		if e != nil {
 			return nil, e
 		}
-		if name, ok := snapshot["harness"].(string); ok && in.Harness == nil {
-			in.Harness = &name
-		}
-		if raw := snapshot["workspaceBinding"]; raw != nil && preserveWorkspace {
+		if raw := snapshot["workspaceBinding"]; raw != nil {
 			var binding WorkspaceBinding
 			if e = json.Unmarshal([]byte(mustJSON(raw)), &binding); e != nil {
 				return nil, e
@@ -358,9 +369,6 @@ func (s *Server) UpdateManagedDefinition(ctx context.Context, ownerID, agentID s
 		tools, mcpServers, skills, in.Multiagent, workspacePath, in.WorkspaceID,
 		in.DefaultEnvironmentID, in.DefaultVaultIDs, in.DefaultMemoryStoreIDs, nextVersion, a.CreatedAt, now, in.WorkspaceBinding)
 	if err != nil {
-		return nil, err
-	}
-	if err = pinHarness(snapshot, in.Harness); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO agent_versions(owner_id,agent_id,version,snapshot_json,created_at)

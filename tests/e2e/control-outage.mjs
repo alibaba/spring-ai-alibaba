@@ -60,15 +60,15 @@ const { user } = await admin.call("/api/admin/users", {
   username,
   initialPassword,
 });
-const home = mkdtempSync(join(tmpdir(), "saa-outage-"));
+const home = mkdtempSync(join(tmpdir(), "agentrt-outage-"));
 const cli = (...args) =>
   JSON.parse(
     execFileSync("tools/managed-native.sh", ["cli", "--json", ...args], {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        SAA_HOME: home,
-        SAA_URL: url,
+        AGENTRT_HOME: home,
+        AGENTRT_URL: url,
       },
       input: args[0] === "login" ? initialPassword : undefined,
       timeout: 15000,
@@ -291,7 +291,7 @@ try {
     running.turnId,
   );
   assert.equal(receipts(), "0");
-  if (process.env.SAA_TEST_RESTART === "1") {
+  if (process.env.AGENTRT_TEST_RESTART === "1") {
     compose("restart", "-t", "15", "agent-service");
     compose("up", "-d", "--no-deps", "--wait", "agent-service");
     console.log("Agent Service restarted with Control Plane still stopped");

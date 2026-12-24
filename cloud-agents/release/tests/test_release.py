@@ -34,6 +34,13 @@ spec.loader.exec_module(release)
 
 class ReleaseTests(unittest.TestCase):
 
+    def test_manifest_matches_managed_worker_version(self):
+        args = SimpleNamespace(version='2.1.0-BETA1', repository='example.com/team')
+        manifest = release.manifest(args)
+        self.assertEqual({'harness': 'pi', 'harnessVersion': '1.10.0'}, manifest['managedEngine'])
+        for file in ['deploy/runtime.yaml', 'helm/managed-agents/templates/pi-worker.yaml']:
+            self.assertIn("VERSION !== '1.10.0'", (SERVICE / file).read_text())
+
     def test_distribution_packages_include_installation_inputs_without_local_secrets(self):
         with tempfile.TemporaryDirectory() as directory:
             service = Path(directory)
@@ -64,11 +71,14 @@ class ReleaseTests(unittest.TestCase):
             for archive in args.output.glob('*.tar.gz'):
                 with tarfile.open(archive) as package:
                     self.assertFalse(any(Path(name).name == '.env' for name in package.getnames()))
+            with tarfile.open(args.output / 'managed-agents-2.1.0-BETA1-compose.tar.gz') as package:
+                for name in ('runtime.yaml', 'pi-worker.env.example', 'pi-drain.sql', 'README.en.md'):
+                    self.assertIn('managed-agents/' + name, package.getnames())
             with tarfile.open(args.output / 'managed-agents-2.1.0-BETA1-kubernetes.tar.gz') as package:
                 prefix = 'managed-agents-kubernetes/'
                 for name in ('managed-agents-2.1.0-BETA1.tgz', 'kubernetes.env.example', 'postgres-init.sql',
                              'cloud-mq.env.example', 'managed-cloud-mq-init.py', 'service.env.example',
-                             'cloud-rocketmq.md', 'cloud-rocketmq.en.md'):
+                             'pi-worker.env.example', 'pi-drain.sql', 'cloud-rocketmq.md', 'cloud-rocketmq.en.md'):
                     self.assertIn(prefix + name, package.getnames())
                 readme = package.extractfile(prefix + 'README.md').read().decode()
                 self.assertIn('--set imageRepository=example.com/team', readme)

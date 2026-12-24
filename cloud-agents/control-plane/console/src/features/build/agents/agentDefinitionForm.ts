@@ -28,7 +28,6 @@ export interface DefinitionFormValues {
   description: string;
   model: string;
   system: string;
-  harness?: string;
   maxIters: string;
   workspaceId: string;
   defaultEnvironmentId: string;
@@ -58,7 +57,7 @@ export function definitionFormPatch(
     name: show("settings") ? values.name.trim() || agent.name : agent.name,
     ...(show("settings") ? { description: values.description.trim() } : {}),
     ...(show("behavior")
-      ? { model: values.model.trim(), system: values.system, maxIters, harness: values.harness }
+      ? { model: values.model.trim(), system: values.system, maxIters }
       : {}),
     ...(show("workspace") ? { workspaceId: values.workspaceId || "" } : {}),
     ...(show("runtime")

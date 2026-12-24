@@ -52,7 +52,7 @@ export function previewChannel(
       });
       try {
         await client.connect();
-        await client.query("LISTEN saa_preview");
+        await client.query("LISTEN agentrt_preview");
         active = client;
         if (!stop.signal.aborted) await end;
       } catch {
@@ -77,7 +77,7 @@ export function previewChannel(
         data,
       ]).toString("base64");
       void active
-        .query("SELECT pg_notify('saa_preview',$1)", [payload])
+        .query("SELECT pg_notify('agentrt_preview',$1)", [payload])
         .catch(() => {});
     },
     close() {

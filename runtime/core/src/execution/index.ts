@@ -1,5 +1,5 @@
 // Commands are invoked inside the caller's transaction. Only this domain advances Turns.
-export { requireIdle, checkpoints, restore, forkState } from "./checkpoints.js";
+export { completedHistory, hasTurns, requireIdle, checkpoints, restore, forkState } from "./checkpoints.js";
 export { grant, submit, applyControl, cancelBatch } from "./commands.js";
 export {
   executionView,

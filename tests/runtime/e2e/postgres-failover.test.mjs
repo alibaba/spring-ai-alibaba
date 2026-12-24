@@ -21,7 +21,7 @@ async function replicaPair(t) {
         PGPASSWORD: password,
       },
     }).trim();
-  const network = docker("network", "create", "saa-pg-" + randomUUID());
+  const network = docker("network", "create", "agentrt-pg-" + randomUUID());
   const containers = [];
   const sockets = new Set();
   let writer;
@@ -106,17 +106,17 @@ async function replicaPair(t) {
     image,
     "sh",
     "-ec",
-    'pg_basebackup -D /tmp/standby -R -X stream -c fast -d "host=primary user=postgres application_name=saa_replica" && exec postgres -D /tmp/standby',
+    'pg_basebackup -D /tmp/standby -R -X stream -c fast -d "host=primary user=postgres application_name=agentrt_replica" && exec postgres -D /tmp/standby',
   );
   await until(() => sql(replica, "SELECT pg_is_in_recovery()") === "t", 30000);
-  sql(primary, "ALTER SYSTEM SET synchronous_standby_names='saa_replica'");
+  sql(primary, "ALTER SYSTEM SET synchronous_standby_names='agentrt_replica'");
   sql(primary, "ALTER SYSTEM SET synchronous_commit='remote_apply'");
   sql(primary, "SELECT pg_reload_conf()");
   await until(
     () =>
       sql(
         primary,
-        "SELECT sync_state FROM pg_stat_replication WHERE state='streaming' AND application_name='saa_replica'",
+        "SELECT sync_state FROM pg_stat_replication WHERE state='streaming' AND application_name='agentrt_replica'",
       ) === "sync",
   );
   assert.equal(sql(primary, "SHOW synchronous_commit"), "remote_apply");

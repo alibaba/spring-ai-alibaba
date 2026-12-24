@@ -8,7 +8,8 @@ export interface ManagedDefinition {
   model: string;
   system: string;
   description?: string;
-  harness?: string;
+  readonly harness?: string;
+  readonly harnessVersion?: string;
   maxIters: number;
   defaultMemoryStoreIds: string[];
   defaultVaultIds?: string[];

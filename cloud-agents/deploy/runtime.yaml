@@ -1,15 +1,15 @@
 # Runtime and Agent Worker for the self-hosted development stack.
 services:
   runtime:
-    image: ${SAA_RUNTIME_IMAGE:-saa-independent-runtime:0.1.0}
+    image: ${AGENTRT_RUNTIME_IMAGE:-agentrt-independent-runtime:0.1.0}
     restart: unless-stopped
     environment:
-      SAA_HOST: 0.0.0.0
+      AGENTRT_HOST: 0.0.0.0
       DATABASE_URL: postgres://managed_agents:${POSTGRES_PASSWORD:?Required}@db/managed_agents
-      SAA_PLATFORM_KEY: ${MANAGED_AGENTS_RUNTIME_KEY:?Required}
-      SAA_CONFIG_JSON: >-
+      AGENTRT_PLATFORM_KEY: ${MANAGED_AGENTS_RUNTIME_KEY:?Required}
+      AGENTRT_CONFIG_JSON: >-
         {"agents":[],"tokens":{
-        "${SAA_WORKER_TOKEN:?Required}":{"kind":"worker","subject":"agent-pool","tenant":"default","harnesses":["typescript","pi"],"modelRoutes":["${SAA_MODEL_ROUTE:?Required}"]},
+        "${AGENTRT_WORKER_TOKEN:?Required}":{"kind":"worker","subject":"agent-pool","tenant":"default","harnesses":["pi"],"modelRoutes":["${AGENTRT_MODEL_ROUTE:?Required}"]},
         "${MANAGED_AGENTS_RUNTIME_HANDS_TOKEN:?Required}":{"kind":"hands","subject":"tools","tenant":"default","target":"managed-tools"}}}
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/readyz').then(r=>process.exit(r.ok?0:1))"]
@@ -19,20 +19,28 @@ services:
     depends_on:
       db: {condition: service_healthy}
   agent-worker:
-    image: ${SAA_AGENT_IMAGE:-saa-independent-node-worker:0.1.0}
+    image: ${AGENTRT_AGENT_IMAGE:-agentrt-independent-node-worker:0.1.0}
     restart: unless-stopped
+    deploy: {replicas: 2}
+    command:
+      - node
+      - --input-type=module
+      - -e
+      - >-
+        import { VERSION } from '@earendil-works/pi-coding-agent';
+        if (VERSION !== '1.10.0') throw Error('Expected managed Pi 1.10.0');
+        await import('./agent-worker.mjs');
     environment:
-      SAA_URL: http://runtime:8100
-      SAA_HARNESSES: typescript,pi
-      SAA_TOKEN: ${SAA_WORKER_TOKEN:?Required}
-      SAA_STREAM: "true"
-      SAA_MODEL: ${SAA_MODEL:?Required}
+      AGENTRT_URL: http://runtime:8100
+      AGENTRT_HARNESS: pi
+      AGENTRT_HARNESSES: pi
+      AGENTRT_TOKEN: ${AGENTRT_WORKER_TOKEN:?Required}
+      AGENTRT_STREAM: "true"
+      AGENTRT_MODEL: ${AGENTRT_MODEL:?Required}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:?Required}
       OPENAI_API_KEY: ${MANAGED_MODEL_API_KEY:?Required}
     depends_on:
       runtime: {condition: service_healthy}
   agent-service:
-    environment:
-      MANAGED_AGENTS_RUNTIME_HARNESSES: typescript,pi
     depends_on:
       runtime: {condition: service_healthy}

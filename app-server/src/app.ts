@@ -2,14 +2,15 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { startRuntime, type RuntimeConfig } from "@saa/server";
-import { check } from "@saa/protocol";
+import { inspectCodex } from "@agentrt/codex";
+import { startRuntime, type RuntimeConfig } from "@agentrt/server";
+import { check } from "@agentrt/protocol";
 import {
   modelConfig,
   serveWorker,
   validate,
   type Pool,
-} from "@saa/agent-worker";
+} from "@agentrt/agent-worker";
 
 function command(harness: string) {
   if (["spring-ai", "agentscope"].includes(harness)) {
@@ -60,7 +61,7 @@ async function supervise(
       });
     });
     if (signal.aborted) return;
-    console.warn("Restarting Worker", env.SAA_HARNESS);
+    console.warn("Restarting Worker", env.AGENTRT_HARNESS);
     if (Date.now() - start > 30000) backoff = 250;
     await delay(backoff, undefined, { signal }).catch(() => {});
     backoff = Math.min(backoff * 2, 10000);
@@ -77,7 +78,7 @@ export async function startApp(
     "At least one Worker pool required",
   );
   check(
-    !env.SAA_MODE || env.SAA_MODE === "all",
+    !env.AGENTRT_MODE || env.AGENTRT_MODE === "all",
     "App Server requires both Session and Execution",
   );
   for (const pool of pools) validate(pool);
@@ -91,6 +92,8 @@ export async function startApp(
       "No compatible Worker pool declared for " + agent.id,
     );
   }
+  if (pools.some((p) => p.harness === "codex" && p.mode !== "remote"))
+    await inspectCodex(env.AGENTRT_CODEX_BIN);
   const assets = new Map<string, { mime: string; body: Buffer }>();
   for (const [path, name, mime] of [
     ["/", "index.html", "text/html"],
@@ -126,7 +129,7 @@ export async function startApp(
   try {
     for (const pool of pools) {
       if (pool.mode === "remote") continue;
-      const token = env[pool.tokenEnv ?? "SAA_WORKER_TOKEN"];
+      const token = env[pool.tokenEnv ?? "AGENTRT_WORKER_TOKEN"];
       check(token, "Missing Worker credential");
       const transport = runtime.server.workerTransport(token);
       const caps = await transport.rpc("worker", "capabilities");
@@ -162,19 +165,19 @@ export async function startApp(
                 HOME: env.HOME,
                 JAVA_HOME: env.JAVA_HOME,
                 TMPDIR: env.TMPDIR,
-                SAA_URL: url,
-                SAA_TOKEN: token,
-                SAA_HARNESS: pool.harness,
-                SAA_MODEL: model.model,
-                SAA_STREAM: String(
+                AGENTRT_URL: url,
+                AGENTRT_TOKEN: token,
+                AGENTRT_HARNESS: pool.harness,
+                AGENTRT_MODEL: model.model,
+                AGENTRT_STREAM: String(
                   pool.harness !== "agentscope" && model.stream,
                 ),
-                SAA_MODEL_PROXY: String(model.proxy),
+                AGENTRT_MODEL_PROXY: String(model.proxy),
                 OPENAI_BASE_URL: model.baseURL,
                 OPENAI_API_KEY: model.apiKey,
-                SAA_WORKSPACE: model.workspace,
-                SAA_ALLOW_SHELL: String(!!model.shell),
-                SAA_CODEX_BIN: env.SAA_CODEX_BIN,
+                AGENTRT_WORKSPACE: model.workspace,
+                AGENTRT_ALLOW_SHELL: String(!!model.shell),
+                AGENTRT_CODEX_BIN: env.AGENTRT_CODEX_BIN,
               },
               controller.signal,
             ),

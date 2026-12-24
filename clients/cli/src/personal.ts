@@ -1,5 +1,6 @@
-import { AgentSession } from "@saa/agent-sdk";
+import { AgentSession } from "@agentrt/agent-sdk";
 import { runSession } from "./session.js";
+import { placement } from "./placement.js";
 import { resources, resourceCommands, integer } from "./managed-resources.js";
 import {
   ManagedAgentClient,
@@ -7,14 +8,14 @@ import {
   type SharedRole,
   type ManagedSession,
   type ManagedSnapshot,
-} from "@saa/agent-sdk";
-import { managedProfile, pairDirectory, runDevice } from "@saa/agent-sdk/node";
+} from "@agentrt/agent-sdk";
+import { managedProfile, pairDirectory, runDevice } from "@agentrt/agent-sdk/node";
 import { parseArgs } from "node:util";
 
 import { stdin } from "node:process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
-const help = `saa [--url URL] [--tenant TENANT] [--namespace NAME] [--json]
+const help = `agentrt [--url URL] [--tenant TENANT] [--namespace NAME] [--json]
   login [--user USER]   read password from stdin, or omit --user and use a bearer token
   logout | spaces | agents | environments | create-agent '<definition JSON>'
   init [name] [--model ALIAS] [--environment ID] | agent [show|tools|update FILE.json] | versions [VERSION]
@@ -26,7 +27,11 @@ const help = `saa [--url URL] [--tenant TENANT] [--namespace NAME] [--json]
   mcp [list|catalog|set NAME URL [--allow]|remove NAME --yes]
   workspace revisions | workspace publish | workspace adopt REVISION | workspace apply (publish and adopt)
   Select a draft with --workspace ID, or use the Agent's workspace. Changes apply to new sessions.
-  device list | device pair NAME --root DIR | device run ID | device revoke ID --yes
+  reference | follow SUBSCRIPTION  Resume confirmed events for this login\n  device list | device pair NAME --root DIR | device run ID | device revoke ID --yes
+  device run ID --session ID [--inference] [--allow-write]   Pair with a specific cloud session
+  placement [harness cloud|DEVICE_ID | tool NAME cloud|DEVICE_ID]   Review the target and digest
+  placement cloud   Preview moving all assignments back to Cloud Agents
+  Repeat the same change with --revision N --confirm DIGEST --yes to apply it.
   task retry CHILD_ID TURN_ID | task reconcile CHILD_ID | task reauthorize CHILD_ID REVISION --yes
   recent [--search TEXT] [--unread] [--limit N] [--after CURSOR]
   inbox [--pending|--unread] [--limit N] [--after CURSOR] | inbox business [--after CURSOR] | inbox read-business ID
@@ -95,6 +100,10 @@ export async function personalCli(endpoint?: string) {
       agent: { type: "string", short: "a" },
       environment: { type: "string" },
       device: { type: "string" },
+      revision: {type:"string"},
+      confirm: { type: "string" },
+      inference: {type:"boolean"},
+      "allow-write": {type:"boolean"},
       shared: { type: "boolean" },
       team: { type: "boolean" },
       days: { type: "string" },
@@ -113,6 +122,8 @@ export async function personalCli(endpoint?: string) {
   function display(s: ManagedSnapshot) {
     if (v.json) return print(s);
     console.log(s.title, "·", s.sessionId, "· v" + s.version);
+    if (s.origin) console.log("Imported from",s.origin.service,s.origin.sessionId,s.origin.sequence);
+    if (s.placement) console.log("Cloud session · Harness",s.placement.harnessDevice || "cloud","· revision",s.placement.revision);
     if (s.role) console.log("Shared session ·", s.role);
     if (s.deviceId) console.log("Paired device", s.deviceId);
     for (const t of s.turns)
@@ -145,7 +156,7 @@ export async function personalCli(endpoint?: string) {
     for (const a of s.interactions)
       console.log(
         a.canRespond ? "Approval" : "Awaiting an approver",
-        a.name,
+        a.name, a.deviceId ?? "cloud",
         a.canRespond ? JSON.stringify(a.args) : "",
         "\n",
         a.turnId,
@@ -158,7 +169,24 @@ export async function personalCli(endpoint?: string) {
     const shutdown = () => stop.abort();
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
-    await runDevice(required(args[1], "device ID"), stop.signal);
+    const deviceId = required(args[1], "device ID");
+    if (v.session) {
+      const {runSessionDevice}=await import("@agentrt/agent-sdk/node");
+      const model = v.inference ? await import("@agentrt/pi") : undefined;
+      const baseURL = process.env.OPENAI_BASE_URL;
+      const apiKey = process.env.OPENAI_API_KEY;
+      if (model && (!baseURL || !apiKey)) throw Error("Set OPENAI_BASE_URL and OPENAI_API_KEY on this device to enable inference");
+      const handle = model?.piAdapter({baseURL:baseURL!,apiKey:apiKey!,model:"",stream:true},async()=>{throw Error("Only Pi inference is delegated")});
+      console.error("Serving session", v.session, "on", deviceId, "tools",v["allow-write"]?"read + create":"read only", "model",handle?new URL(baseURL!).origin:"cloud");
+      await runSessionDevice(deviceId,v.session,{
+        createFiles:v["allow-write"],
+        model:handle ? {endpoint:baseURL!,harness:"pi",harnessVersion:"1.10.0",stateVersion:"1",
+        execute:(work,signal,preview)=>handle({...work,locals:[]},signal,preview)}:undefined
+      },stop.signal);
+    } else {
+      if(v.inference || v["allow-write"]) throw Error("Choose a cloud session with --session");
+      await runDevice(deviceId, stop.signal);
+    }
     return;
   }
   if (v.device && cmd !== "new")
@@ -206,7 +234,7 @@ export async function personalCli(endpoint?: string) {
             await readInput(),
           )
         ).token
-      : process.env.SAA_TOKEN || (await readInput()).trim();
+      : process.env.AGENTRT_TOKEN || (await readInput()).trim();
     const spaces = await ManagedAgentClient.spaces(profile.base, token);
     profile.store(token, spaces);
     return print({ authenticated: true, endpoint: profile.base, spaces });
@@ -307,7 +335,7 @@ export async function personalCli(endpoint?: string) {
     return print(cmd === "recent" ? page : page.items);
   }
   const create = async (title: string) => {
-    const agent = v.agent || process.env.SAA_AGENT;
+    const agent = v.agent || process.env.AGENTRT_AGENT;
     const agentId = agent || (await client.resolveAgentId());
     return client.createSession({
       agentId: required(agentId, "--agent ID"),
@@ -343,6 +371,7 @@ export async function personalCli(endpoint?: string) {
   const until = v.days
     ? Date.now() + integer(v.days, "days") * 86400000
     : undefined;
+  if (cmd === "placement") return print(await placement(s, args, v));
   if (cmd === "deliveries") return print(await s.deliveries(v.after));
   if (cmd === "retry-delivery") {
     if (!v.yes) throw Error("Check the provider receipt first, then use --yes");
@@ -698,6 +727,6 @@ export async function personalCli(endpoint?: string) {
     case "publish":
       return print(await s.publish(required(args[0], "file ID"), v.request));
     default:
-      throw Error("Unknown command. Run saa help");
+      throw Error("Unknown command. Run agentrt help");
   }
 }

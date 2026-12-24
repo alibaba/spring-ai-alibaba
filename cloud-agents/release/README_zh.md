@@ -25,9 +25,11 @@ Helm、CLI/Runtime Host 归档、`release-manifest.json` 与 `SHA256SUMS`，完�
 四个镜像名称为 `managed-agents-gateway`、`managed-agents-control-plane`、`managed-agents-agent-service` 和 `managed-agents-tool-worker`。`images` 从当前仓库构建镜像，`--push` 才执行推送。
 镜像仓库必须填写实际 hostname/namespace。
 
+Durable Runtime 和带 Pi 的 Node Worker 镜像由仓库根目录的 `tools/runtime/images.sh` 独立构建。发行清单记录 `managedEngine`。Compose 归档包含 `runtime.yaml`，Kubernetes 归档和 Compose 都提供独立的 Pi 凭据模板和 `pi-drain.sql`。上线前核对镜像中的 Pi SDK 版本。
+
 ## SDK 与发布目标
 
-Java 为 `io.ma.managed:managed-agents-client`；Python 为
+Java 为 `com.alibaba.agentrt:agent-sdk`；Python 为
 `managed-agents-sdk`（`import managed_agents`）；DSH 为
 `@ma/managed-agents-dsh`。项目 `revision` 与外部库 `agentscope.version`
 独立。发布前需要配置 Maven、PyPI 和 npm 的发布权限。

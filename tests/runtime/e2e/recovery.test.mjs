@@ -119,9 +119,9 @@ test("M3 · durable Hands receipt survives device restart and preserves binding"
   await until(async () => (await session.turn(turnId)).status === "waiting");
   const run = () =>
     s.host("node", ["workers/hands/dist/index.js"], {
-      SAA_HANDS_TOKEN: s.tokens.desk,
-      SAA_HANDS_CONFIG: config,
-      SAA_URL: s.server.url,
+      AGENTRT_HANDS_TOKEN: s.tokens.desk,
+      AGENTRT_HANDS_CONFIG: config,
+      AGENTRT_URL: s.server.url,
     });
   const first = run();
   const turn = await completed(session, turnId);
@@ -155,7 +155,7 @@ for (const type of ["spring", "typescript"]) {
       assert.equal(s.mock.prompts.length, 2);
       assert.deepEqual(s.mock.prompts[0].messages, s.mock.prompts[1].messages);
       assert.match(JSON.stringify(s.mock.prompts[1]), /policy-1/);
-      assert.ok(!("saaLease" in s.mock.prompts[0]));
+      assert.ok(!("agentrtLease" in s.mock.prompts[0]));
     },
   );
 }

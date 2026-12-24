@@ -1,3 +1,4 @@
+import type { ExecutionPlacement, PlacementView } from "@agentrt/runtime-sdk";
 import type {
   OperationView,
   RecoveryView,
@@ -96,6 +97,7 @@ export interface EvaluationTrace {
   operations: NonNullable<ManagedRun["operations"]>;
 }
 export interface ManagedRun {
+  placement?: ExecutionPlacement;
   operations?: OperationView[];
   steps?: { run_id: string; seq: number | string; kind: string }[];
   remaining?: { modelCalls?: number; tokens?: number };
@@ -196,6 +198,8 @@ export interface ManagedView {
   resource: { agentVersion: number };
   metadata: { title?: string; metadata?: Record<string, string> };
   snapshot: {
+    placement?: ExecutionPlacement;
+    origin?: import("@agentrt/runtime-sdk").SessionTransfer["source"];
     session: { sessionId: string };
     sequence: string;
     cursor: string;
@@ -270,6 +274,7 @@ function projectSession(view: ManagedView) {
       turnId: String(i.turnId ?? i.runId),
       executionId: String(i.requestId),
       name: String(i.call?.name ?? "tool"),
+      ...(i.deviceId && { deviceId: String(i.deviceId) }),
       args:
         canApprove && i.canRespond !== false ? (i.call?.arguments ?? {}) : {},
       status: "approval",
@@ -281,6 +286,7 @@ function projectSession(view: ManagedView) {
     callId: t.data.callId as string | undefined,
     toolRecovery: t.data.toolRecovery as ToolRecovery | undefined,
     name: String(t.data.name),
+    ...(t.data.deviceId && { deviceId: String(t.data.deviceId) }),
     status: String(t.data.status).toLowerCase(),
     args: t.data.arguments,
     result: messageText(t.data),
@@ -291,6 +297,7 @@ function projectSession(view: ManagedView) {
       r.status === "CANCELLED" ? "canceled" : r.status.toLowerCase();
     return {
       turnId: r.runId,
+      ...(r.placement && { placement: r.placement }),
       author: view.authors?.[r.runId],
       threadId: r.thread.threadId,
       input: String(input?.text ?? messageText(input?.message) ?? ""),
@@ -313,6 +320,8 @@ function projectSession(view: ManagedView) {
     }));
   return {
     sessionId: view.id,
+    ...(view.snapshot.origin && { origin: view.snapshot.origin }),
+    ...(view.snapshot.placement && { placement: view.snapshot.placement }),
     ...(view.executionEngine ? { executionEngine: view.executionEngine } : {}),
     ...(view.executionResources
       ? { executionResources: view.executionResources }
@@ -382,8 +391,10 @@ export interface DeviceJob {
 export type DeviceResult =
   { content: string; error?: never } | { error: string; content?: never };
 
-function checkDeviceEndpoint(endpoint: string) {
+export function checkDeviceEndpoint(endpoint: string) {
   const url = new URL(endpoint);
+  if (url.username || url.password || url.search || url.hash)
+    throw Error("Device endpoint must not contain credentials or query data");
   if (
     url.protocol !== "https:" &&
     !(
@@ -394,15 +405,19 @@ function checkDeviceEndpoint(endpoint: string) {
     throw Error("Device connections require HTTPS or loopback");
 }
 
+export function checkDeviceCredential(endpoint: string, token: string) {
+  checkDeviceEndpoint(endpoint);
+  if (!token.startsWith("hands_"))
+    throw Error("A device credential is required");
+}
+
 // A paired process has no account or session-management operations.
 export class DeviceHandsClient {
   constructor(
     private endpoint: string,
     private token: string,
   ) {
-    checkDeviceEndpoint(endpoint);
-    if (!token.startsWith("hands_"))
-      throw Error("A device credential is required");
+    checkDeviceCredential(endpoint, token);
   }
   private send<T>(body: Data) {
     return request<T>(
@@ -668,7 +683,14 @@ export class ManagedAgentClient {
       "/api/environments",
     );
   }
-  createAgent(definition: Data & { name: string }, key?: string) {
+  createAgent(
+    definition: Data & {
+      name: string;
+      harness?: never;
+      harnessVersion?: never;
+    },
+    key?: string,
+  ) {
     return this.call<{ agent: ManagedAgent }>(
       "/api/v1/agents",
       {
@@ -708,7 +730,6 @@ export class ManagedAgentClient {
   }
   async ensurePersonalAgent(
     options: {
-      harness?: string;
       name?: string;
       model?: string;
       environmentId?: string;
@@ -732,7 +753,6 @@ export class ManagedAgentClient {
       definition: {
         name,
         model: options.model || "default",
-        harness: options.harness,
         system: options.system || "",
         defaultEnvironmentId: options.environmentId,
       },
@@ -762,7 +782,6 @@ export class ManagedAgentClient {
       description,
       system,
       model,
-      harness,
       maxIters,
       tools,
       mcpServers,
@@ -782,7 +801,6 @@ export class ManagedAgentClient {
         description,
         system,
         model,
-        harness,
         maxIters,
         tools,
         mcpServers,
@@ -1064,6 +1082,8 @@ export class ManagedAgentClient {
     return items.sort((a, b) => b.createdAt - a.createdAt);
   }
 }
+export type { ExecutionPlacement, PlacementView } from "@agentrt/runtime-sdk";
+
 export class ManagedSession {
   private path: string;
   constructor(
@@ -1097,6 +1117,42 @@ export class ManagedSession {
       this.path + "/requests",
       { operation, payload },
       requestId,
+    );
+  }
+  placement() {
+    return this.request<PlacementView>("placement");
+  }
+  configurePlacement(
+    view: PlacementView,
+    next: {
+      harnessDevice?: string | null;
+      tools?: Record<string, string | null>;
+    },
+    key?: string,
+  ) {
+    const tools = { ...view.tools };
+    for (const [name, value] of Object.entries(next.tools ?? {})) {
+      if (!view.availableTools.includes(name))
+        throw new Fault("UNSUPPORTED", "Tool cannot be moved to a device");
+      if (value === null) delete tools[name];
+      else tools[name] = value;
+    }
+    const harnessDevice =
+      next.harnessDevice === undefined
+        ? (view.harnessDevice ?? null)
+        : next.harnessDevice;
+    const confirmDevices = Object.fromEntries(
+      view.devices.map((peer) => [peer.deviceId, peer.confirmation]),
+    );
+    return this.request<ExecutionPlacement>(
+      "configurePlacement",
+      {
+        expectedPlacementRevision: view.revision,
+        harnessDevice,
+        tools,
+        confirmDevices,
+      },
+      key,
     );
   }
   deliveries(after?: string) {
@@ -1451,6 +1507,7 @@ export class ManagedSession {
       requestId?: string;
       maxModelCalls?: number;
       maxTokensPerTurn?: number;
+      expectedPlacementRevision?: number;
     } = {},
   ) {
     if (!input.trim()) throw new Fault("INPUT", "Enter a message");
@@ -1463,6 +1520,7 @@ export class ManagedSession {
           input,
           maxModelCalls: options.maxModelCalls,
           maxTokensPerTurn: options.maxTokensPerTurn,
+          expectedPlacementRevision: options.expectedPlacementRevision,
         },
         requestId,
       );

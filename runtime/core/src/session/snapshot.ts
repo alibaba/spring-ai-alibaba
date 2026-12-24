@@ -1,5 +1,5 @@
 import { executionView } from "../execution/index.js";
-import { type Data } from "@saa/protocol";
+import { type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { type Thread } from "../shared/records.js";
 import { cursor } from "../shared/cursors.js";
@@ -18,7 +18,7 @@ export async function snapshot(
   const args = scope ? [...sk, scope] : sk;
   const threads = (
     await tx.rows(
-      "SELECT payload FROM saa_threads WHERE tenant=? AND sid=?" + filter,
+      "SELECT payload FROM agentrt_threads WHERE tenant=? AND sid=?" + filter,
       ...args,
     )
   ).map((row) => {
@@ -32,7 +32,7 @@ export async function snapshot(
     };
   });
   const publicStates = await tx.rows(
-    "SELECT tid,payload FROM saa_observable WHERE tenant=? AND sid=?" + filter,
+    "SELECT tid,payload FROM agentrt_observable WHERE tenant=? AND sid=?" + filter,
     ...args,
   );
   const state = new Map(
@@ -44,7 +44,7 @@ export async function snapshot(
       ? {
           messages: (
             await tx.rows(
-              "SELECT payload FROM saa_messages WHERE tenant=? AND sid=?" +
+              "SELECT payload FROM agentrt_messages WHERE tenant=? AND sid=?" +
                 filter +
                 " ORDER BY seq",
               ...args,

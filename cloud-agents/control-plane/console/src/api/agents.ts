@@ -90,7 +90,8 @@ export interface AgentDefinition {
   /** System prompt (API field name is `system`, not sysPrompt). */
   system?: string;
   model?: string;
-  harness?: string;
+  readonly harness?: string;
+  readonly harnessVersion?: string;
   maxIters?: number;
   tools?: AgentToolset[];
   mcpServers?: McpServerSpec[];
@@ -144,7 +145,6 @@ export interface AgentCreateRequest {
   description?: string;
   system?: string;
   model?: string;
-  harness?: string;
   maxIters?: number;
   tools?: AgentToolset[];
   mcpServers?: McpServerSpec[];
@@ -247,7 +247,6 @@ export async function updateAgent(
     description: req.description ?? current.description,
     system: req.system ?? current.system,
     model: req.model ?? current.model,
-    harness: req.harness ?? current.harness,
     maxIters: req.maxIters ?? current.maxIters,
     tools: req.tools ?? current.tools,
     mcpServers: req.mcpServers ?? current.mcpServers,

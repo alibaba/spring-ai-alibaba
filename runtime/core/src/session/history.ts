@@ -5,7 +5,7 @@ import {
   type EventRecord,
   type HistoryPage,
   type SessionMessage,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import type { Context } from "../shared/context.js";
 import { cursor, parseCursor } from "../shared/cursors.js";
 import { bound } from "../shared/records.js";
@@ -69,7 +69,7 @@ export async function projectMessage(c: Context, e: EventRecord) {
   if (e.type === "message.edit" || e.type === "message.withdraw") {
     const keys = [...c.sk, e.data.sequence];
     const row = await c.tx.one(
-      "SELECT payload FROM saa_messages WHERE tenant=? AND sid=? AND seq=?",
+      "SELECT payload FROM agentrt_messages WHERE tenant=? AND sid=? AND seq=?",
       ...keys,
     );
     const prior = row ? JSON.parse(row.payload) : null;
@@ -79,12 +79,12 @@ export async function projectMessage(c: Context, e: EventRecord) {
     );
     if (e.type === "message.withdraw")
       await c.tx.exec(
-        "DELETE FROM saa_messages WHERE tenant=? AND sid=? AND seq=?",
+        "DELETE FROM agentrt_messages WHERE tenant=? AND sid=? AND seq=?",
         ...keys,
       );
     else
       await c.tx.exec(
-        "UPDATE saa_messages SET payload=? WHERE tenant=? AND sid=? AND seq=?",
+        "UPDATE agentrt_messages SET payload=? WHERE tenant=? AND sid=? AND seq=?",
         JSON.stringify({
           ...prior,
           text: e.data.input,
@@ -97,7 +97,7 @@ export async function projectMessage(c: Context, e: EventRecord) {
   const m = message(e);
   if (m)
     await c.tx.exec(
-      "INSERT INTO saa_messages(tenant,sid,seq,tid,payload) VALUES(?,?,?,?,?)",
+      "INSERT INTO agentrt_messages(tenant,sid,seq,tid,payload) VALUES(?,?,?,?,?)",
       ...c.sk,
       Number(m.sequence),
       m.threadId,
@@ -125,7 +125,7 @@ export async function history(
       : parseCursor(content(d.cursor), c.tenant, c.sid, scope, stream);
   check(after <= c.seq + Number(reverse), "future cursor");
   const rows = await c.tx.rows<{ payload: string }>(
-    "SELECT payload FROM saa_messages WHERE tenant=? AND sid=? AND seq" +
+    "SELECT payload FROM agentrt_messages WHERE tenant=? AND sid=? AND seq" +
       (reverse ? "<?" : ">?") +
       (scope ? " AND tid=?" : "") +
       (reverse ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"),

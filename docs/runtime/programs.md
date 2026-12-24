@@ -34,7 +34,7 @@ Worker 认领时带上 `agentId`、`definitionVersion`、`harness` 和 `stateVer
 
 ## Spring Boot
 
-配置 `saa.durable.endpoint`、`saa.durable.worker-token` 和应用的 `ChatModel`。Starter 按 `DurableAgent` Bean 分别启动 Worker。同一应用可以同时提供多个 Agent 或同一 Agent 的多个版本。没有声明这些 Bean 时，Starter 沿用通用 Spring AI Worker。仅连接平台 API 的客户端使用独立的访问令牌。
+配置 `agentrt.durable.endpoint`、`agentrt.durable.worker-token` 和应用的 `ChatModel`。Starter 按 `DurableAgent` Bean 分别启动 Worker。同一应用可以同时提供多个 Agent 或同一 Agent 的多个版本。没有声明这些 Bean 时，Starter 沿用通用 Spring AI Worker。仅连接平台 API 的客户端使用独立的访问令牌。
 
 ```java
 @Bean
@@ -57,7 +57,7 @@ DurableAgent<ObjectNode> review(SpringAiAdapter adapter) {
 `definition` 与服务端发布的内容一致，`adapter` 是实现模型及本地工具步骤的 Harness 适配器。使用 `yield*` 让 SDK 在遇到新步骤时把执行权交还给 Runtime。
 
 ```ts
-import { AgentWorker, defineProgram } from "@saa/adapter-sdk";
+import { AgentWorker, defineProgram } from "@agentrt/adapter-sdk";
 
 const agent = defineProgram({
   definition,

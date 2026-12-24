@@ -45,9 +45,9 @@ describe("Independent definition editors", () => {
       maxIters: 20,
     });
   });
-  it("publishes the chosen harness only with behavior changes", () => {
+  it("leaves engine selection to the platform", () => {
     const edited = { ...values, harness: "pi" };
-    expect(definitionFormPatch(agent, "behavior", edited).harness).toBe("pi");
+    expect(definitionFormPatch(agent, "behavior", edited)).not.toHaveProperty("harness");
     expect(definitionFormPatch(agent, "runtime", edited)).not.toHaveProperty("harness");
   });
   it("allows explicit unlinking without resubmitting stale behavior fields", () => {

@@ -1,4 +1,4 @@
-import com.alibaba.cloud.ai.durable.AgentClient;
+import com.alibaba.agentrt.AgentClient;
 
 import java.util.UUID;
 
@@ -7,15 +7,15 @@ public class Chat {
         var env = System.getenv();
         var client =
                 new AgentClient(
-                        env.getOrDefault("SAA_URL", "http://127.0.0.1:8100"),
-                        () -> env.get("SAA_TOKEN"));
+                        env.getOrDefault("AGENTRT_URL", "http://127.0.0.1:8100"),
+                        () -> env.get("AGENTRT_TOKEN"));
         var session =
-                env.containsKey("SAA_SESSION")
-                        ? client.open(env.get("SAA_SESSION"))
+                env.containsKey("AGENTRT_SESSION")
+                        ? client.open(env.get("AGENTRT_SESSION"))
                         : client.create(UUID.randomUUID().toString(), "default", "Java 示例");
         var turn =
                 session.submit(
-                        env.getOrDefault("SAA_REQUEST", UUID.randomUUID().toString()),
+                        env.getOrDefault("AGENTRT_REQUEST", UUID.randomUUID().toString()),
                         args.length > 0 ? args[0] : "请处理这项任务");
         System.out.println(session.sessionId + " " + turn);
         try (var events =

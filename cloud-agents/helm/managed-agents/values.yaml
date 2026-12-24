@@ -9,6 +9,8 @@ tolerations: []
 affinity: {}
 localDev: false
 allowLocalEnvironment: false
+# drain pauses new sessions, forks and Turns while allowing previously accepted work.
+managedAdmission: active
 schema:
   enabled: true
   only: false
@@ -68,4 +70,13 @@ tool-worker:
   existingSecret: ""
   resources:
     requests: {cpu: 500m, memory: 512Mi}
+    limits: {memory: 2Gi}
+# Leave disabled when running external Pi Workers against the same Runtime.
+piWorker:
+  enabled: false
+  replicas: 2
+  image: ""
+  existingSecret: ""
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
     limits: {memory: 2Gi}

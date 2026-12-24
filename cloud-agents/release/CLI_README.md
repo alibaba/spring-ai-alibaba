@@ -1,7 +1,7 @@
 # Managed Agents CLI and Runtime Host
 
 With Go 1.26+ on Linux or macOS, build both commands from the same checkout.
-Start at the Spring AI Alibaba repository root.
+Start at the Agent Runtime repository root.
 
 ```bash
 cd cloud-agents/control-plane
@@ -38,7 +38,7 @@ If using the archive offline, verify its SHA-256 against the same Release's
 
 ## 中文
 
-在 Linux 或 macOS 上安装 Go 1.26+，从 Spring AI Alibaba 仓库根目录执行上面的命令，
+在 Linux 或 macOS 上安装 Go 1.26+，从 Agent Runtime 仓库根目录执行上面的命令，
 使用同一份源码安装 CLI 和 Runtime Host，再配置 PATH。
 
 另行安装并登录需要的 Coding Agent provider，然后通过 `mactl connect` 连接已有 Service。

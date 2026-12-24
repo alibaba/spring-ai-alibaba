@@ -22,7 +22,7 @@ import {
 } from "../sdk/agent/typescript/dist/node.js";
 
 async function fixture(t) {
-  const base = await realpath(await mkdtemp(join(tmpdir(), "saa-device-")));
+  const base = await realpath(await mkdtemp(join(tmpdir(), "agentrt-device-")));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = join(base, "shared");
   await mkdir(root);
@@ -90,11 +90,11 @@ test("device transport requires its own credential and a protected endpoint", ()
 
 test("losing a finish response resends the original receipt without rereading the file", async (t) => {
   const { base, root } = await fixture(t);
-  const oldHome = process.env.SAA_HOME;
-  process.env.SAA_HOME = base;
+  const oldHome = process.env.AGENTRT_HOME;
+  process.env.AGENTRT_HOME = base;
   t.after(() => {
-    if (oldHome === undefined) delete process.env.SAA_HOME;
-    else process.env.SAA_HOME = oldHome;
+    if (oldHome === undefined) delete process.env.AGENTRT_HOME;
+    else process.env.AGENTRT_HOME = oldHome;
   });
   const endpoint = "https://example.invalid";
   const id = "device_" + "b".repeat(32);

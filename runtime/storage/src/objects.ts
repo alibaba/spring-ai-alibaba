@@ -9,24 +9,24 @@ export interface ObjectStore {
 }
 
 export function s3(env: NodeJS.ProcessEnv): ObjectStore | undefined {
-  if (!env.SAA_OBJECT_URL) return;
-  const root = new URL(env.SAA_OBJECT_URL);
+  if (!env.AGENTRT_OBJECT_URL) return;
+  const root = new URL(env.AGENTRT_OBJECT_URL);
   if (
     (root.protocol !== "https:" &&
-      !(root.protocol === "http:" && env.SAA_ALLOW_HTTP_OBJECTS === "true")) ||
+      !(root.protocol === "http:" && env.AGENTRT_ALLOW_HTTP_OBJECTS === "true")) ||
     root.username ||
     root.password ||
     root.search ||
     root.hash
   )
     throw Error("Expected an HTTPS bucket URL");
-  if (!env.SAA_OBJECT_ACCESS_KEY || !env.SAA_OBJECT_SECRET_KEY)
+  if (!env.AGENTRT_OBJECT_ACCESS_KEY || !env.AGENTRT_OBJECT_SECRET_KEY)
     throw Error("Missing object store credentials");
   const client = new AwsClient({
-    accessKeyId: env.SAA_OBJECT_ACCESS_KEY,
-    secretAccessKey: env.SAA_OBJECT_SECRET_KEY,
-    sessionToken: env.SAA_OBJECT_SESSION_TOKEN,
-    region: env.SAA_OBJECT_REGION || "us-east-1",
+    accessKeyId: env.AGENTRT_OBJECT_ACCESS_KEY,
+    secretAccessKey: env.AGENTRT_OBJECT_SECRET_KEY,
+    sessionToken: env.AGENTRT_OBJECT_SESSION_TOKEN,
+    region: env.AGENTRT_OBJECT_REGION || "us-east-1",
     service: "s3",
     retries: 0,
   });
@@ -87,7 +87,7 @@ export async function queueObjectDeletes(
   sid: string,
 ) {
   const rows = await tx.rows(
-    "SELECT artifact_id,body FROM saa_artifacts WHERE tenant=? AND sid=?" +
+    "SELECT artifact_id,body FROM agentrt_artifacts WHERE tenant=? AND sid=?" +
       (tx.pg ? " FOR UPDATE" : ""),
     tenant,
     sid,
@@ -95,7 +95,7 @@ export async function queueObjectDeletes(
   for (const row of rows)
     if (tx.objects || row.body.startsWith("@")) {
       await tx.exec(
-        "INSERT INTO saa_gc(object_key) VALUES(?) ON CONFLICT DO NOTHING",
+        "INSERT INTO agentrt_gc(object_key) VALUES(?) ON CONFLICT DO NOTHING",
         objectKey(tenant, row.artifact_id),
       );
     }
@@ -106,14 +106,14 @@ export async function queueObjectDeletes(
 export async function moveObject(db: Database, store: ObjectStore) {
   return db.transact(async (tx) => {
     const lock = tx.pg ? " FOR UPDATE SKIP LOCKED" : "";
-    const gc = await tx.one("SELECT object_key FROM saa_gc LIMIT 1" + lock);
+    const gc = await tx.one("SELECT object_key FROM agentrt_gc LIMIT 1" + lock);
     if (gc) {
       await store.remove(gc.object_key);
-      await tx.exec("DELETE FROM saa_gc WHERE object_key=?", gc.object_key);
+      await tx.exec("DELETE FROM agentrt_gc WHERE object_key=?", gc.object_key);
       return true;
     }
     const row = await tx.one(
-      "SELECT tenant,sid,artifact_id,metadata,body FROM saa_artifacts WHERE body NOT LIKE '@%' ORDER BY created LIMIT 1" +
+      "SELECT tenant,sid,artifact_id,metadata,body FROM agentrt_artifacts WHERE body NOT LIKE '@%' ORDER BY created LIMIT 1" +
         lock,
     );
     if (!row) return false;
@@ -127,7 +127,7 @@ export async function moveObject(db: Database, store: ObjectStore) {
     )
       throw Error("Object verification failed");
     await tx.exec(
-      "UPDATE saa_artifacts SET body=? WHERE tenant=? AND sid=? AND artifact_id=?",
+      "UPDATE agentrt_artifacts SET body=? WHERE tenant=? AND sid=? AND artifact_id=?",
       "@" + key,
       row.tenant,
       row.sid,

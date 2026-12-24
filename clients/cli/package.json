@@ -1,5 +1,5 @@
 {
-  "name": "@saa/cli",
+  "name": "@agentrt/cli",
   "version": "0.1.0",
   "type": "module",
   "files": [
@@ -14,10 +14,13 @@
     }
   },
   "dependencies": {
-    "@saa/agent-sdk": "workspace:*",
-    "@saa/runtime-sdk": "workspace:*"
+    "@agentrt/agent-sdk": "workspace:*",
+    "@agentrt/runtime-sdk": "workspace:*",
+    "@agentrt/pi": "workspace:*",
+    "@agentrt/codex": "workspace:*",
+    "@agentrt/harness-tools": "workspace:*"
   },
   "bin": {
-    "saa": "dist/index.js"
+    "agentrt": "dist/index.js"
   }
 }

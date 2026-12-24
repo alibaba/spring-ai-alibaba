@@ -3,7 +3,7 @@ import {
   type ManagedSession,
   type SessionMembers,
   type SharedRole,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 
 export const roleNames = {
   owner: "所有者",

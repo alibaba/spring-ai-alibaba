@@ -41,9 +41,9 @@ test(
         "node",
         [cli, "server", "--harness", "pi", "--workspace", root],
         {
-          SAA_APP_HOME: l.dir,
-          SAA_LOCAL_PORT: String(api),
-          SAA_MODEL: "fixture",
+          AGENTRT_APP_HOME: l.dir,
+          AGENTRT_LOCAL_PORT: String(api),
+          AGENTRT_MODEL: "fixture",
           OPENAI_BASE_URL: model.url + "/v1",
           OPENAI_API_KEY: "fixture",
         },
@@ -54,8 +54,8 @@ test(
     };
     const a = await launch();
     const tokens = parseEnv(readFileSync(l.dir + "/local.env", "utf8"));
-    const owner = new AgentClient(address(api), tokens.SAA_TOKEN),
-      reviewer = new AgentClient(address(api), tokens.SAA_REVIEW_TOKEN);
+    const owner = new AgentClient(address(api), tokens.AGENTRT_TOKEN),
+      reviewer = new AgentClient(address(api), tokens.AGENTRT_REVIEW_TOKEN);
     assert.equal((await fetch(address(api) + "/chat.js")).status, 200);
     assert.equal(
       (await fetch(address(api) + "/v1/session/list", { method: "POST" }))
@@ -108,10 +108,10 @@ test(
       execFileSync(process.execPath, [cli, ...args, "--session", s.sessionId], {
         env: {
           ...process.env,
-          SAA_MODE: "local",
-          SAA_URL: address(api),
-          SAA_TOKEN: tokens.SAA_REVIEW_TOKEN,
-          SAA_HOME: l.dir + "/client",
+          AGENTRT_MODE: "local",
+          AGENTRT_URL: address(api),
+          AGENTRT_TOKEN: tokens.AGENTRT_REVIEW_TOKEN,
+          AGENTRT_HOME: l.dir + "/client",
         },
         encoding: "utf8",
       });

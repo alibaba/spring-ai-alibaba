@@ -11,24 +11,24 @@ test(
   { timeout: 65000 },
   async (t) => {
     const ctx = lab(t);
-    const release = process.env.SAA_ARCHIVE;
+    const release = process.env.AGENTRT_ARCHIVE;
     assert.ok(release);
     const cwd = ctx.dir;
     execFileSync("tar", ["xzf", resolve(release), "-C", cwd]);
-    assert.ok(!existsSync(cwd + "/.saa"));
+    assert.ok(!existsSync(cwd + "/.agentrt"));
     const api = await port(),
       fixture = await port();
     const env = {
-      SAA_HOME: cwd + "/.saa/client",
-      SAA_LOCAL_PORT: String(api),
-      SAA_FIXTURE_PORT: String(fixture),
-          SAA_MODE: "local",
-      SAA_URL: address(api),
-      DATABASE_URL: cwd + "/.saa/runtime.db",
+      AGENTRT_HOME: cwd + "/.agentrt/client",
+      AGENTRT_LOCAL_PORT: String(api),
+      AGENTRT_FIXTURE_PORT: String(fixture),
+          AGENTRT_MODE: "local",
+      AGENTRT_URL: address(api),
+      DATABASE_URL: cwd + "/.agentrt/runtime.db",
       OPENAI_BASE_URL: address(fixture) + "/v1",
     };
     async function launch() {
-      const server = ctx.host("node", ["bin/saa.mjs", "serve"], env, cwd);
+      const server = ctx.host("node", ["bin/agentrt", "serve"], env, cwd);
       await until(
         () =>
           server.logs.includes("Runtime http://") || server.exitCode !== null,
@@ -43,14 +43,14 @@ test(
     }
     let server = await launch();
     try {
-      const token = readFileSync(cwd + "/.saa/local.env", "utf8").match(
-        /^SAA_TOKEN=(.+)$/m,
+      const token = readFileSync(cwd + "/.agentrt/local.env", "utf8").match(
+        /^AGENTRT_TOKEN=(.+)$/m,
       )[1];
       const run = async (command, args, config = {}) => {
         const commandProcess = ctx.host(
           command,
           args,
-          { ...env, SAA_TOKEN: token, ...config },
+          { ...env, AGENTRT_TOKEN: token, ...config },
           cwd,
         );
         const [code] = await once(commandProcess, "exit");
@@ -65,11 +65,11 @@ test(
       const java = await run(
         "java",
         ["-cp", "lib/spring-ai-worker-0.1.0.jar", "examples/Chat.java"],
-        { SAA_SESSION: sessionId },
+        { AGENTRT_SESSION: sessionId },
       );
       assert.match(java, /artifact-/);
       const cli = (...args) =>
-        run("node", ["bin/saa.mjs", "--json", "--session", sessionId, ...args]);
+        run("node", ["bin/agentrt", "--json", "--session", sessionId, ...args]);
       await shutdown(server);
       server = await launch();
       const read = JSON.parse(await cli("turn", turnId));
@@ -77,7 +77,7 @@ test(
       const res = await fetch(address(api) + "/v1/session/list", {
         method: "POST",
         headers: { authorization: "Bearer " + token },
-        body: JSON.stringify({ version: "saa.v1", data: {} }),
+        body: JSON.stringify({ version: "agentrt.v1", data: {} }),
       });
       assert.equal(res.status, 200);
       assert.equal((await res.json()).data.items.length, 1);

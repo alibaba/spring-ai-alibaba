@@ -16,17 +16,17 @@ test(
       api = await port();
     execFileSync("tar", [
       "xzf",
-      resolve(process.env.SAA_APP_ARCHIVE),
+      resolve(process.env.AGENTRT_APP_ARCHIVE),
       "-C",
       l.dir,
     ]);
     const host = l.host(
       process.execPath,
-      ["bin/saa.mjs", "server", "--demo"],
+      ["bin/agentrt", "server", "--demo"],
       {
-        SAA_LOCAL_PORT: String(api),
+        AGENTRT_LOCAL_PORT: String(api),
         PATH: l.dir,
-        SAA_WORKERS: JSON.stringify(
+        AGENTRT_WORKERS: JSON.stringify(
           ["pi", "typescript"].map((harness) => ({
             harness,
             mode: "embedded",
@@ -40,10 +40,10 @@ test(
     );
     assert.equal(host.exitCode, null, host.logs);
     assert.equal((await fetch(address(api) + "/chat.js")).status, 200);
-    const { SAA_TOKEN } = parseEnv(
-      readFileSync(l.dir + "/.saa/local.env", "utf8"),
+    const { AGENTRT_TOKEN } = parseEnv(
+      readFileSync(l.dir + "/.agentrt/local.env", "utf8"),
     );
-    const client = new AgentClient(address(api), SAA_TOKEN);
+    const client = new AgentClient(address(api), AGENTRT_TOKEN);
     await Promise.all(
       ["pi", "typescript"].map(async (agentId) => {
         const session = await client.createSession({ agentId });

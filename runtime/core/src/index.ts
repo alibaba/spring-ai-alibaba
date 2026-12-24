@@ -8,15 +8,20 @@ import {
   type Data,
   type Definition,
   type Principal,
-} from "@saa/protocol";
-import type { Database, ObjectStore } from "@saa/storage";
+} from "@agentrt/protocol";
+import type { Database, ObjectStore } from "@agentrt/storage";
 import { retention } from "./retention.js";
 import { validateDefinition } from "./shared/definition.js";
 import { session, projectMessage } from "./session/index.js";
 import { worker, hands, admin, expireNext } from "./execution/index.js";
 import type { RuntimeTransaction } from "./shared/context.js";
 
+export type { DeviceAdapter } from "./shared/context.js";
 export class DurableRuntime {
+  readonly deviceAdapters = new Map<
+    string,
+    import("./shared/context.js").DeviceAdapter
+  >();
   readonly notifications = new Set<(tenant: string, sid: string) => void>();
   readonly definitions: Map<string, Definition>;
   constructor(
@@ -100,6 +105,8 @@ export class DurableRuntime {
     const result = await this.db.transact((tx) => {
       context = Object.assign(tx, {
         objects: this.objects,
+        deviceAdapters: this.deviceAdapters,
+        leaseMs: this.lease,
         emitHints: this.emitHints,
         project: projectMessage,
       });

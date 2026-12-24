@@ -1,7 +1,7 @@
 {
  "workspace":"project",
  "root":"./examples",
- "state":".saa/device",
+ "state":".agentrt/device",
  "subjects":["developer"],
  "tools":{"read_file":{"type":"read_file","approvalRequired":true},"list_files":{"type":"list_files"}}
 }

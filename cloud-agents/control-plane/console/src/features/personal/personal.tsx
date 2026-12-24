@@ -34,11 +34,13 @@ import {
   type PersonalDevice,
   type Space,
   type Data,
-} from "@saa/agent-sdk";
+} from "@agentrt/agent-sdk";
 import { AgentSettings, SessionSettings } from "./personal-settings";
 import { TaskCenter } from "./task-center";
 import { Members, roleNames } from "./session-members";
 import "./personal.css";
+import { mountPlacement } from "../../../../../../clients/web/src/placement";
+import "../../../../../../clients/web/public/placement.css";
 
 function currentAccount(): Account | undefined {
   const token = getToken();
@@ -100,7 +102,7 @@ function SignIn({ enter }: { enter: (a: Account) => void }) {
       <form onSubmit={login}>
         <div className="brand">
           <Mark />
-          Spring AI Alibaba
+          Agent Runtime
         </div>
         <h1>Personal Agent</h1>
         <p>使用 Managed Agents 账号登录，继续之前的对话。</p>
@@ -244,6 +246,18 @@ function Chat({
     [copied, copy] = useState(false),
     [retry, reload] = useState(0);
   const [preview, setPreview] = useState<{ turn: string; text: string }>();
+  const positionButton = useRef<HTMLButtonElement>(null);
+  const position = useRef<ReturnType<typeof mountPlacement> | undefined>(undefined);
+  const canLocate = !!state && (!state.collaborative || state.role === "owner");
+  useEffect(() => {
+    if (!canLocate || !positionButton.current) return;
+    const panel = mountPlacement(positionButton.current, session, true);
+    position.current = panel;
+    return () => {
+      panel.dispose();
+      position.current = undefined;
+    };
+  }, [session, canLocate]);
   const scroller = useRef<HTMLDivElement>(null),
     bottom = useRef(true),
     request = useRef(crypto.randomUUID());
@@ -389,7 +403,10 @@ function Chat({
         throw Error("当前任务已结束。再次发送将作为新问题。");
       }
       if (target) await session.steer(target, input, request.current);
-      else await session.submit(input, { requestId: request.current });
+      else await session.submit(input, {
+        requestId: request.current,
+        expectedPlacementRevision: position.current?.revision,
+      });
       edit("");
       steer("");
       bottom.current = true;
@@ -404,6 +421,7 @@ function Chat({
           {connection}
           {state && " · v" + state.version}
         </span>
+        {canLocate && <button ref={positionButton}>执行位置</button>}
         <button
           title="重新同步"
           onClick={() => {
@@ -414,6 +432,7 @@ function Chat({
           <RefreshCw size={15} />
         </button>
         <button
+          disabled={working}
           onClick={() =>
             void act(async () => {
               const link = new URL(location.href);
@@ -432,6 +451,7 @@ function Chat({
         </button>
         {state && !state.collaborative && (
           <button
+            disabled={working}
             onClick={() =>
               void act(async () =>
                 setFiles(files ? undefined : await session.allArtifacts()),
@@ -471,6 +491,7 @@ function Chat({
             : files.map((f) => (
                 <button
                   key={f.id}
+                  disabled={working}
                   onClick={() =>
                     void act(async () => {
                       const file = await session.download(f.fileId);
@@ -591,6 +612,7 @@ function Chat({
                     <summary>
                       <Terminal size={15} />
                       {tool.name}
+                      {tool.deviceId && <small>设备 · {tool.deviceId}</small>}
                       <small>{labels[tool.toolRecovery?.state ?? tool.status] ?? tool.status}</small>
                       <ChevronDown size={14} />
                     </summary>
@@ -608,6 +630,9 @@ function Chat({
                 .map((i) => (
                   <div className="approval" key={i.interactionId}>
                     <strong>允许执行 {i.name} 吗？</strong>
+                    {i.deviceId && (
+                      <p>此操作将在设备 {i.deviceId} 的工作区执行，结果会保存到云端会话。</p>
+                    )}
                     {i.name === "device_read_file" && (
                       <p>
                         批准后，{device?.name ?? "已配对的设备"}{" "}

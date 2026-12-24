@@ -1,23 +1,25 @@
 # 0.1.0 接入范围与恢复边界
 
+参见[集成指南](agents.md)。以下列出自建 Runtime 的适配范围。Cloud Agents 固定采用 Pi，个人设备可在授权范围内处理指定会话的模型或文件工具步骤。
+
 ## 执行协议
 
-`saa.v1` 用 JSON 传输，可从 `protocol/openapi.json` 和 `protocol/schema.json` 查看接口。在发行包中两份契约位于根目录。Session 内的主 Thread 默认排队，独立 Thread 允许并行。控制和提交共享 Thread 中的请求号，重复提交必须保留主体、目标和载荷。服务端按提交记录生成可回放事件。SSE 预览允许丢弃。
+`agentrt.v1` 用 JSON 传输，可从 `protocol/openapi.json` 和 `protocol/schema.json` 查看接口。在发行包中两份契约位于根目录。Session 内的主 Thread 默认排队，独立 Thread 允许并行。控制和提交共享 Thread 中的请求号，重复提交必须保留主体、目标和载荷。服务端按提交记录生成可回放事件。SSE 预览允许丢弃。
 
 | 组件 | 实现与验证范围 | 使用边界 |
 | --- | --- | --- |
 | Spring AI 2.1.0 | 独立 JVM 使用原生 ChatModel、ToolCallback、ToolResponseMessage 接收和恢复。同步与流式路径均覆盖。测试包含原 JVM 退出、远端回执丢失和替换 JVM 继续 | 需要由适配器掌握单轮推理与提交点。使用特殊 Provider 结构时应先补序列化与回放样本 |
-| Spring Boot Starter | 按配置注入 AgentClient 与 Worker，支持应用内注册工具。DurableTurnAdvisor 将简单文本调用转交已有会话 | Advisor 覆盖同步文本终结调用，要求显式 Session 及请求号。已有应用自行运行的循环不会自动得到内部检查点 |
+| Spring Boot Starter | 仅对指定的 ChatClient Bean 添加 DurableTurnAdvisor，支持同步、流式消费和具名工具 | 单条用户文本，要求显式 Session 及请求号。已有应用自行运行的循环不会自动得到内部检查点 |
 | TypeScript Harness | 独立 OpenAI 兼容请求、流式归并、工具匹配、检查点还原与重试。和 Java 使用相同协议 | 两种 Harness 的原生消息格式不同，接管必须符合原 Harness 和状态格式 |
-| AgentScope Java 2.1.0-SNAPSHOT | `agentscope,managed-worker` 构建独立 JVM Worker。使用真实 OpenAI 客户端和本地模型服务验证平台审批、重启与回执查证 | 需要平台使用的本地快照，模型连接仅支持 OpenAI Chat Completions |
-| AgentScope Java 2.1.0-beta2 | Maven 的 `agentscope` profile 引入可选适配器。用真实消息类型与受控 Model 验证工具调用、结果和模型继续 | 自定义 Adapter 必须持有模型步骤。未验证任意 ReAct 实现中途注入，未提供旧存储的直接导入 |
-| Pi Worker | 使用 `@earendil-works/pi-coding-agent` 1.10.0 的 AgentSession、项目指引、技能、模板与原生工具。Agent 可内嵌，也可独立运行 | 宿主控制真实工具执行、重试与历史截断。禁用 SDK 自主压缩、自动重试及未授权的扩展 |
-| Codex Worker | 使用真实 `codex app-server` 的 stdio 动态工具与 `thread/resume`。以原生 Thread 记录和已提交的整批工具结果接管 | 依赖 Codex CLI 的实验接口和 rollout 格式，已按 0.177.4 适配。使用 Responses API，无法迁移未提交的内部推理和正在运行的宿主进程 |
-| Pi 委派工具 | 扩展注册委派工具，用受控扩展宿主验证发起与重开 | 管理被委派的任务。外层 Pi 自身模型步骤与本地工具由宿主负责 |
+| AgentScope Java 2.1.0-SNAPSHOT | `agentscope,managed-worker` 构建独立 JVM Worker。通过 OpenAI 客户端访问模型，可独立部署 | 需要本地快照，模型连接仅支持 OpenAI Chat Completions |
+| AgentScope Java 2.1.0-beta2 | `agentscope` profile 提供适配器与 Starter。DurableScopeAgent 受理原生 Msg，HarnessAgentAdapter 复用 Model、Toolkit 和中间件 | 自定义 Adapter 必须持有模型步骤。未验证任意 ReAct 实现中途注入，未提供旧存储的直接导入 |
+| Pi Worker | 使用 `@earendil-works/pi-coding-agent` 1.10.0 的 AgentSession、项目指引、技能、模板与原生工具。Agent 可内嵌，也可独立运行 | Runtime 跟踪工具执行、重试与独立压缩步骤。禁用 SDK 自主压缩、自动重试及未授权扩展 |
+| Codex Worker | 使用真实 `codex app-server` 的 stdio 动态工具与 `thread/resume`。以原生 Thread 记录和已提交的整批工具结果接管 | 启动时检查 Codex CLI 实验协议。新检查点绑定 CLI 构建版本。使用 Responses API，无法迁移未提交的内部推理和正在运行的宿主进程 |
+| Pi 委派工具 | 安装 Pi 扩展，使用 `/agentrt-tasks` 查回已委派任务 | 管理被委派的任务。外层 Pi 自身模型步骤与本地工具由宿主负责 |
 | Codex、Claude Agent SDK 委派工具 | stdio MCP 提供发起任务、追加请求、查询和取消。提供 Codex TOML 和 Claude 参数构造函数。MCP 真实客户端握手与委派通过 | 未在第三方完整交互产品中登录联调，不承诺恢复其原始 AgentLoop |
 | ACP | stdio 协议初始化、新建与重载、文本请求、进度、权限选择、取消。用协议客户端与 CLI、SDK接续 | 暂无独立原生 App。文件和终端执行通过显式授权的 Hands，未声明 IDE 的全部文件或终端扩展能力 |
 
-对照 [Pi 扩展接口](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/docs/extensions.md)、[Codex MCP 配置](https://developers.openai.com/codex/mcp) 和 [Claude Agent SDK MCP 配置](https://platform.claude.com/docs/en/agent-sdk/mcp)。外层宿主可使用 `saa_start`、`saa_follow_up`、`saa_status` 和 `saa_cancel` 管理委派任务。
+对照 [Pi 扩展接口](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/docs/extensions.md)、[Codex MCP 配置](https://developers.openai.com/codex/mcp) 和 [Claude Agent SDK MCP 配置](https://platform.claude.com/docs/en/agent-sdk/mcp)。外层宿主可使用 `agentrt_start`、`agentrt_follow_up`、`agentrt_status` 和 `agentrt_cancel` 管理委派任务。
 
 ## 哪些动作可以自动续接
 
@@ -51,7 +53,7 @@
 | Codex MCP | L1，发起、追问、查状态、取消 | L2–L4 的 Codex 进程和内部步骤 |
 | Claude Agent SDK MCP | L1，按任务号重连 | L2–L4 的宿主会话、模型与工具 |
 | Spring AI ChatClient | L3，Advisor 链保留工具意图。Runtime 受理后才准许执行 | 其他 Advisor 自行产生的外部副作用 |
-| AgentScope HarnessAgent | L3，`agentscope-harness` 和 `SAA_WORKSPACE` 启动原生输入准备，中间件处理后的消息在模型边界冻结。执行日志由 Runtime 持有，准备输入时关闭工作区的本地 Thread Journal，避免接管时争用写锁。并行工具按原顺序回填，向 Chat Completions 发送的每条工具消息只对应一个 callId | 禁止本地工具，未保存任意中间件的内存和 Java 调用栈 |
+| AgentScope HarnessAgent | L3，`agentscope-harness` 和 `AGENTRT_WORKSPACE` 启动原生输入准备，中间件处理后的消息在模型边界冻结。执行日志由 Runtime 持有，准备输入时关闭工作区的本地 Thread Journal，避免接管时争用写锁。并行工具按原顺序回填，向 Chat Completions 发送的每条工具消息只对应一个 callId | 仅运行显式绑定的工具。未保存任意中间件的内存和 Java 调用栈 |
 | 显式 Handler | L4 仅覆盖声明的检查点、应用状态和操作 | 未登记的外部调用 |
 
 L2 代表重开原生会话并按能力重试任务。L3 增加模型或工具边界控制。L4 要求可恢复执行步骤及业务状态。第三方宿主扩展的验证范围限于委派协议，宿主内部行为仍需逐版本验证。

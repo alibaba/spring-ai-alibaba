@@ -3,6 +3,9 @@
 Use `AgentConnection.local(endpoint, () -> token)` for a local App Server and `AgentConnection.cloud(serviceClient)` for a Cloud Agents workspace. Both support `createSession`, `open`, `submit`, `findTurn`, `snapshot`, `events`, `approve`, `steer` and `cancel`. Submission returns a Turn ID. Snapshots and event pages preserve native service fields.
 
 ```java
+import com.alibaba.agentrt.client.AgentConnection;
+
+var connection = AgentConnection.local(endpoint, () -> System.getenv("AGENTRT_TOKEN"));
 var session = connection.open(sessionId);
 var turnId = session.submit(requestId, input);
 var snapshot = session.snapshot();
@@ -14,7 +17,7 @@ Use `ServiceClient.managedSessions()` to access Managed Agents. The platform ass
 
 Java 17 client for the public Agent Service API. The module depends on the Runtime client and Jackson.
 it does not depend on Spring, Harness, or the Service server modules. Maven
-coordinates are `io.ma.managed:managed-agents-client`; select the Java revision
+coordinates are `com.alibaba.agentrt:agent-sdk`; select the Java revision
 in the Service release manifest. Local artifacts and release packaging do not
 confirm publication to a Maven repository.
 
@@ -25,8 +28,8 @@ mvn -T1 -pl sdk/agent/java -am install
 ```
 
 ```java
+import com.alibaba.agentrt.client.ServiceClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.ma.managed.client.ServiceClient;
 import java.util.Set;
 
 var mapper = new ObjectMapper();
@@ -85,9 +88,37 @@ Repeated initialization preserves the existing Agent. Each new session loads the
 
 ### Personal devices
 
+Sign in as the owner of an idle private root session. Start the paired CLI with `agentrt device run DEVICE --session SESSION`. Add `--allow-write` for create-only text files or `--inference` to offer compatible Pi model steps. Inspect the device, model endpoint, supported tools and blockers returned by `placement()` before confirming.
+
+```java
+var connection = AgentConnection.cloud(service);
+var session = connection.open(sessionId);
+var reviewed = session.placement();
+var changes = JsonNodeFactory.instance.objectNode();
+changes.putObject("tools").put("read_file", deviceId);
+var placement = session.configurePlacement(reviewed, changes, "placement-1");
+session.submit("task-1", question, placement.required("revision").asLong());
+```
+
+The caller can set `harnessDevice` independently or clear a placement with JSON null. The cloud owns the execution journal and validates every device result. Device file operations require approval. Review the target path and text before sharing data with the device or returning content to the cloud.
+
+For the dedicated read-only route, use the pairing flow below.
+
 Use `resources.devices()` in your personal namespace and pass the selected `deviceId` in the JSON body of `managedSessions().create`. Omit it to keep all tools hosted. A paired CLI handles approved `device_read_file` calls for that session. Inference and other tools stay on the platform. Each approval sends the selected text file to the platform and model.
 
 `resources.pairDevice(name)` returns an ID and a one-time credential for a device client. Keep the credential out of logs. If the response is lost, inspect the device list and revoke the unused registration before pairing again. `resources.revokeDevice(id)` invalidates the credential and denies outstanding reads. Previously submitted results remain in the session.
+
+### Reviewed context transfer
+
+Use separate source and destination `AgentConnection` instances. Show the full export to the user. Pass the digest they confirmed to the destination.
+
+```java
+var preview = source.open(sessionId).exportContext();
+String confirmed = reviewWithUser(preview);
+var imported = destination.importSession(preview, confirmed, agentId, requestId);
+```
+
+The client checks the digest before creating a new private session. Importing selected completed exchanges starts no inference or tools. An existing empty session can receive `importContext(preview, confirmed, requestId)`. Source leases, approvals, credentials and native checkpoints stay at the source.
 
 ## Shared sessions
 

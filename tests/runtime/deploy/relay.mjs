@@ -15,9 +15,9 @@ test("RocketMQ 5 sends a hint for an admitted turn and wakes a second consumer",
         mode,
       ],
       {
-        SAA_URL: s.server.url,
-        SAA_RELAY_TOKEN: s.tokens.relay,
-        SAA_ROCKETMQ_TLS: "false",
+        AGENTRT_URL: s.server.url,
+        AGENTRT_RELAY_TOKEN: s.tokens.relay,
+        AGENTRT_ROCKETMQ_TLS: "false",
       },
     );
   const consumer = relay("consume");
@@ -29,9 +29,9 @@ test("RocketMQ 5 sends a hint for an admitted turn and wakes a second consumer",
   const id = publisher.logs.match(/Published ([a-f0-9-]+)/)[1];
   await until(() => consumer.logs.includes("Wake confirmed " + id), 35000);
   assert.equal((await s.rpc("relay", "admin", "poll", {})).items.length, 0);
-  const broker = process.env.SAA_TEST_BROKER;
+  const broker = process.env.AGENTRT_TEST_BROKER;
   if (!broker) return;
-  assert.match(broker, /^saa-rocket-\d+-broker$/);
+  assert.match(broker, /^agentrt-rocket-\d+-broker$/);
   // Stop only the broker created by this isolated test. The durable queue remains usable.
   execFileSync("docker", ["stop", "-t", "2", broker]);
   const next = await s.user().createSession();

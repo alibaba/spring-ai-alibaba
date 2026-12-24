@@ -2,10 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import {
-  ManagedAgentClient,
-  ManagedSession,
-} from "../sdk/agent/typescript/dist/index.js";
+import { ManagedAgentClient, ManagedSession } from "@agentrt/agent-sdk";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const baseline = JSON.parse(read("./managed-contract.json"));
 const src = "../cloud-agents/";
@@ -15,7 +12,7 @@ const folder =
 const controller = read(folder + "ManagedSessionController.java");
 const service = read(folder + "ManagedSessions.java");
 const sdk = read(
-  "../sdk/agent/java/src/main/java/io/ma/managed/client/ManagedSessionClient.java",
+  "../sdk/agent/java/src/main/java/com/alibaba/agentrt/client/ManagedSessionClient.java",
 );
 test("managed session routes and SDK entry points retain the published baseline", () => {
   const paths = [

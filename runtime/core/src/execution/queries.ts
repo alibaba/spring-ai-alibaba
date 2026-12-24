@@ -1,6 +1,6 @@
 import { operationViews } from "./operations.js";
 import { readTurn, readCall, readCalls } from "./store.js";
-import { id, type Data } from "@saa/protocol";
+import { id, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { cursor, parseCursor } from "../shared/cursors.js";
 import { hash, allow, bound } from "../shared/records.js";
@@ -43,36 +43,53 @@ export async function pending(c: Context) {
   allow(p.platform && c.session.owner === p.subject && c.session.grant);
   const activeTurns = (
     await tx.rows(
-      "SELECT turn_id FROM saa_turns WHERE tenant=? AND sid=? AND active=1 ORDER BY ordinal",
+      "SELECT turn_id FROM agentrt_turns WHERE tenant=? AND sid=? AND active=1 ORDER BY ordinal",
       ...sk,
     )
   ).map((row) => row.turn_id);
   const active = activeTurns.length > 0;
-  const callbacks =
-    active && c.permit() === "active"
-      ? await tx.rows(
-          "SELECT payload FROM saa_calls WHERE tenant=? AND sid=? AND route='callback' AND status='pending' ORDER BY exec_id LIMIT 64",
-          ...sk,
-        )
-      : [];
+  const callbacks: Data[] = [], cancellationChecks: Data[] = [];
+  if (active) {
+    const runnable = c.permit() === "active";
+    for (const row of await tx.rows(
+      "SELECT payload FROM agentrt_calls WHERE tenant=? AND sid=? AND route='callback' AND status='pending' ORDER BY exec_id LIMIT 64",
+      ...sk,
+    )) {
+      const call: Call = JSON.parse(row.payload);
+      if (runnable) callbacks.push({ ...publicCall(call), args: call.args });
+      // A revoked principal must never receive arguments or a callback handle.
+      if (call.cancel)
+        cancellationChecks.push({ turnId: call.turnId, executionId: call.executionId });
+    }
+  }
   return {
     active,
     activeTurns,
-    callbacks: callbacks.map((row) => {
-      const call: Call = JSON.parse(row.payload);
-      return { ...publicCall(call), args: call.args };
-    }),
+    callbacks,
+    ...(cancellationChecks.length && { cancellationChecks }),
   };
 }
 
 export async function usage(c: Context, scope?: string, d: Data = {}) {
+  // Only a signed platform request can aggregate its delegated Turn tree.
+  const family = !!c.actor.platform && d.includeChildren === true;
   const args: string[] = [...c.sk];
   let filter = "t.tenant=? AND t.sid=?";
+  if (family) {
+    const root = d.turnId === undefined ? undefined : id(d.turnId, "turnId");
+    filter = "t.tenant=? AND ((t.sid=?" + (root ? " AND t.turn_id=?" : "") +
+      ") OR EXISTS (SELECT 1 FROM agentrt_task_members m WHERE m.tenant=t.tenant AND m.sid=t.sid AND m.turn_id=t.turn_id AND m.root_sid=?" +
+      (root ? " AND m.root_turn=?" : "") + "))";
+    if (root) args.push(root);
+    args.push(c.sid);
+    if (root) args.push(root);
+  }
   for (const [key, column] of [
     ["threadId", "t.tid"],
     ["turnId", "t.turn_id"],
     ["runId", "a.run_id"],
   ] as const) {
+    if (family && key === "turnId") continue;
     const value = key === "threadId" ? scope : d[key];
     if (value !== undefined) {
       filter += " AND " + column + "=?";
@@ -82,9 +99,9 @@ export async function usage(c: Context, scope?: string, d: Data = {}) {
   const rows = await c.tx.rows(
     `SELECT o.kind,COUNT(DISTINCT o.op_id) AS logical,COUNT(a.attempt_id) AS attempts,COUNT(m.attempt_id) AS metered,
  SUM(m.input_tokens) AS inputs,SUM(m.output_tokens) AS outputs,SUM(m.cost_micros) AS cost,COUNT(m.cost_micros) AS priced
- FROM saa_turns t JOIN saa_operations o ON t.tenant=o.tenant AND t.sid=o.sid AND t.turn_id=o.turn_id
- LEFT JOIN saa_attempts a ON o.tenant=a.tenant AND o.sid=a.sid AND o.turn_id=a.turn_id AND o.op_id=a.op_id
- LEFT JOIN saa_metering m ON m.tenant=a.tenant AND m.sid=a.sid AND m.attempt_id=a.attempt_id WHERE ` +
+ FROM agentrt_turns t JOIN agentrt_operations o ON t.tenant=o.tenant AND t.sid=o.sid AND t.turn_id=o.turn_id
+ LEFT JOIN agentrt_attempts a ON o.tenant=a.tenant AND o.sid=a.sid AND o.turn_id=a.turn_id AND o.op_id=a.op_id
+ LEFT JOIN agentrt_metering m ON m.tenant=a.tenant AND m.sid=a.sid AND m.attempt_id=a.attempt_id WHERE ` +
       filter +
       " GROUP BY o.kind",
     ...args,
@@ -97,9 +114,9 @@ export async function usage(c: Context, scope?: string, d: Data = {}) {
   const tools = (field: string) =>
     total(["tool", "delegate", "activity"], field);
   const turns = await c.tx.one(
-    "SELECT COUNT(DISTINCT t.turn_id) AS n FROM saa_turns t " +
+    "SELECT COUNT(DISTINCT t.turn_id) AS n FROM agentrt_turns t " +
       (d.runId !== undefined
-        ? "JOIN saa_attempts a ON t.tenant=a.tenant AND t.sid=a.sid AND t.turn_id=a.turn_id "
+        ? "JOIN agentrt_attempts a ON t.tenant=a.tenant AND t.sid=a.sid AND t.turn_id=a.turn_id "
         : "") +
       "WHERE " +
       filter,
@@ -135,7 +152,7 @@ export async function turnView(
   }));
   const steps = graph
     ? await tx.rows(
-        "SELECT run_id,seq,kind FROM saa_steps WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq",
+        "SELECT run_id,seq,kind FROM agentrt_steps WHERE tenant=? AND sid=? AND turn_id=? ORDER BY seq",
         ...sk,
         t.turnId,
       )
@@ -172,7 +189,7 @@ async function listTurns(c: Context, scope?: string) {
   const args = scope ? [...sk, scope] : sk;
   const turns: Turn[] = (
     await tx.rows(
-      "SELECT payload FROM saa_turns WHERE tenant=? AND sid=?" +
+      "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=?" +
         filter +
         " ORDER BY ordinal",
       ...args,
@@ -194,7 +211,7 @@ export async function executionView(
   const tools: Data[] = [],
     interactions: Data[] = [];
   for (const row of await tx.rows(
-    "SELECT payload FROM saa_calls WHERE tenant=? AND sid=?",
+    "SELECT payload FROM agentrt_calls WHERE tenant=? AND sid=?",
     ...sk,
   )) {
     const x: Call = JSON.parse(row.payload);
@@ -215,13 +232,11 @@ export async function executionView(
       ? turns.flatMap((t) =>
           ["queued", "running", "waiting", "paused"].includes(t.status)
             ? t.controls
-                .filter(
-                  (ctrl) =>
-                    !ctrl.sourceTurnId &&
-                    ["steer", "inject"].includes(ctrl.action),
-                )
-                .map(({ subject, input, requestId }) => ({
+                .filter((ctrl) => ["steer","inject"].includes(ctrl.action))
+                .map(({ subject, input, requestId, action, sourceTurnId }) => ({
                   turnId: t.turnId,
+                  action,
+                  ...(sourceTurnId && {sourceTurnId}),
                   subject,
                   input,
                   requestId,
@@ -245,7 +260,7 @@ export async function runs(c: Context, d: Data, scope?: string) {
     ? parseCursor(d.cursor, c.tenant, c.sid, filter, "runs")
     : 0;
   const rows = await c.tx.rows(
-    "SELECT ordinal,payload FROM saa_turns WHERE tenant=? AND sid=? AND ordinal>?" +
+    "SELECT ordinal,payload FROM agentrt_turns WHERE tenant=? AND sid=? AND ordinal>?" +
       (scope ? " AND tid=?" : "") +
       (status ? " AND status=?" : "") +
       " ORDER BY ordinal LIMIT ?",
@@ -282,7 +297,7 @@ export async function jobs(c: Context, d: Data) {
     ? parseCursor(d.cursor, c.tenant, c.sid, scope, "runs")
     : 0;
   const rows = await c.tx.rows(
-    `SELECT t.ordinal,t.payload,j.exec_id,j.mode,j.parent_id FROM saa_jobs j JOIN saa_turns t ON t.tenant=j.tenant AND t.sid=j.sid AND t.turn_id=j.turn_id
+    `SELECT t.ordinal,t.payload,j.exec_id,j.mode,j.parent_id FROM agentrt_jobs j JOIN agentrt_turns t ON t.tenant=j.tenant AND t.sid=j.sid AND t.turn_id=j.turn_id
  WHERE j.tenant=? AND j.sid=?` +
       filter +
       " AND t.ordinal>? ORDER BY t.ordinal LIMIT ?",

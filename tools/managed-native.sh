@@ -17,11 +17,11 @@ case "${1:-}" in
         shift
         entry="$PWD/clients/$client/dist/index.js"
         cd - >/dev/null
-        SAA_MODE=cloud exec node "$entry" "$@" ;;
+        AGENTRT_MODE=cloud exec node "$entry" "$@" ;;
     test-bundle)
         bundle=$(cd "${2:?Supply a running distribution directory}" && pwd)
-        export SAA_TEST_BUNDLE="$bundle" SAA_TEST_JAVA_CP="$bundle/java/*"
-        unset SAA_TEST_RESTART SAA_TEST_TEAM_FAULTS
+        export AGENTRT_TEST_BUNDLE="$bundle" AGENTRT_TEST_JAVA_CP="$bundle/java/*"
+        unset AGENTRT_TEST_RESTART AGENTRT_TEST_TEAM_FAULTS
         exec node --env-file="$bundle/local/.env" tests/e2e/personal-management.mjs --team-only ;;
     release)
         target=${2:?Specify a new distribution directory}
@@ -34,6 +34,22 @@ case "${1:-}" in
         "$base/tools/managed-native.sh" test-clients
         "$base/tools/managed-native.sh" bundle "$target"
         python3 "$target/run.py" verify ;;
+    check-pi-config)
+        if [[ ${2:-} == --stdin ]]; then
+            exec node cloud-agents/scripts/check-pi-config.mjs
+        fi
+        cloud-agents/scripts/native-local.sh config --format json | node cloud-agents/scripts/check-pi-config.mjs ;;
+    drain-status)
+        if [[ ${2:-} == --local ]]; then
+            exec cloud-agents/scripts/native-local.sh exec -T db psql -U managed_agents -d managed_agents -X -v ON_ERROR_STOP=1 <cloud-agents/deploy/pi-drain.sql
+        fi
+        exec psql -X -v ON_ERROR_STOP=1 -f cloud-agents/deploy/pi-drain.sql ;;
+    check-pi)
+        exec node cloud-agents/scripts/check-pi.mjs ;;
+    test-pi-live)
+        AGENTRT_TEST_QWEN=1 exec node tests/runtime/managed-gateway.mjs ;;
+    test-pi)
+        exec node tests/runtime/managed-gateway.mjs ;;
     test-outage)
         exec node --env-file=cloud-agents/deploy/local/.env tests/e2e/control-outage.mjs ;;
     test-devices)
@@ -96,7 +112,7 @@ case "${1:-}" in
             python3 "$sdk_check" built
         fi
         pnpm install --frozen-lockfile
-        SAA_IMAGE_PREFIX=saa-independent tools/runtime/images.sh
+        AGENTRT_IMAGE_PREFIX=agentrt-independent tools/runtime/images.sh
         exec cloud-agents/scripts/build-local-images.sh ;;
     *) exec cloud-agents/scripts/native-local.sh "$@" ;;
 esac

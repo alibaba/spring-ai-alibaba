@@ -151,14 +151,14 @@ func testPairedDM(t *testing.T, provider string) {
 // run can supply a fresh test session to exercise the real Java inbox and leases.
 func TestDurableDirectDelivery(t *testing.T) {
 	s := schedulerFixture(t)
-	sid := os.Getenv("SAA_TEST_DM_SESSION")
+	sid := os.Getenv("AGENTRT_TEST_DM_SESSION")
 	live := sid != ""
 	owner := "owner"
 	if live {
 		if _, err := uuid.Parse(sid); err != nil {
 			t.Fatal(err)
 		}
-		owner = os.Getenv("SAA_TEST_DM_USER")
+		owner = os.Getenv("AGENTRT_TEST_DM_USER")
 		if owner == "" {
 			t.Fatal("missing local test owner")
 		}
@@ -237,7 +237,7 @@ func TestDurableDirectDelivery(t *testing.T) {
 			t.Error("unexpected action", cmd.Operation)
 		}
 		if live {
-			call := exec.CommandContext(r.Context(), "docker", "exec", "-i", "saa-native-agent-service-1", "sh", "-c", `curl -fsS -H "Content-Type: application/json" -H "X-Managed-Agents-Internal-Token: $MANAGED_AGENTS_INTERNAL_TOKEN" --data-binary @- http://127.0.0.1:8084/internal/platform/sessions/channel`)
+			call := exec.CommandContext(r.Context(), "docker", "exec", "-i", "agentrt-native-agent-service-1", "sh", "-c", `curl -fsS -H "Content-Type: application/json" -H "X-Managed-Agents-Internal-Token: $MANAGED_AGENTS_INTERNAL_TOKEN" --data-binary @- http://127.0.0.1:8084/internal/platform/sessions/channel`)
 			call.Stdin = bytes.NewReader(data)
 			out, err := call.Output()
 			if err != nil {

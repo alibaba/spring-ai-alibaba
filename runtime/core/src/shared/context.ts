@@ -1,10 +1,12 @@
 import {
   id,
   type Data,
+  type Definition,
+  type Work,
   type Principal,
   type Role,
   type EventRecord,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import {
   uuid,
   hash,
@@ -15,10 +17,20 @@ import {
   type Session,
 } from "./records.js";
 import { cursor } from "./cursors.js";
-import type { Transaction } from "@saa/storage";
+import type { Transaction } from "@agentrt/storage";
 
+// Installed at the composition root. A device can return a model decision,
+// never a replacement for the service's checkpoint or its authorization.
+export interface DeviceAdapter {
+  version: string;
+  validate(checkpoint: Data, definition: Definition): void;
+  project(work: Work): Work;
+  accept(work: Work, change: Data): Data;
+}
 // The host wires the session projection into the same transaction as the execution.
 export interface RuntimeTransaction extends Transaction {
+  deviceAdapters?: ReadonlyMap<string, DeviceAdapter>;
+  leaseMs?: number;
   changedSession?: { tenant: string; sid: string };
   project(context: Context, event: EventRecord): Promise<void>;
 }
@@ -44,7 +56,7 @@ export class Context {
   static async open(tx: RuntimeTransaction, actor: Principal, sid: string) {
     const row = found(
       await tx.one(
-        "SELECT * FROM saa_sessions WHERE tenant=? AND sid=?" +
+        "SELECT * FROM agentrt_sessions WHERE tenant=? AND sid=?" +
           (tx.pg && !tx.readOnly ? " FOR UPDATE" : ""),
         actor.tenant,
         id(sid, "sessionId"),
@@ -62,7 +74,7 @@ export class Context {
     if (actor.kind === "user") {
       const member = found(
         await tx.one(
-          "SELECT role FROM saa_members WHERE tenant=? AND sid=? AND subject=?",
+          "SELECT role FROM agentrt_members WHERE tenant=? AND sid=? AND subject=?",
           actor.tenant,
           sid,
           actor.subject,
@@ -91,8 +103,8 @@ export class Context {
   }
   async canRun(subject: string) {
     return !!(await this.tx.one(
-      `SELECT 1 FROM saa_members m WHERE tenant=? AND sid=? AND subject=? AND role IN ('owner','editor')
-    AND NOT EXISTS(SELECT 1 FROM saa_restrictions r WHERE r.tenant=m.tenant AND r.subject=m.subject AND r.disabled=1)`,
+      `SELECT 1 FROM agentrt_members m WHERE tenant=? AND sid=? AND subject=? AND role IN ('owner','editor')
+    AND NOT EXISTS(SELECT 1 FROM agentrt_restrictions r WHERE r.tenant=m.tenant AND r.subject=m.subject AND r.disabled=1)`,
       ...this.sk,
       subject,
     ));
@@ -116,7 +128,7 @@ export class Context {
       threadId,
     };
     await this.tx.exec(
-      "INSERT INTO saa_events(tenant,sid,seq,tid,turn_id,payload) VALUES(?,?,?,?,?,?)",
+      "INSERT INTO agentrt_events(tenant,sid,seq,tid,turn_id,payload) VALUES(?,?,?,?,?,?)",
       ...this.sk,
       seq,
       threadId ?? null,
@@ -124,7 +136,7 @@ export class Context {
       JSON.stringify(event),
     );
     await this.tx.exec(
-      "UPDATE saa_sessions SET seq=?,payload=? WHERE tenant=? AND sid=?",
+      "UPDATE agentrt_sessions SET seq=?,payload=? WHERE tenant=? AND sid=?",
       seq,
       JSON.stringify(this.session),
       ...this.sk,
@@ -160,7 +172,7 @@ export class Context {
         executionId: data.executionId,
       };
       await this.tx.exec(
-        "INSERT INTO saa_outbox(tenant,sid,message_id,available,body) VALUES(?,?,?,?,?)",
+        "INSERT INTO agentrt_outbox(tenant,sid,message_id,available,body) VALUES(?,?,?,?,?)",
         ...this.sk,
         messageId,
         data.wakeAt ?? data.retryAt ?? this.now,
@@ -178,7 +190,7 @@ export class Context {
     id(rid, "requestId");
     const digest = hash(data);
     const old = await this.tx.one(
-      "SELECT * FROM saa_receipts WHERE tenant=? AND sid=? AND scope=? AND rid=?",
+      "SELECT * FROM agentrt_receipts WHERE tenant=? AND sid=? AND scope=? AND rid=?",
       ...this.sk,
       scope,
       rid,
@@ -192,7 +204,7 @@ export class Context {
     }
     const result = await action();
     await this.tx.exec(
-      "INSERT INTO saa_receipts(tenant,sid,scope,rid,subject,digest,response) VALUES(?,?,?,?,?,?,?)",
+      "INSERT INTO agentrt_receipts(tenant,sid,scope,rid,subject,digest,response) VALUES(?,?,?,?,?,?,?)",
       ...this.sk,
       scope,
       rid,
@@ -206,7 +218,7 @@ export class Context {
     return JSON.parse(
       found(
         await this.tx.one(
-          "SELECT payload FROM saa_threads WHERE tenant=? AND sid=? AND tid=?",
+          "SELECT payload FROM agentrt_threads WHERE tenant=? AND sid=? AND tid=?",
           ...this.sk,
           id(tid),
         ),
@@ -217,7 +229,7 @@ export class Context {
     if (create)
       conflict(
         await this.tx.exec(
-          "INSERT INTO saa_threads(tenant,sid,tid,payload) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+          "INSERT INTO agentrt_threads(tenant,sid,tid,payload) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
           ...this.sk,
           th.threadId,
           JSON.stringify(th),
@@ -226,7 +238,7 @@ export class Context {
       );
     else
       await this.tx.exec(
-        "UPDATE saa_threads SET payload=? WHERE tenant=? AND sid=? AND tid=?",
+        "UPDATE agentrt_threads SET payload=? WHERE tenant=? AND sid=? AND tid=?",
         JSON.stringify(th),
         ...this.sk,
         th.threadId,

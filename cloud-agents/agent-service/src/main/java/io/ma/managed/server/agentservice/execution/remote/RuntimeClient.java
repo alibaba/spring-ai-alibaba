@@ -35,7 +35,7 @@ import java.util.Map;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-/** Private saa.v1 transport. No end-user or worker credential crosses the boundary. */
+/** Private agentrt.v1 transport. No end-user or worker credential crosses the boundary. */
 public final class RuntimeClient {
     private final HttpClient http =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -92,7 +92,7 @@ public final class RuntimeClient {
     public JsonNode call(ManagedProfile profile, String op, Object arguments) {
         var data = (ObjectNode) DurableJson.value(arguments).deepCopy();
         data.put("sessionId", profile.session().key().sessionId());
-        var envelope = DurableJson.value(Map.of("version", "saa.v1", "data", data));
+        var envelope = DurableJson.value(Map.of("version", "agentrt.v1", "data", data));
         byte[] bytes = envelope.toString().getBytes(StandardCharsets.UTF_8);
         var request =
                 HttpRequest.newBuilder(address.resolve("/v1/session/" + op))
@@ -122,7 +122,7 @@ public final class RuntimeClient {
                 if (responseBytes.length > 16 * 1024 * 1024)
                     throw new IOException("Response too large");
                 var result = DurableJson.parse(new String(responseBytes, StandardCharsets.UTF_8));
-                if (!"saa.v1".equals(result.path("version").asText())
+                if (!"agentrt.v1".equals(result.path("version").asText())
                         || !result.path("data").isObject())
                     throw new IOException("Unexpected protocol response");
                 return result.required("data");

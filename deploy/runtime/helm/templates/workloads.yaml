@@ -34,17 +34,17 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             {{- if eq $image "runtime" }}
-            - {name: config, mountPath: /run/saa, readOnly: true}
+            - {name: config, mountPath: /run/agentrt, readOnly: true}
             {{- end }}
           envFrom:
             - secretRef: {name: {{ index $root.Values.secrets $role }}}
           env:
             {{- if eq $image "runtime" }}
-            - {name: SAA_CONFIG, value: /run/saa/config.json}
-            - {name: SAA_HOST, value: "0.0.0.0"}
-            - {name: SAA_MODE, value: {{ ternary "session" "worker" (eq $role "api") | quote }}}
+            - {name: AGENTRT_CONFIG, value: /run/agentrt/config.json}
+            - {name: AGENTRT_HOST, value: "0.0.0.0"}
+            - {name: AGENTRT_MODE, value: {{ ternary "session" "worker" (eq $role "api") | quote }}}
             {{- else if eq $role "worker" }}
-            - {name: SAA_URL, value: "http://{{ $root.Release.Name }}-coordinator:8100"}
+            - {name: AGENTRT_URL, value: "http://{{ $root.Release.Name }}-coordinator:8100"}
             {{- end }}
           {{- if ne $role "worker" }}
           ports:

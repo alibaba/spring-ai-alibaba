@@ -1,5 +1,5 @@
 import { closeOpen } from "./operations.js";
-import { integer, obj, content, type Data, type Json } from "@saa/protocol";
+import { integer, obj, content, type Data, type Json } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { NEVER, uuid, conflict, hash, type Thread } from "../shared/records.js";
 import {
@@ -23,10 +23,12 @@ export async function enqueue(
   maxModelCalls?: number,
   reservedId?: string,
   maxTokensPerTurn?: number,
-  options?: { handler?: string; participantOf?: Turn["participantOf"] },
+  options?: { handler?: string; participantOf?: Turn["participantOf"]; taskBudget?: Turn["taskBudget"] },
 ) {
   conflict(!c.session.closed && !th.closed, "closed");
+  const placement = th.threadId === "main" && subject === c.session.owner && !parent ? c.session.placement : undefined;
   const t: Turn = {
+    ...(placement && { placement }),
     turnId: reservedId ?? uuid(),
     messageId: uuid(),
     inputRevision: 1,
@@ -36,7 +38,7 @@ export async function enqueue(
     subject,
     input: content(input),
     business: obj(business),
-    modelWorker: th.definition.modelExecution === "worker",
+    modelWorker: !!placement?.harnessDevice || th.definition.modelExecution === "worker",
     parent,
     status: "queued",
     phase: "ready",
@@ -68,7 +70,7 @@ export async function enqueue(
   if (expiresAt !== undefined) {
     t.expiresAt = integer(expiresAt, c.now + 1, NEVER - 1);
     await c.tx.exec(
-      "INSERT INTO saa_deadlines(tenant,sid,turn_id,due) VALUES(?,?,?,?)",
+      "INSERT INTO agentrt_deadlines(tenant,sid,turn_id,due) VALUES(?,?,?,?)",
       ...c.sk,
       t.turnId,
       t.expiresAt,
@@ -76,7 +78,7 @@ export async function enqueue(
   }
   if (t.parent)
     await c.tx.exec(
-      "INSERT INTO saa_jobs(tenant,sid,turn_id,parent_id,mode,exec_id) VALUES(?,?,?,?,?,?)",
+      "INSERT INTO agentrt_jobs(tenant,sid,turn_id,parent_id,mode,exec_id) VALUES(?,?,?,?,?,?)",
       ...c.sk,
       t.turnId,
       t.parent.turnId,
@@ -114,9 +116,9 @@ export async function finish(
     output = "A participant did not complete";
   }
   if (status !== "succeeded") await closeOpen(c, t, status);
-  if (t.expiresAt)
+  if (t.expiresAt || t.placement)
     await c.tx.exec(
-      "DELETE FROM saa_deadlines WHERE tenant=? AND sid=? AND turn_id=?",
+      "DELETE FROM agentrt_deadlines WHERE tenant=? AND sid=? AND turn_id=?",
       ...c.sk,
       t.turnId,
     );
@@ -295,7 +297,7 @@ export async function launch(c: Context, t: Turn, call: Call) {
       (x) => x.binding.route === "delegate",
     ).length;
     const active = await c.tx.rows(
-      "SELECT payload FROM saa_turns WHERE tenant=? AND sid=? AND active=1",
+      "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=? AND active=1",
       ...c.sk,
     );
     const children = active.filter(
@@ -345,7 +347,7 @@ export async function launch(c: Context, t: Turn, call: Call) {
     const existing =
       key &&
       (await c.tx.one(
-        "SELECT payload FROM saa_threads WHERE tenant=? AND sid=? AND tid=?",
+        "SELECT payload FROM agentrt_threads WHERE tenant=? AND sid=? AND tid=?",
         ...c.sk,
         tid,
       ));

@@ -1,0 +1,9 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.alibaba.agentrt</groupId><artifactId>durable-java</artifactId><version>0.1.0</version><relativePath>../../runtime/pom.xml</relativePath></parent>
+  <artifactId>agentscope-durable-starter</artifactId>
+  <dependencies>
+    <dependency><groupId>com.alibaba.agentrt</groupId><artifactId>agentscope-adapter</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-autoconfigure</artifactId><version>4.2.0</version></dependency>
+  </dependencies>
+</project>

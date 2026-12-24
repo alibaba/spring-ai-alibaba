@@ -46,12 +46,38 @@ class ApprovalVisibilityTest {
         cases.forEach(
                 (op, input) -> {
                     JsonNode full = DurableJson.value(input);
-                    JsonNode viewer = (JsonNode) ApprovalVisibility.project(op, full, () -> false);
+                    JsonNode viewer =
+                            (JsonNode) ApprovalVisibility.project(op, full, scope -> false);
                     assertFalse(viewer.toString().contains("private"));
                     assertEquals("publish", viewer.findValue("name").textValue());
                     assertEquals(Boolean.FALSE, viewer.findValue("canRespond").booleanValue());
-                    assertSame(full, ApprovalVisibility.project(op, full, () -> true));
+                    assertSame(full, ApprovalVisibility.project(op, full, scope -> true));
                     assertEquals("private", full.findValue("body").textValue());
                 });
+    }
+
+    @Test
+    void onlyWritersSeeUnappliedInputEvenWhenApproversSeeArguments() {
+        var pending = Map.of("messageId", "pending:x", "text", "draft");
+        var applied = Map.of("messageId", "message:2", "text", "committed");
+        var interaction = Map.of("call", Map.of("name", "write", "arguments", "private"));
+        var snapshot =
+                DurableJson.value(
+                        Map.of(
+                                "projection",
+                                Map.of(
+                                        "messages",
+                                                Map.of("pending:x", pending, "message:2", applied),
+                                        "interactions", Map.of("id", interaction))));
+        JsonNode approver =
+                (JsonNode) ApprovalVisibility.project("snapshot", snapshot, "approve"::equals);
+        assertFalse(approver.toString().contains("draft"));
+        assertEquals("committed", approver.at("/projection/messages/message:2/text").asText());
+        assertEquals("private", approver.at("/projection/interactions/id/call/arguments").asText());
+        JsonNode writer =
+                (JsonNode) ApprovalVisibility.project("snapshot", snapshot, "invoke"::equals);
+        assertEquals("draft", writer.at("/projection/messages/pending:x/text").asText());
+        assertFalse(writer.toString().contains("private"));
+        assertEquals(2, snapshot.at("/projection/messages").size());
     }
 }

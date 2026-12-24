@@ -19,8 +19,8 @@ test(
     const l = lab(t),
       api = await port();
     const h = l.host("node", ["clients/cli/dist/index.js", "serve"], {
-      SAA_APP_HOME: l.dir,
-      SAA_LOCAL_PORT: String(api),
+      AGENTRT_APP_HOME: l.dir,
+      AGENTRT_LOCAL_PORT: String(api),
     });
     await until(() => h.logs.includes("Runtime http"));
     const tokens = parseEnv(readFileSync(l.dir + "/local.env", "utf8"));
@@ -48,13 +48,13 @@ test(
       );
       return page;
     }
-    const first = await login(tokens.SAA_TOKEN, address(api));
+    const first = await login(tokens.AGENTRT_TOKEN, address(api));
     await first.fill("#agent", "review");
     await first.fill("#title", "Team chat");
     await first.click("#create button");
     await first.waitForSelector("#share");
     const url = first.url();
-    const session = new AgentClient(address(api), tokens.SAA_TOKEN).open(
+    const session = new AgentClient(address(api), tokens.AGENTRT_TOKEN).open(
       new URL(url).hash.slice(1),
     );
     async function grant(role) {
@@ -67,7 +67,7 @@ test(
       );
     }
     await grant("viewer");
-    const second = await login(tokens.SAA_REVIEW_TOKEN, url, true);
+    const second = await login(tokens.AGENTRT_REVIEW_TOKEN, url, true);
     await second.getByText("Team chat", { exact: true }).last().waitFor();
     assert.ok(!(await second.isVisible("#compose")));
     await first.fill("#input", "build");

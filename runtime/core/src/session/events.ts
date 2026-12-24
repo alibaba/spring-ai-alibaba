@@ -1,4 +1,4 @@
-import { check, id, content, type Data } from "@saa/protocol";
+import { check, id, content, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
 import { bound } from "../shared/records.js";
 import { cursor, parseCursor } from "../shared/cursors.js";
@@ -12,7 +12,7 @@ export async function events(c: Context, d: Data, scope?: string) {
   check(after >= c.floor, "read a new snapshot", "RESET_REQUIRED", 410);
   check(after <= c.seq, "future cursor");
   const rows = await tx.rows(
-    "SELECT payload FROM saa_events WHERE tenant=? AND sid=? AND seq>?" +
+    "SELECT payload FROM agentrt_events WHERE tenant=? AND sid=? AND seq>?" +
       (scope ? " AND (tid=? OR tid IS NULL)" : "") +
       " ORDER BY seq LIMIT ?",
     ...sk,
@@ -41,7 +41,7 @@ export async function consume(c: Context, op: string, d: Data, scope?: string) {
   const previous = Number(
     (
       await c.tx.one(
-        "SELECT position FROM saa_consumers WHERE tenant=? AND sid=? AND subject=? AND tid=? AND name=?",
+        "SELECT position FROM agentrt_consumers WHERE tenant=? AND sid=? AND subject=? AND tid=? AND name=?",
         ...keys,
       )
     )?.position ?? 0,
@@ -64,8 +64,8 @@ export async function consume(c: Context, op: string, d: Data, scope?: string) {
       409,
     );
     await c.tx.exec(
-      `INSERT INTO saa_consumers(tenant,sid,subject,tid,name,position) VALUES(?,?,?,?,?,?)
-    ON CONFLICT(tenant,sid,subject,tid,name) DO UPDATE SET position=excluded.position WHERE saa_consumers.position<excluded.position`,
+      `INSERT INTO agentrt_consumers(tenant,sid,subject,tid,name,position) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(tenant,sid,subject,tid,name) DO UPDATE SET position=excluded.position WHERE agentrt_consumers.position<excluded.position`,
       ...keys,
       next,
     );

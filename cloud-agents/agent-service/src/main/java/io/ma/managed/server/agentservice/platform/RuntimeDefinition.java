@@ -162,6 +162,8 @@ final class RuntimeDefinition {
                             .put("description", tool.schema().path("description").asText(""))
                             .put("approval", tool.permission() == ManagedProfile.Permission.ASK);
             target.set("schema", tool.schema().required("parameters"));
+            if (tool.kind() == ManagedProfile.Kind.CHILD)
+                target.withObject("/metadata").put("childTask", true);
             if (tool.kind() == ManagedProfile.Kind.MEMORY
                     || tool.kind() == ManagedProfile.Kind.CHILD
                     || tool.kind() == ManagedProfile.Kind.REVIEW) target.put("route", "callback");
@@ -171,7 +173,11 @@ final class RuntimeDefinition {
                             || tool.kind() == ManagedProfile.Kind.MCP)
                     && !binding.path("hands").asText("").isBlank()) {
                 target.put("route", "hands").put("target", binding.required("hands").asText());
-                target.putObject("metadata")
+                if (frozen.path("personalExecution").asBoolean()
+                        && tool.kind() == ManagedProfile.Kind.SANDBOX
+                        && List.of("read_file", "write_file").contains(name))
+                    target.withObject("/metadata").put("portable", true);
+                target.withObject("/metadata")
                         .put("sessionNamespace", p.session().key().namespace())
                         .put("binding", p.binding(name, "hands").digest());
             } else throw new IllegalArgumentException("No remote binding for " + name);
@@ -185,7 +191,14 @@ final class RuntimeDefinition {
             params.set("maxTokens", p.model().get("outputLimit"));
         if (params.isEmpty()) def.remove("modelOptions");
         var manifest = manifest(p);
-        def.putObject("metadata").set("resources", manifest);
+        var metadata = def.putObject("metadata");
+        metadata.set("resources", manifest);
+        if (binding.hasNonNull("harnessVersion"))
+            metadata.set("harnessVersion", binding.get("harnessVersion"));
+        if (frozen.path("personalExecution").asBoolean()
+                && !p.collaborative()
+                && !p.session().key().sessionId().startsWith("child-"))
+            metadata.put("personalExecution", true);
         if (manifest.has("skills")) def.set("skills", manifest.required("skills"));
         if (manifest.has("files")) {
             if (p.tools().containsKey(READ))

@@ -3,6 +3,9 @@
 通过 `AgentConnection.local(endpoint, () -> token)` 接入本地 App Server，或通过 `AgentConnection.cloud(serviceClient)` 接入 Cloud Agents。两种模式共用 `createSession`、`open`、`submit`、`findTurn`、`snapshot`、`events`、`approve`、`steer` 和 `cancel`。提交后统一返回 Turn ID，快照与事件页保留服务原生字段。
 
 ```java
+import com.alibaba.agentrt.client.AgentConnection;
+
+var connection = AgentConnection.local(endpoint, () -> System.getenv("AGENTRT_TOKEN"));
 var session = connection.open(sessionId);
 var turnId = session.submit(requestId, input);
 var snapshot = session.snapshot();
@@ -13,7 +16,7 @@ var snapshot = session.snapshot();
 通过 `ServiceClient.managedSessions()` 调用 Managed Agents。会话由平台分配 ID，创建时绑定 Agent 版本和环境。多个客户端可以用同一会话 ID 读取快照、订阅事件和操作任务。每个客户端都要提供自己的访问凭据，并选择会话所在的租户与命名空间。
 
 Java 17 的 Agent Service 公开 API 客户端，依赖 Runtime 客户端和 Jackson，不依赖 Spring、Harness
-或服务端模块。Maven 坐标为 `io.ma.managed:managed-agents-client`，版本选用 Service
+或服务端模块。Maven 坐标为 `com.alibaba.agentrt:agent-sdk`，版本选用 Service
 发布清单中的 Java revision。本地制品及发布打包结果不代表 Maven 仓库已经发布。
 
 在仓库根目录构建并安装：
@@ -23,8 +26,8 @@ mvn -T1 -pl sdk/agent/java -am install
 ```
 
 ```java
+import com.alibaba.agentrt.client.ServiceClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.ma.managed.client.ServiceClient;
 import java.util.Set;
 
 var mapper = new ObjectMapper();

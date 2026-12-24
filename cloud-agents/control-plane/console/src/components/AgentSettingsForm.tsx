@@ -109,7 +109,6 @@ export default function AgentSettingsForm({
   const [description, setDescription] = useState(agent.description ?? '');
   const [model, setModel] = useState(agent.model ?? '');
   const [system, setSystem] = useState(agent.workspaceBinding?.instructions ?? agent.system ?? '');
-  const [harness, setHarness] = useState(agent.harness ?? "");
   const [maxIters, setMaxIters] = useState<string>(String(agent.maxIters ?? 12));
   const [workspaceId, setWorkspaceId] = useState(agent.workspaceId ?? '');
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -133,7 +132,6 @@ export default function AgentSettingsForm({
     setDescription(agent.description ?? '');
     setModel(agent.model ?? '');
     setSystem(agent.workspaceBinding?.instructions ?? agent.system ?? '');
-    setHarness(agent.harness ?? "");
     setMaxIters(String(agent.maxIters ?? 12));
     setWorkspaceId(agent.workspaceId ?? '');
     setDefaultEnvironmentId(agent.defaultEnvironmentId ?? '');
@@ -141,7 +139,7 @@ export default function AgentSettingsForm({
     setDefaultMemoryStoreIds(agent.defaultMemoryStoreIds ?? []);
     setVersion(agent.version);
   }, [
-    agent.id, agent.version, agent.system, agent.name, agent.description, agent.model, agent.harness, agent.maxIters,
+    agent.id, agent.version, agent.system, agent.name, agent.description, agent.model, agent.maxIters,
     agent.workspaceId, agent.defaultEnvironmentId,
     agent.defaultVaultIds, agent.defaultMemoryStoreIds,
   ]);
@@ -180,7 +178,7 @@ export default function AgentSettingsForm({
     setSaving(true);
     try {
       const updated = await updateAgent(agent.id, definitionFormPatch(agent, section, {
-        name, description, model, system, harness, maxIters, workspaceId,
+        name, description, model, system, maxIters, workspaceId,
         defaultEnvironmentId, defaultVaultIds, defaultMemoryStoreIds, version,
       }));
       setVersion(updated.version);
@@ -439,19 +437,11 @@ export default function AgentSettingsForm({
           />
         </div>
 
-        <div style={S.row}>
-          <label style={S.fieldLabel} htmlFor="agent-harness">Agent Harness</label>
-          <select id="agent-harness" style={S.input} value={harness} onChange={e => setHarness(e.target.value)} disabled={readOnly}>
-            <option value="">Deployment default</option>
-            <option value="typescript">Native TypeScript</option>
-            <option value="pi">Pi</option>
-            <option value="codex">Codex (Responses API)</option>
-            <option value="spring-ai">Spring AI</option>
-            <option value="agentscope">AgentScope Java</option>
-            <option value="agentscope-harness">AgentScope Harness</option>
-          </select>
-          <p className="mt-2 text-sm text-muted-foreground">Choose a deployed worker pool. New sessions use this harness.</p>
-        </div>
+        {agent.harness && (
+          <p className="text-sm text-muted-foreground">
+            Execution engine · {agent.harness === "pi" ? "Pi" : agent.harness} {agent.harnessVersion}
+          </p>
+        )}
         <div style={S.row}>
           <label style={S.fieldLabel}>Max iterations</label>
           <input

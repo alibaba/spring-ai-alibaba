@@ -49,6 +49,12 @@ class Model(BaseHTTPRequestHandler):
             return self.send_error(404)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
+        # Chat Completions permits both strings and arrays of typed content parts.
+        for message in messages:
+            if isinstance(message.get("content"), list):
+                message["content"] = "".join(
+                    part.get("text", "") for part in message["content"] if part.get("type") == "text"
+                )
         tools = {t["function"]["name"] for t in request.get("tools", [])}
         recent = []
         for message in reversed(messages):
@@ -161,6 +167,19 @@ class Model(BaseHTTPRequestHandler):
                     {"index": 0, "id": "local-" + uuid.uuid4().hex, "type": "function",
                      "function": {"name": "memory", "arguments": json.dumps(arguments)}}]}
                 finish = "tool_calls"
+        if prompt in ("placement-read", "placement-write", "placement-cloud-write") and "read_file" in tools:
+            if tool_results:
+                answer["content"] = "Result: " + tool_results[0]
+            else:
+                name, arguments = "read_file", {"path": "transfer.txt"}
+                if prompt == "placement-cloud-write":
+                    name, arguments = "write_file", {"path": "transfer.txt", "content": "Y2xvdWQtdGVzdA=="}
+                if prompt == "placement-write":
+                    name, arguments = "write_file", {"path": "local.txt", "content": "bG9jYWw="}
+                answer = {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "file-" + uuid.uuid4().hex, "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+                finish = "tool_calls"
         if prompt in ("device-probe", "device-mixed-probe") and "device_read_file" in tools:
             # First read the platform store, then request an approved device file in this Turn.
             mixed = prompt == "device-mixed-probe"
@@ -189,15 +208,24 @@ class Model(BaseHTTPRequestHandler):
                     {"index": 0, "id": "local-" + uuid.uuid4().hex, "type": "function",
                      "function": {"name": "execute", "arguments": json.dumps(arguments)}}]}
                 finish = "tool_calls"
-        if "probe__ping" in tools and "resource-probe" in str(recent[-1]["content"]):
-            if tool_results:
-                found = "mcp-ok" in tool_results[0] and "local-skill-marker" in str(messages)
-                answer["content"] = "Skill and MCP ready" if found else "Resource check failed"
-            else:
+        if "probe__ping" in tools and prompt == "resource-probe":
+            # Pi exposes frozen Skill files through read_resource. Verify the actual
+            # publication and MCP responses in this Turn, not an earlier transcript.
+            if not tool_results and "read_resource" in tools:
+                answer = {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "skill-" + uuid.uuid4().hex, "type": "function",
+                     "function": {"name": "read_resource",
+                                  "arguments": json.dumps({"path": "skills/local-skill/SKILL.md"})}}]}
+                finish = "tool_calls"
+            elif len(tool_results) == 1 and "local-skill-marker" in tool_results[0]:
                 answer = {"role": "assistant", "tool_calls": [
                     {"index": 0, "id": "local-" + uuid.uuid4().hex, "type": "function",
                      "function": {"name": "probe__ping", "arguments": "{}"}}]}
                 finish = "tool_calls"
+            else:
+                found = (len(tool_results) == 2 and "mcp-ok" in tool_results[0]
+                         and "local-skill-marker" in tool_results[1])
+                answer["content"] = "Skill and MCP ready" if found else "Resource check failed"
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

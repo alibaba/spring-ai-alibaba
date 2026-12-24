@@ -88,6 +88,18 @@ public final class ManagedSessionController {
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
+    @PostMapping(value = "/v1/sessions/{id}/device", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<String> device(
+            @PathVariable String id, @RequestBody String json, @RequestHeader HttpHeaders headers) {
+        return Mono.fromCallable(
+                        () ->
+                                DurableJson.value(
+                                                sessions.device(
+                                                        id, headers, DurableJson.parse(json)))
+                                        .toString())
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
     @PostMapping(value = "/v1/sessions/{id}/requests", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<String> request(
             @PathVariable String id, @RequestBody String json, @RequestHeader HttpHeaders headers) {

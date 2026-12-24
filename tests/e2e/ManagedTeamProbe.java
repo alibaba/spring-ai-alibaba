@@ -10,14 +10,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import io.ma.managed.client.ServiceClient;
+import com.alibaba.agentrt.client.ServiceClient;
 
 public class ManagedTeamProbe {
     public static void main(String[] args) throws Exception {
-        var client = ServiceClient.builder(System.getenv("SAA_URL"))
-                .apiToken(System.getenv("SAA_TOKEN"))
-                .tenant(System.getenv("SAA_TENANT"))
-                .namespace(System.getenv("SAA_NAMESPACE"))
+        var client = ServiceClient.builder(System.getenv("AGENTRT_URL"))
+                .apiToken(System.getenv("AGENTRT_TOKEN"))
+                .tenant(System.getenv("AGENTRT_TENANT"))
+                .namespace(System.getenv("AGENTRT_NAMESPACE"))
                 .build().managedSessions();
         var tree=client.taskTree(args[0],args[1]);
         if (tree.required("succeeded").asInt() != 2 || tree.required("pending").asInt() != 0)

@@ -6,7 +6,7 @@ import {
   content,
   type Data,
   type Principal,
-} from "@saa/protocol";
+} from "@agentrt/protocol";
 import { Context, type RuntimeTransaction } from "../shared/context.js";
 import { NEVER, conflict, allow, hash } from "../shared/records.js";
 import { publicCall, type Call } from "./records.js";
@@ -22,9 +22,9 @@ async function next(
   lease: number,
 ) {
   const row = await tx.one(
-    `SELECT a.sid,a.exec_id FROM saa_calls a
-   JOIN saa_sessions s ON a.tenant=s.tenant AND a.sid=s.sid
-   JOIN saa_turns t ON a.tenant=t.tenant AND a.sid=t.sid AND a.turn_id=t.turn_id
+    `SELECT a.sid,a.exec_id FROM agentrt_calls a
+   JOIN agentrt_sessions s ON a.tenant=s.tenant AND a.sid=s.sid
+   JOIN agentrt_turns t ON a.tenant=t.tenant AND a.sid=t.sid AND a.turn_id=t.turn_id
    WHERE a.tenant=? AND a.route=? AND a.target=? AND a.due<=? AND t.active=1
      AND (t.status NOT IN ('paused','interrupted') OR a.status='running')
    ORDER BY a.due LIMIT 1` + (tx.pg ? " FOR UPDATE OF s SKIP LOCKED" : ""),
@@ -75,7 +75,7 @@ async function next(
   const wasDeferred = call.reason === "workspace_unavailable";
   if (call.binding.manifest) {
     const device = await tx.one(
-      "SELECT payload FROM saa_devices WHERE tenant=? AND target=? AND subject=? AND expires>?",
+      "SELECT payload FROM agentrt_devices WHERE tenant=? AND target=? AND subject=? AND expires>?",
       p.tenant,
       target,
       p.subject,
@@ -98,7 +98,13 @@ async function next(
     }
     delete call.reason;
   }
-  const action = call.cancel ? "cancel" : call.iteration ? "recover" : "start";
+  // A lost claim without admission cannot have started an effect. Preserve
+  // monotonically increasing iterations so a late claimant remains fenced.
+  const action = call.cancel
+    ? "cancel"
+    : call.iteration && call.deviceAdmitted !== false
+      ? "recover"
+      : "start";
   call.status = "running";
   call.owner = p.subject;
   call.leaseAction = action;
@@ -243,13 +249,15 @@ export async function hands(
   op: string,
   d: Data,
   lease: number,
+  personal = false,
 ) {
   if (op === "complete") return completeJob(tx, p, d);
   allow(p.kind === "hands" || p.kind === "connector");
   const target = id(p.target, "target");
+  allow(target.startsWith("personal:") === personal);
   if (op === "heartbeat") {
     await tx.exec(
-      `INSERT INTO saa_devices(tenant,target,subject,expires,payload) VALUES(?,?,?,?,?)
+      `INSERT INTO agentrt_devices(tenant,target,subject,expires,payload) VALUES(?,?,?,?,?)
    ON CONFLICT(tenant,target) DO UPDATE SET subject=excluded.subject,expires=excluded.expires,payload=excluded.payload`,
       p.tenant,
       target,
@@ -267,7 +275,7 @@ export async function hands(
   if (
     op === "claim" &&
     (await tx.one(
-      "SELECT 1 FROM saa_drains WHERE tenant=? AND subject=?",
+      "SELECT 1 FROM agentrt_drains WHERE tenant=? AND subject=?",
       p.tenant,
       p.subject,
     ))
@@ -311,6 +319,10 @@ export async function hands(
       c.permit() === "expired" ||
       t.status === "paused" ||
       t.status === "interrupted";
+    if (personal && !denied && !deferred && call.deviceAdmitted === false) {
+      call.deviceAdmitted = true;
+      await saveCall(c, call);
+    }
     return {
       ...reply,
       admission: denied ? "denied" : deferred ? "deferred" : "allowed",
@@ -318,6 +330,8 @@ export async function hands(
   }
   return c.once("observation:" + call.executionId, d.receiptId, d, async () => {
     verify();
+    if (personal && call.deviceAdmitted === false)
+      allow(d.status === "failed" || d.status === "canceled");
     if (op === "stage") {
       const t = await readTurn(c, call.turnId);
       if (d.action === "begin") {
