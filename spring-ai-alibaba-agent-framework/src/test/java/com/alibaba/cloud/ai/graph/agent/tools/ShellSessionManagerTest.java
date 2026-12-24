@@ -1186,6 +1186,43 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void customCmdShellAcceptsNativeEncodedCommandInput() throws Exception {
+		// Custom shellCommand(List.of("cmd.exe")) cannot use the PS chcp+UTF-8 path:
+		// interactive cmd+pipe emits More? on multibyte UTF-8 after chcp 65001.
+		// Pair bare cmd with native/ANSI writers so type 测试.txt is not mojibaked.
+		Path workspace = Files.createTempDirectory("shell_session_utf8_cmd_");
+		Path target = workspace.resolve("测试.txt");
+		Files.writeString(target, "CMD_NATIVE_OK", StandardCharsets.UTF_8);
+		assertEquals(ShellSessionManager.windowsNativeIoCharset(),
+				ShellSessionManager.processIoCharset(List.of("cmd.exe")));
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.shellCommand(List.of("cmd.exe"))
+				.commandTimeout(10000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-win-cmd-input").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand("type 测试.txt", cfg);
+			assertFalse(result.isTimedOut(),
+					() -> "command should not time out, output=" + result.getOutput());
+			assertEquals(0, result.getExitCode(),
+					() -> "expected type to succeed, output=" + result.getOutput()
+							+ " (ioCharset=" + ShellSessionManager.windowsNativeIoCharset()
+							+ ", defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+			assertTrue(result.getOutput().contains("CMD_NATIVE_OK"),
+					() -> "expected file contents via native stdin charset, got: " + result.getOutput()
+							+ " (ioCharset=" + ShellSessionManager.windowsNativeIoCharset()
+							+ ", defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
 	// 你好世界 is 12 UTF-8 bytes; +1 newline = 13. With a non-UTF-8 default charset
 	// (e.g. windows-1252), String.getBytes() would count 5 and miss the truncation.
 	private static final long UTF8_HELLO_WORLD_LINE_BYTES =
@@ -1379,6 +1416,7 @@ class ShellSessionManagerTest {
 		assertEquals(List.of("echo"),
 				ShellSessionManager.statementLeadingTokens("echo ^|pwsh"));
 		// P2 cascade: wrong classification would wrap under chcp+PS and emit PS markers.
+		// Bare/caret cmd stays unwrapped (native I/O charset) with %ERRORLEVEL% markers.
 		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(caretAmpCmd));
 		assertSame(caretAmpCmd, ShellSessionManager.resolveWindowsLaunchCommand(caretAmpCmd));
 		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(caretPipeCmd));
@@ -1399,7 +1437,8 @@ class ShellSessionManagerTest {
 		assertEquals(List.of("echo", "powershell.exe"),
 				ShellSessionManager.statementLeadingTokens("echo ^^& powershell.exe -Command -"));
 
-		// Unescaped & after a caret-escaped fragment still wraps PowerShell correctly.
+		// Unescaped & after a caret-escaped fragment still injects chcp into the existing
+		// cmd /c tail — never nest-wraps or appends -Command - after the /c string.
 		List<String> mixed = Arrays.asList(
 				"cmd.exe", "/c", "echo ^&literal & powershell.exe -Command -");
 		assertTrue(ShellSessionManager.isPowerShellCommand(mixed));
@@ -1408,9 +1447,58 @@ class ShellSessionManagerTest {
 						"echo ^&literal & powershell.exe -Command -"));
 		assertTrue(ShellSessionManager.usesPowerShellCompletionMarker(mixed));
 		List<String> mixedLaunch = ShellSessionManager.resolveWindowsLaunchCommand(mixed);
-		assertNotSame(mixed, mixedLaunch);
-		assertEquals("cmd.exe", mixedLaunch.get(0));
-		assertTrue(mixedLaunch.get(4).contains("chcp 65001"));
+		assertEquals(Arrays.asList(
+				"cmd.exe",
+				"/c",
+				"chcp 65001>nul & echo ^&literal & powershell.exe -Command -"),
+				mixedLaunch);
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(mixedLaunch));
+	}
+
+	@Test
+	void resolveWindowsLaunchInjectsChcpIntoExistingCmdPowerShellWithoutNestWrap() {
+		// Regression: wrapPowerShellWithUtf8CodePage used to treat cmd.exe argv as bare
+		// PowerShell, miss -Command - nested in the /c string, append -NoLogo/-Command -,
+		// and nest another cmd /d /c chcp… — breaking interactive launch.
+		List<String> cmdHostsPs = Arrays.asList(
+				"cmd.exe", "/c", "powershell.exe -Command -");
+		List<String> injected = ShellSessionManager.resolveWindowsLaunchCommand(cmdHostsPs);
+		assertEquals(Arrays.asList(
+				"cmd.exe", "/c", "chcp 65001>nul & powershell.exe -Command -"),
+				injected);
+		assertEquals(3, injected.size());
+		assertFalse(injected.contains("-NoLogo"));
+		assertFalse(injected.contains("-NoProfile"));
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(injected));
+		assertSame(injected, ShellSessionManager.resolveWindowsLaunchCommand(injected));
+
+		// Preserve existing cmd switches (/d) and collapse multi-argv PS tails into one
+		// /c string with ArgvQuote for spaced paths.
+		List<String> multiArgv = Arrays.asList(
+				"cmd.exe",
+				"/d",
+				"/c",
+				"C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+				"-Command",
+				"-");
+		List<String> multiLaunch = ShellSessionManager.resolveWindowsLaunchCommand(multiArgv);
+		assertEquals(Arrays.asList(
+				"cmd.exe",
+				"/d",
+				"/c",
+				"chcp 65001>nul & \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command -"),
+				multiLaunch);
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(multiLaunch));
+
+		// Direct wrap on a cmd-hosted PS form must inject, not nest-wrap.
+		assertEquals(injected,
+				ShellSessionManager.wrapPowerShellWithUtf8CodePage(cmdHostsPs));
+
+		// Bare PowerShell still gets the full fresh wrapper with stdin defaults.
+		assertEquals(Arrays.asList(
+				"cmd.exe", "/d", "/v:off", "/c",
+				"chcp 65001>nul & powershell.exe -NoLogo -NoProfile -Command -"),
+				ShellSessionManager.resolveWindowsLaunchCommand(List.of("powershell.exe")));
 	}
 
 	@Test
@@ -1587,6 +1675,27 @@ class ShellSessionManagerTest {
 				"chcp 65001>nul & \"C:\\tools\\%__LC_LITERAL_PERCENT__%USERNAME%__LC_LITERAL_PERCENT__%\\powershell.exe\" "
 						+ "-NoLogo -NoProfile -Command -"),
 				wrappedPercentPath);
+	}
+
+	@Test
+	void customCmdShellUsesNativeIoCharsetWithoutChcpWrap() {
+		List<String> bareCmd = List.of("cmd.exe");
+		assertSame(bareCmd, ShellSessionManager.resolveWindowsLaunchCommand(bareCmd));
+		assertFalse(ShellSessionManager.isPowerShellCommand(bareCmd));
+		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(bareCmd));
+		assertEquals(ShellSessionManager.windowsNativeIoCharset(),
+				ShellSessionManager.processIoCharset(bareCmd));
+
+		assertEquals(StandardCharsets.UTF_8,
+				ShellSessionManager.processIoCharset(List.of("powershell.exe")));
+		assertEquals(StandardCharsets.UTF_8,
+				ShellSessionManager.processIoCharset(List.of("/bin/bash")));
+
+		// cmd wrapping PowerShell still uses UTF-8 (PS path + chcp wrap).
+		List<String> wrappedPs = Arrays.asList(
+				"cmd.exe", "/d", "/c", "chcp 65001>nul & powershell.exe -Command -");
+		assertEquals(StandardCharsets.UTF_8,
+				ShellSessionManager.processIoCharset(wrappedPs));
 	}
 
 	@Test

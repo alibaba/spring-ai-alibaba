@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -445,12 +446,28 @@ public class ShellSessionManager {
 	}
 
 	/**
-	 * Wrap a PowerShell argv under {@code cmd.exe /d /c chcp 65001>nul & …} so redirected
-	 * stdin is decoded as UTF-8. Preserves an existing stdin command selector
+	 * Ensure a PowerShell launch runs under {@code chcp 65001} so redirected stdin is
+	 * decoded as UTF-8.
+	 * <p>
+	 * Bare {@code powershell}/{@code pwsh} argv is wrapped as
+	 * {@code cmd.exe /d /c chcp 65001>nul & …}. An existing {@code cmd.exe /c}|{@code /k}
+	 * host that already launches PowerShell gets {@code chcp 65001>nul &} injected into
+	 * that tail — nest-wrapping would append {@code -Command -} after the {@code /c}
+	 * string and break interactive launch. Preserves an existing stdin command selector
 	 * ({@code -Command -}, {@code -c -}, or {@code /Command}/{@code /c} forms); otherwise
-	 * appends {@code -NoLogo -NoProfile -Command -}. Package visibility for unit tests.
+	 * bare PowerShell wraps append {@code -NoLogo -NoProfile -Command -}. Package
+	 * visibility for unit tests.
 	 */
 	static List<String> wrapPowerShellWithUtf8CodePage(List<String> command) {
+		if (command == null || command.isEmpty()) {
+			return command;
+		}
+		// Already under cmd.exe — inject into the /c|/k tail; never treat cmd argv as
+		// PowerShell switches (hasPowerShellStdinCommandMode would miss -Command nested
+		// in the /c string and append another -Command -).
+		if (detectWindowsCmd(command)) {
+			return injectUtf8CodePageIntoCmdLaunch(command);
+		}
 		List<String> psArgs = new ArrayList<>(command);
 		if (!hasPowerShellStdinCommandMode(psArgs)) {
 			if (!hasIgnoreCaseFlag(psArgs, "-nologo")) {
@@ -468,6 +485,64 @@ public class ShellSessionManager {
 		// Program Files / metacharacter / %literal% paths are covered by ArgvQuote + tests.
 		return Arrays.asList("cmd.exe", "/d", "/v:off", "/c",
 				"chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
+	}
+
+	/**
+	 * Prefix an existing {@code cmd.exe /c}|{@code /k} command tail with
+	 * {@code chcp 65001>nul &} while keeping the original cmd switches and avoiding a
+	 * nested {@code cmd /d /c …} wrapper. Package visibility for unit tests.
+	 */
+	static List<String> injectUtf8CodePageIntoCmdLaunch(List<String> command) {
+		if (!detectWindowsCmd(command)) {
+			return command;
+		}
+		int switchAt = indexOfCmdCommandSwitch(command);
+		if (switchAt < 0 || switchAt + 1 >= command.size()) {
+			return command;
+		}
+		String tail = windowsCmdCommandTail(command);
+		if (tail.isEmpty()) {
+			return command;
+		}
+		List<String> launched = new ArrayList<>(command.subList(0, switchAt + 1));
+		launched.add("chcp 65001>nul & " + tail);
+		return launched;
+	}
+
+	/**
+	 * Charset for process stdin/stdout/stderr.
+	 * <p>
+	 * PowerShell (under the CP65001 wrap) and Unix shells use UTF-8. Interactive
+	 * {@code cmd.exe} with redirected pipes does <em>not</em> reliably parse multibyte
+	 * UTF-8 after {@code chcp 65001} (cmd emits {@code More?} continuation prompts), so
+	 * custom cmd sessions keep the Windows native/ANSI encoding ({@code native.encoding}
+	 * / {@code sun.jnu.encoding}, typically GBK on CP936 systems) to match the OEM code
+	 * page cmd already uses. Package visibility for unit tests.
+	 */
+	static Charset processIoCharset(List<String> command) {
+		if (detectWindowsCmd(command) && !detectPowerShell(command)) {
+			return windowsNativeIoCharset();
+		}
+		return StandardCharsets.UTF_8;
+	}
+
+	/**
+	 * Windows ANSI/OEM charset used by bare {@code cmd.exe} for redirected pipes.
+	 * Prefers {@code native.encoding} (JDK 18+) then {@code sun.jnu.encoding}.
+	 */
+	static Charset windowsNativeIoCharset() {
+		for (String key : List.of("native.encoding", "sun.jnu.encoding")) {
+			String name = System.getProperty(key);
+			if (name != null && !name.isBlank()) {
+				try {
+					return Charset.forName(name);
+				}
+				catch (IllegalArgumentException ignored) {
+					// fall through
+				}
+			}
+		}
+		return Charset.defaultCharset();
 	}
 
 	/**
@@ -628,7 +703,11 @@ public class ShellSessionManager {
 	 * Windows launch argv after the optional UTF-8 PowerShell {@code chcp 65001} wrap.
 	 * Mirrors {@link ShellSession#resolveLaunchCommand()} when the host OS is Windows —
 	 * non-PowerShell argv (including caret-escaped cmd tails) is returned unchanged so
-	 * {@code execute()} keeps {@code %ERRORLEVEL%} markers. Package visibility for unit tests.
+	 * {@code execute()} keeps {@code %ERRORLEVEL%} markers and {@link #processIoCharset}
+	 * can pair bare cmd with the native ANSI/OEM encoding. Bare PowerShell is nest-wrapped
+	 * under a fresh {@code cmd /d /c}; PowerShell already hosted by {@code cmd /c}|{@code /k}
+	 * gets {@code chcp} injected into that tail instead. Package visibility for unit
+	 * tests.
 	 */
 	static List<String> resolveWindowsLaunchCommand(List<String> command) {
 		if (!isPowerShellCommand(command) || isUtf8CodePageConfigured(command)) {
@@ -704,13 +783,7 @@ public class ShellSessionManager {
 		if (!detectWindowsCmd(command) || command.size() < 2) {
 			return "";
 		}
-		int switchAt = -1;
-		for (int i = 1; i < command.size(); i++) {
-			if (isCmdCommandSwitch(command.get(i))) {
-				switchAt = i;
-				break;
-			}
-		}
+		int switchAt = indexOfCmdCommandSwitch(command);
 		if (switchAt < 0 || switchAt + 1 >= command.size()) {
 			return "";
 		}
@@ -737,6 +810,22 @@ public class ShellSessionManager {
 			}
 		}
 		return sb.toString();
+	}
+
+	/**
+	 * Index of the first {@code /c} or {@code /k} switch in a {@code cmd.exe} argv, or
+	 * {@code -1} when absent.
+	 */
+	private static int indexOfCmdCommandSwitch(List<String> command) {
+		if (command == null) {
+			return -1;
+		}
+		for (int i = 1; i < command.size(); i++) {
+			if (isCmdCommandSwitch(command.get(i))) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	/**
@@ -904,6 +993,7 @@ public class ShellSessionManager {
 		private final long terminationTimeout;
 		private final boolean isWindows;
 		private final boolean isPowerShell;
+		private final Charset ioCharset;
 		private Process process;
 		private BufferedWriter stdin;
 		private BlockingQueue<OutputLine> outputQueue;
@@ -922,6 +1012,7 @@ public class ShellSessionManager {
 			// must remain a Unix shell for $? markers, not cmd.exe %ERRORLEVEL%.
 			this.isPowerShell = isPowerShellCommand(command);
 			this.isWindows = isWindowsShellCommand(command);
+			this.ioCharset = processIoCharset(command);
 		}
 
 		void start() throws IOException {
@@ -932,11 +1023,9 @@ public class ShellSessionManager {
 			pb.redirectErrorStream(false); // Keep stderr separate for better error tracking
 
 			process = pb.start();
-			// Use UTF-8 explicitly so shell I/O is consistent with GrepSearchTool /
-			// LocalFilesystemBackend and correct on Windows (often GBK default).
-			// Windows PowerShell must be launched under CP65001 (see resolveLaunchCommand)
-			// or it will still decode redirected stdin with the ANSI/OEM code page.
-			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+			// Charset must match the shell: UTF-8 for PowerShell (CP65001 wrap) / Unix;
+			// native ANSI/OEM for bare cmd (see processIoCharset).
+			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), ioCharset));
 			// Fresh queue per process generation: reader threads of a previous
 			// process may still offer their EOF markers after a restart, and those
 			// stale markers must not leak into the new session's command output.
@@ -946,11 +1035,12 @@ public class ShellSessionManager {
 			// is only scheduled after a restart must not read the replacement
 			// shell's streams into this generation's queue.
 			Process currentProcess = process;
+			Charset charset = ioCharset;
 
 			// Start stdout reader thread
 			new Thread(() -> {
 				try (BufferedReader reader = new BufferedReader(
-						new InputStreamReader(currentProcess.getInputStream(), StandardCharsets.UTF_8))) {
+						new InputStreamReader(currentProcess.getInputStream(), charset))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stdout", line));
@@ -965,7 +1055,7 @@ public class ShellSessionManager {
 			// Start stderr reader thread
 			new Thread(() -> {
 				try (BufferedReader reader = new BufferedReader(
-						new InputStreamReader(currentProcess.getErrorStream(), StandardCharsets.UTF_8))) {
+						new InputStreamReader(currentProcess.getErrorStream(), charset))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stderr", line));
@@ -986,10 +1076,11 @@ public class ShellSessionManager {
 		 * Launch under {@code cmd.exe /d /c chcp 65001>nul & …} with
 		 * {@code -NoLogo -NoProfile -Command -} so the child OEM code page is UTF-8 and
 		 * the host stays non-interactive (no prompt/logo/profile noise in tool output).
-		 * This is an intentional Windows behavior change versus a raw interactive
-		 * {@code powershell.exe} process: callers that need a custom profile or an
-		 * already-UTF-8 launch should pass a preconfigured {@code shellCommand}
-		 * (including {@code chcp 65001}) so this wrapper is skipped.
+		 * Bare {@code cmd.exe} is left unwrapped — interactive cmd+pipe cannot parse
+		 * multibyte UTF-8 after {@code chcp 65001}; those sessions use native I/O
+		 * charset instead ({@link #processIoCharset}). Callers that need a custom
+		 * PowerShell profile or an already-UTF-8 PS launch should pass a preconfigured
+		 * {@code shellCommand} (including {@code chcp 65001}) so this wrapper is skipped.
 		 */
 		private List<String> resolveLaunchCommand() {
 			if (!isOsWindows()) {
@@ -1769,9 +1860,12 @@ public class ShellSessionManager {
 		 * <p>
 		 * On Windows, bare PowerShell launches are wrapped as
 		 * {@code cmd.exe /d /c chcp 65001>nul & … -NoLogo -NoProfile -Command -} so
-		 * redirected stdin matches UTF-8 process I/O. Pass a command that already runs
-		 * {@code chcp 65001} (detected as a statement-leading token, not a path substring)
-		 * to skip that wrapper — for example when you need a custom profile or host mode.
+		 * redirected stdin matches UTF-8 process I/O. Custom {@code cmd.exe} sessions are
+		 * not chcp-wrapped (interactive cmd+pipe mishandles multibyte UTF-8 after
+		 * {@code chcp 65001}); they use the Windows native/ANSI charset for process I/O
+		 * instead. Pass a PowerShell command that already runs statement-leading
+		 * {@code chcp 65001} (not a path substring) to skip the PS wrapper — for example
+		 * when you need a custom profile or host mode.
 		 */
 		public Builder shellCommand(List<String> command) {
 			this.shellCommand = new ArrayList<>(command);
