@@ -666,17 +666,138 @@ class ShellSessionManagerTest {
 	}
 
 	/**
+	 * Timed-out Unix commands must not resume later statements after descendants
+	 * are forcibly killed. A runnable Bash that awaits children can continue
+	 * {@code sleep 2; printf CONTINUED > after-timeout.txt} once sleep dies.
+	 */
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void timedOutUnixCommandDoesNotResumeAfterDescendantsKilled() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(150)
+				.terminationTimeout(250)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("unix-no-resume").build();
+		manager.initialize(cfg);
+		try {
+			Path continued = workspace.resolve("after-timeout.txt");
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"sleep 2; printf CONTINUED > after-timeout.txt",
+					cfg);
+
+			assertTrue(result.isTimedOut(), "sleep past commandTimeout must time out");
+			assertTrue(result.isSessionRestarted());
+			// Allow a racing resumed shell a moment to create the file if teardown
+			// left Bash runnable (the regression under test).
+			Thread.sleep(500);
+			assertFalse(Files.exists(continued),
+					"timed-out command must not run statements after forcibly killed prerequisites");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	/**
+	 * Timeout restart must not politely wait for {@code exit} up to
+	 * {@code terminationTimeout}. A short remaining sleep can finish inside that
+	 * window, {@code waitFor} succeeds without SIGSTOP/destroy, and later
+	 * statements still run while the caller already has {@code timedOut=true}.
+	 */
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void timedOutUnixCommandDoesNotResumeDuringGracefulExitWait() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(100)
+				.terminationTimeout(2000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("unix-no-graceful-wait").build();
+		manager.initialize(cfg);
+		try {
+			Path continued = workspace.resolve("after-timeout.txt");
+			long started = System.nanoTime();
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"sleep 0.25; printf CONTINUED > after-timeout.txt",
+					cfg);
+			long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+			assertTrue(result.isTimedOut(), "sleep past commandTimeout must time out");
+			assertTrue(result.isSessionRestarted());
+			assertTrue(elapsedMs < 1500,
+					() -> "forced timeout teardown must not burn terminationTimeout "
+							+ "(elapsedMs=" + elapsedMs + ")");
+			Thread.sleep(400);
+			assertFalse(Files.exists(continued),
+					"timed-out command must not finish remaining statements during exit wait");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	/**
+	 * Same graceful-exit-wait hole on Windows PowerShell under the chcp wrapper:
+	 * timeout teardown must force-destroy the tree instead of waiting for
+	 * {@code exit} while {@code Start-Sleep} can still finish and write the file.
+	 */
+	@Test
+	@Timeout(value = 30, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void timedOutWindowsCommandDoesNotResumeDuringGracefulExitWait() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(200)
+				.terminationTimeout(2000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("win-no-graceful-wait").build();
+		manager.initialize(cfg);
+		try {
+			Path continued = workspace.resolve("after-timeout.txt");
+			long started = System.nanoTime();
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"Start-Sleep -Milliseconds 400; Set-Content -Path after-timeout.txt -Value CONTINUED",
+					cfg);
+			long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+			assertTrue(result.isTimedOut(), "sleep past commandTimeout must time out");
+			assertTrue(result.isSessionRestarted());
+			assertTrue(elapsedMs < 1500,
+					() -> "forced timeout teardown must not burn terminationTimeout "
+							+ "(elapsedMs=" + elapsedMs + ")");
+			Thread.sleep(500);
+			assertFalse(Files.exists(continued),
+					"timed-out command must not finish remaining statements during exit wait");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	/**
 	 * Timed-out Unix commands that leave descendants must not install
 	 * {@link ProcessHandle#onExit()} watchers. On JDK 17 those reaper threads keep
 	 * polling after {@code get(timeout)} returns, so repeated timeouts under a
-	 * non-reaping PID 1 can exhaust native threads. Destroy+await must let the
-	 * shell reap children and only use bounded {@code isAlive()} polling.
+	 * non-reaping PID 1 can exhaust native threads. Destroy+await must only use
+	 * bounded {@code isAlive()} polling.
 	 */
 	@Test
 	@Timeout(value = 60, unit = TimeUnit.SECONDS)
 	@DisabledOnOs(OS.WINDOWS)
 	void timedOutUnixChildrenDoNotAccumulateProcessReaperThreads() throws Exception {
-		int before = countProcessReaperThreads();
+		// OpenJDK 17 keeps idle process-reaper pool workers for ~60s. Starting the
+		// first shell can create one; counting every name match then fails with
+		// before=0, after=1 even though the leftover thread is parked in
+		// SynchronousQueue.poll(), not watching a child. Warm the pool and ignore
+		// idle cached workers so the assertion tracks real exit-watcher leaks.
+		warmProcessReaperPool();
+		int before = countActiveProcessReaperThreads();
 		Path workspace = Files.createTempDirectory("shell_session_test_");
 
 		for (int i = 0; i < 5; i++) {
@@ -706,24 +827,55 @@ class ShellSessionManagerTest {
 		int after;
 		do {
 			Thread.sleep(100);
-			after = countProcessReaperThreads();
+			after = countActiveProcessReaperThreads();
 		}
 		while (after > before && System.nanoTime() < settleDeadline);
 
 		assertTrue(after <= before,
 				() -> "process-reaper threads must not accumulate after timed-out Unix "
-						+ "child destroy (before=" + before + ", after=" + countProcessReaperThreads() + ")");
+						+ "child destroy (before=" + before + ", after="
+						+ countActiveProcessReaperThreads() + ")");
 	}
 
-	private static int countProcessReaperThreads() {
+	private static void warmProcessReaperPool() throws Exception {
+		Process warmer = new ProcessBuilder("true").start();
+		if (!warmer.waitFor(5, TimeUnit.SECONDS)) {
+			warmer.destroyForcibly();
+		}
+		Thread.sleep(50);
+	}
+
+	/**
+	 * Counts process-reaper threads that are actively watching a child, excluding
+	 * OpenJDK's idle cached pool workers parked in {@code SynchronousQueue.poll}.
+	 */
+	private static int countActiveProcessReaperThreads() {
 		int count = 0;
-		for (Thread thread : Thread.getAllStackTraces().keySet()) {
-			String name = thread.getName();
-			if (name != null && name.startsWith("process reaper")) {
-				count++;
+		for (var entry : Thread.getAllStackTraces().entrySet()) {
+			String name = entry.getKey().getName();
+			if (name == null || !name.startsWith("process reaper")) {
+				continue;
 			}
+			if (isIdleCachedProcessReaper(entry.getValue())) {
+				continue;
+			}
+			count++;
 		}
 		return count;
+	}
+
+	private static boolean isIdleCachedProcessReaper(StackTraceElement[] stack) {
+		for (StackTraceElement frame : stack) {
+			String className = frame.getClassName();
+			String methodName = frame.getMethodName();
+			if ("java.util.concurrent.SynchronousQueue".equals(className) && "poll".equals(methodName)) {
+				return true;
+			}
+			if ("java.util.concurrent.ThreadPoolExecutor".equals(className) && "getTask".equals(methodName)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean awaitProcessDead(long pid, long timeoutMs) throws InterruptedException {

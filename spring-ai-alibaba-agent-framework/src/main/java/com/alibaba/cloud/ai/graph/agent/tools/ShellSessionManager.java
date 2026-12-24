@@ -1003,11 +1003,22 @@ public class ShellSessionManager {
 		}
 
 		boolean restart() {
+			return restart(false);
+		}
+
+		/**
+		 * @param forceDestroy when {@code true}, skip the graceful {@code exit} wait and
+		 * tear the process tree down immediately. Timeout-driven restarts must use this:
+		 * a stuck foreground command will not process {@code exit}, so waiting up to
+		 * {@link #terminationTimeout} leaves Bash/PowerShell runnable and can still run
+		 * later statements of the timed-out line before forced teardown begins.
+		 */
+		boolean restart(boolean forceDestroy) {
 			synchronized (lifecycle) {
 				if (closed) {
 					return false;
 				}
-				stopProcess();
+				stopProcess(forceDestroy);
 				try {
 					start();
 					return true;
@@ -1021,40 +1032,51 @@ public class ShellSessionManager {
 		void close() {
 			synchronized (lifecycle) {
 				closed = true;
-				stopProcess();
+				stopProcess(false);
 				// Wake the collector even if a child inherited the shell's output pipe.
 				outputQueue.offer(new OutputLine("stdout", null));
 			}
 		}
 
-		private void stopProcess() {
+		private void stopProcess(boolean forceDestroy) {
 			if (process == null || !process.isAlive()) {
 				return;
 			}
 
-			try {
-				stdin.write("exit\n");
-				stdin.flush();
-			} catch (IOException e) {
-				log.debug("Failed to send exit command", e);
+			if (forceDestroy) {
+				// Timeout path: do not wait for a polite exit — the busy shell cannot
+				// drain "exit" until the foreground command finishes, which is exactly
+				// the window that lets remaining statements of a timed-out line run.
+				destroyProcessTree(process);
 			}
+			else {
+				try {
+					stdin.write("exit\n");
+					stdin.flush();
+				}
+				catch (IOException e) {
+					log.debug("Failed to send exit command", e);
+				}
 
-			try {
-				if (!process.waitFor(terminationTimeout, TimeUnit.MILLISECONDS)) {
-					// On Windows, PowerShell is launched under a cmd.exe wrapper
-					// (chcp 65001). Process.destroyForcibly() only terminates that
-					// wrapper and leaves the busy PowerShell child running; kill the
-					// whole tree so restart/cleanup cannot orphan timed-out work.
+				try {
+					if (!process.waitFor(terminationTimeout, TimeUnit.MILLISECONDS)) {
+						// On Windows, PowerShell is launched under a cmd.exe wrapper
+						// (chcp 65001). Process.destroyForcibly() only terminates that
+						// wrapper and leaves the busy PowerShell child running; kill the
+						// whole tree so restart/cleanup cannot orphan timed-out work.
+						destroyProcessTree(process);
+					}
+				}
+				catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
 					destroyProcessTree(process);
 				}
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-				destroyProcessTree(process);
 			}
 
 			try {
 				stdin.close();
-			} catch (IOException e) {
+			}
+			catch (IOException e) {
 				log.debug("Failed to close stdin", e);
 			}
 		}
@@ -1069,9 +1091,14 @@ public class ShellSessionManager {
 		 * {@code TerminateProcess} is asynchronous — without an await,
 		 * {@link #restart()} can return while timed-out PowerShell work is still alive.
 		 * <p>
-		 * On Unix, descendants are awaited <em>before</em> the shell is killed so the
-		 * still-living shell can reap them. Killing the shell first can leave
-		 * SIGKILL'd children as zombies under a non-reaping container PID 1.
+		 * On Unix the shell is {@code SIGSTOP}'d <em>before</em> descendants are
+		 * killed. Leaving Bash runnable while awaiting children lets it resume the
+		 * rest of a timed-out command line ({@code sleep 2; publish…}) after the
+		 * prerequisite is SIGKILL'd. A stopped shell cannot reap, so children become
+		 * zombies; on Linux {@link ProcessHandle#isAlive()} stays true for unreaped
+		 * zombies (JDK-8284282). Only the Java-owned shell {@link Process} is awaited
+		 * ({@code waitFor} reaps it). Descendant handles are not polled — under a
+		 * non-reaping container PID 1 that would burn the full {@link #terminationTimeout}.
 		 * <p>
 		 * Exit waits use bounded {@link ProcessHandle#isAlive()} polling — never
 		 * {@link ProcessHandle#onExit()}. On JDK 17, {@code onExit()} installs a
@@ -1083,9 +1110,15 @@ public class ShellSessionManager {
 		 * busy PowerShell child under the {@code cmd.exe} chcp wrapper is not orphaned.
 		 */
 		private void destroyProcessTree(Process process) {
+			boolean windows = isOsWindows();
 			long pid = process.pid();
-			if (isOsWindows()) {
+			if (windows) {
 				taskkillProcessTree(pid);
+			}
+			else {
+				// Freeze before killing children so the shell cannot continue the
+				// timed-out command between descendant SIGKILL and shell destroy.
+				suspendProcess(pid);
 			}
 			List<ProcessHandle> descendants = List.of();
 
@@ -1107,16 +1140,42 @@ public class ShellSessionManager {
 
 			long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(terminationTimeout, 1L));
 
-			// Unix: let the shell reap SIGKILL'd children before we terminate it.
-			if (!isOsWindows() && !descendants.isEmpty()) {
-				awaitHandlesExit(descendants, deadlineNanos);
-			}
-
-
 			process.destroyForcibly();
-			awaitProcessExit(process, descendants, deadlineNanos);
+			// Windows: await the tree (TerminateProcess is async; taskkill may race).
+			// Unix: await only the shell Process — see class javadoc above.
+			awaitProcessExit(process, windows ? descendants : List.of(), deadlineNanos);
+		}
 
-
+		/**
+		 * Best-effort {@code SIGSTOP} so a timed-out Unix shell cannot execute
+		 * remaining statements while its children are being torn down.
+		 * <p>
+		 * {@link InterruptedException} from {@code waitFor} clears the interrupt flag;
+		 * restore it and destroy the helper so cancellation from
+		 * {@link #stopProcess()} is not silently consumed.
+		 */
+		private void suspendProcess(long pid) {
+			Process kill = null;
+			try {
+				kill = new ProcessBuilder("kill", "-STOP", Long.toString(pid))
+						.redirectErrorStream(true)
+						.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+						.start();
+				if (!kill.waitFor(Math.max(terminationTimeout, 1L), TimeUnit.MILLISECONDS)) {
+					kill.destroyForcibly();
+					log.debug("kill -STOP for pid {} did not finish within {} ms", pid, terminationTimeout);
+				}
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				if (kill != null) {
+					kill.destroyForcibly();
+				}
+				log.debug("kill -STOP for pid {} interrupted", pid);
+			}
+			catch (Exception e) {
+				log.debug("kill -STOP failed for pid {}", pid, e);
+			}
 		}
 
 		private void awaitProcessExit(Process process, List<ProcessHandle> descendants, long deadlineNanos) {
@@ -1282,7 +1341,7 @@ public class ShellSessionManager {
 				if (stdoutEnded && !process.isAlive()) {
 					exitCode = process.exitValue();
 					drainRemaining(outputQueue, collector, stderrEnded);
-					sessionRestarted = restart();
+					sessionRestarted = restart(false);
 					break;
 				}
 
@@ -1290,7 +1349,10 @@ public class ShellSessionManager {
 				if (remaining <= 0) {
 					timedOut = true;
 					log.warn("Command timed out, restarting session");
-					sessionRestarted = restart();
+					// Force-destroy: graceful exit wait would leave the shell runnable
+					// for up to terminationTimeout and can still execute remaining
+					// statements of the timed-out command line.
+					sessionRestarted = restart(true);
 					break;
 				}
 
