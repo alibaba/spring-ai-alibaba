@@ -1,0 +1,165 @@
+{
+  "runtimeSidebar": [
+    "overview",
+    {
+      "type": "category",
+      "label": "快速入门",
+      "collapsed": false,
+      "items": [
+        "why",
+        "quick-start",
+        "concepts",
+        "choose"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "运行原理",
+      "collapsed": false,
+      "items": [
+        "runtime/architecture",
+        "runtime/sessions",
+        "runtime/event-log",
+        "runtime/scheduling",
+        "runtime/recovery"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "接入框架与 Harness",
+      "collapsed": true,
+      "items": [
+        "runtime/harnesses",
+        "runtime/spring-ai",
+        "runtime/agentscope",
+        "runtime/java-starters",
+        "runtime/pi",
+        "runtime/codex",
+        "runtime/pi-codex"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "工具与业务状态",
+      "collapsed": true,
+      "items": [
+        "runtime/integration-tools",
+        "runtime/tools",
+        "runtime/programs"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "运行与部署",
+      "collapsed": true,
+      "items": [
+        "runtime/app-server",
+        "runtime/production",
+        "runtime/deployment",
+        "runtime/troubleshooting"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "扩展与协议",
+      "collapsed": true,
+      "items": [
+        "runtime/adapter",
+        "runtime/protocol"
+      ]
+    }
+  ],
+  "cloudSidebar": [
+    "cloud/overview",
+    {
+      "type": "category",
+      "label": "开始托管",
+      "collapsed": false,
+      "items": [
+        "cloud/quick-start",
+        "cloud/agents"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "资源与执行环境",
+      "collapsed": false,
+      "items": [
+        "cloud/workspace",
+        "cloud/memory",
+        "cloud/tools"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "会话与团队治理",
+      "collapsed": false,
+      "items": [
+        "cloud/sessions",
+        "cloud/collaboration",
+        "cloud/tasks"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "渠道与 API",
+      "collapsed": false,
+      "items": [
+        "cloud/channels",
+        "cloud/api"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "部署与运维",
+      "collapsed": false,
+      "items": [
+        "cloud/deployment",
+        "cloud/operations"
+      ]
+    }
+  ],
+  "sdkSidebar": [
+    "sdk/overview",
+    {
+      "type": "category",
+      "label": "连接与使用",
+      "collapsed": false,
+      "items": [
+        "sdk/quick-start",
+        "sdk/cli",
+        "sdk/web-chat",
+        "sdk/acp"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "会话与协作",
+      "collapsed": false,
+      "items": [
+        "sdk/events",
+        "sdk/collaboration",
+        "sdk/inbox"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "本地与云端",
+      "collapsed": false,
+      "items": [
+        "cloud/devices",
+        "sdk/personal"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "客户端 SDK",
+      "collapsed": false,
+      "items": [
+        "sdk/typescript",
+        "sdk/java",
+        "sdk/reference"
+      ]
+    }
+  ]
+}

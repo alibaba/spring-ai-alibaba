@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 916 366" role="img" aria-labelledby="title desc">
+  <title id="title">Durable Runtime</title>
+  <desc id="desc">Durable Session accepts requests. Durable Execution tracks steps and coordinates agent and tool workers. Both use a persistent store.</desc>
+  <defs>
+    <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse">
+      <path d="M0 0 9 5 0 10 2 5Z" fill="#40728a"/>
+    </marker>
+  </defs>
+  <rect width="916" height="366" fill="#f6f9fc" rx="18"/>
+  <g font-family="Inter, system-ui, sans-serif" text-anchor="middle">
+    <rect x="22" y="111" width="167" height="95" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
+    <text x="105" y="153" font-size="20" fill="#214c89" font-weight="650">Client</text>
+    <text x="105" y="177" font-size="15" fill="#214c89" font-weight="500">SDK · API</text>
+    <rect x="300" y="20" width="310" height="325" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
+    <text x="455" y="55" font-size="22" fill="#116959" font-weight="650">Durable Runtime</text>
+    <rect x="318" y="76" width="274" height="55" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
+    <text x="455" y="110" font-size="20" fill="#fff" font-weight="650">Durable Session</text>
+    <rect x="318" y="168" width="274" height="55" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
+    <text x="455" y="202" font-size="20" fill="#fff" font-weight="650">Durable Execution</text>
+    <rect x="318" y="272" width="274" height="54" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="455" y="306" font-size="20" fill="#1e4159" font-weight="650">Persistent store</text>
+    <path d="M189 153 H242 V104 H317" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
+    <text x="240" y="90" font-size="15" fill="#3b6880" font-weight="500">Requests</text>
+    <text x="243" y="178" font-size="15" fill="#3b6880" font-weight="500">Events</text>
+    <path d="M455 133 V166" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
+    <path d="M455 225 V270" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
+    <text x="515" y="253" font-size="15" fill="#3b6880" font-weight="500">State</text>
+    <rect x="721" y="47" width="174" height="93" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
+    <text x="808" y="88" font-size="20" fill="#214c89" font-weight="650">Agent Worker</text>
+    <text x="808" y="112" font-size="15" fill="#214c89" font-weight="500">Harness · Adapter</text>
+    <rect x="721" y="232" width="174" height="93" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="808" y="273" font-size="20" fill="#1e4159" font-weight="650">Tool Worker</text>
+    <text x="808" y="297" font-size="15" fill="#1e4159" font-weight="500">Optional Hands</text>
+    <path d="M594 185 H664 V94 H719" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
+    <text x="666" y="79" font-size="15" fill="#3b6880" font-weight="500">Turn</text>
+    <path d="M594 207 H664 V279 H719" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)" stroke-dasharray="6 5"/>
+    <text x="665" y="303" font-size="15" fill="#3b6880" font-weight="500">Tool call</text>
+  </g>
+</svg>

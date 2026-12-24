@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 916 354" role="img" aria-labelledby="title desc">
+  <title id="title">One runtime, two ways to connect</title>
+  <desc id="desc">Applications, CLI, Web Chat and ACP use a shared client API. Local and managed deployments each use their own Durable Runtime.</desc>
+  <defs>
+    <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse">
+      <path d="M0 0 9 5 0 10 2 5Z" fill="#40728a"/>
+    </marker>
+  </defs>
+  <rect width="916" height="354" fill="#f6f9fc" rx="18"/>
+  <g font-family="Inter, system-ui, sans-serif" text-anchor="middle">
+    <rect x="24" y="25" width="244" height="304" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
+    <text x="146" y="62" font-size="22" fill="#214c89" font-weight="650">Agent SDK</text>
+    <rect x="44" y="83" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="146" y="112" font-size="20" fill="#1e4159" font-weight="650">Applications</text>
+    <rect x="44" y="141" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="146" y="170" font-size="20" fill="#1e4159" font-weight="650">CLI</text>
+    <rect x="44" y="199" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="146" y="228" font-size="20" fill="#1e4159" font-weight="650">Web Chat</text>
+    <rect x="44" y="257" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="146" y="286" font-size="20" fill="#1e4159" font-weight="650">ACP · Editors</text>
+    <rect x="400" y="25" width="492" height="139" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
+    <rect x="400" y="190" width="492" height="139" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
+    <path d="M268 94 H398" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
+    <text x="333" y="81" font-size="15" fill="#3b6880" font-weight="500">Local</text>
+    <rect x="420" y="43" width="452" height="48" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="646" y="74" font-size="20" fill="#1e4159" font-weight="650">App Server</text>
+    <rect x="420" y="101" width="452" height="45" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
+    <text x="646" y="130" font-size="20" fill="#fff" font-weight="650">Durable Runtime</text>
+    <path d="M268 259 H398" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
+    <text x="333" y="246" font-size="15" fill="#3b6880" font-weight="500">Cloud</text>
+    <rect x="420" y="208" width="452" height="48" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
+    <text x="646" y="239" font-size="20" fill="#1e4159" font-weight="650">Cloud Agents</text>
+    <rect x="420" y="266" width="452" height="45" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
+    <text x="646" y="295" font-size="20" fill="#fff" font-weight="650">Durable Runtime</text>
+  </g>
+</svg>

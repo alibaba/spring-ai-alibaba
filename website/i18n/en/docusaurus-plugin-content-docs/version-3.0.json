@@ -1,0 +1,62 @@
+{
+  "sidebar.runtimeSidebar.category.快速入门": {
+    "message": "Get started",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.runtimeSidebar.category.运行原理": {
+    "message": "How Runtime works",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.runtimeSidebar.category.接入框架与 Harness": {
+    "message": "Frameworks and harnesses",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.runtimeSidebar.category.工具与业务状态": {
+    "message": "Tools and application state",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.runtimeSidebar.category.运行与部署": {
+    "message": "Run and deploy",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.runtimeSidebar.category.扩展与协议": {
+    "message": "Extensions and protocols",
+    "description": "3.0 runtimeSidebar navigation group"
+  },
+  "sidebar.cloudSidebar.category.开始托管": {
+    "message": "Get started",
+    "description": "3.0 cloudSidebar navigation group"
+  },
+  "sidebar.cloudSidebar.category.资源与执行环境": {
+    "message": "Resources and execution",
+    "description": "3.0 cloudSidebar navigation group"
+  },
+  "sidebar.cloudSidebar.category.会话与团队治理": {
+    "message": "Sessions and governance",
+    "description": "3.0 cloudSidebar navigation group"
+  },
+  "sidebar.cloudSidebar.category.渠道与 API": {
+    "message": "Channels and APIs",
+    "description": "3.0 cloudSidebar navigation group"
+  },
+  "sidebar.cloudSidebar.category.部署与运维": {
+    "message": "Deployment and operations",
+    "description": "3.0 cloudSidebar navigation group"
+  },
+  "sidebar.sdkSidebar.category.连接与使用": {
+    "message": "Get connected",
+    "description": "3.0 sdkSidebar navigation group"
+  },
+  "sidebar.sdkSidebar.category.会话与协作": {
+    "message": "Sessions and collaboration",
+    "description": "3.0 sdkSidebar navigation group"
+  },
+  "sidebar.sdkSidebar.category.本地与云端": {
+    "message": "Local and cloud",
+    "description": "3.0 sdkSidebar navigation group"
+  },
+  "sidebar.sdkSidebar.category.客户端 SDK": {
+    "message": "Client SDKs",
+    "description": "3.0 sdkSidebar navigation group"
+  }
+}

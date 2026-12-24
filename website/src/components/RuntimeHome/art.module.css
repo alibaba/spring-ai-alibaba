@@ -1,0 +1,23 @@
+.art {
+  position: absolute;
+  width: 100%;
+  min-width: 940px;
+  height: auto;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pulse { animation: transmit 5s linear infinite; }
+  .core { animation: hoverCore 6s ease-in-out infinite; }
+}
+
+@keyframes transmit {
+  to { stroke-dashoffset: -858; }
+}
+
+@keyframes hoverCore {
+  50% { transform: translateY(-6px); }
+}

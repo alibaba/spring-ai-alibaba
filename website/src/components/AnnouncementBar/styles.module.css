@@ -1,0 +1,53 @@
+.announcementBar {
+  background: #305de3;
+  color: white;
+}
+
+.container {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  padding: 0.53rem 2.6rem;
+}
+
+.content {
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.content a {
+  display: inline-block;
+  color: white;
+  margin-left: 0.5rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.content a:hover {
+  color: white;
+  text-decoration: underline;
+}
+
+.closeButton {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  color: white;
+  position: absolute;
+  right: 0.5rem;
+  cursor: pointer;
+}
+
+.closeButton:hover {
+  background: rgb(255 255 255 / 16%);
+}
+
+@media (max-width: 700px) {
+  .container { padding: 0.45rem 2.4rem 0.45rem 1rem; }
+  .content { font-size: 0.75rem; }
+}

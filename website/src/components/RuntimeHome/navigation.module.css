@@ -1,0 +1,187 @@
+.nav {
+  position: sticky;
+  z-index: 100;
+  top: 10px;
+  width: min(1200px, 92%);
+  margin: 14px auto 0;
+  min-height: 62px;
+  padding: 0 13px 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #f8faff;
+  border-radius: 15px;
+  border: 1px solid #2d3e61;
+  background: linear-gradient(108deg, #111e36, #192940 72%, #111f39);
+  box-shadow: 0 5px 13px #071e5020, inset 0 1px 0 #ffffff12;
+  font-size: 15px;
+}
+
+.brand, .footer .brand {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -.7px;
+  color: white;
+  white-space: nowrap;
+}
+
+.nav button, .menu > a, .actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.4;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  padding: 8px;
+}
+
+.nav :global([role=dialog]) button {
+  color: var(--text-primary);
+}
+
+.menu, .actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1.8vw, 27px);
+}
+
+.actions { gap: 6px; }
+.actions .locale { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.theme button { color: white; }
+.menu button:hover, .actions button:hover, .menu a:hover, .locale:hover,
+.nav button[aria-expanded=true] {
+  background-color: #ffffff14;
+  color: white;
+}
+
+.actions .github {
+  color: #10203a;
+  background: white;
+  padding: 8px 13px;
+  margin-left: 9px;
+  font-size: 14px;
+  font-weight: 620;
+  border-radius: 8px;
+}
+
+.actions .github:hover { background: #dfeaff; }
+.actions .toggle, .menu .mobileSource { display: none; }
+.group { position: relative; }
+
+.dropdown {
+  position: absolute;
+  top: calc(100% + 18px);
+  left: 0;
+  min-width: 220px;
+  background: var(--panel);
+  color: var(--ink);
+  padding: 7px;
+  border: 1px solid var(--line);
+  box-shadow: 0 16px 34px #0b245b24;
+  border-radius: 14px;
+}
+
+.dropdown a {
+  display: block;
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 14px;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.menu .dropdown a:hover {
+  background-color: var(--tint);
+  color: var(--accent);
+}
+
+.footer {
+  background: #101d35;
+  color: #adbbd2;
+  padding: 60px 6% 26px;
+  font-size: 14px;
+}
+
+.columns, .legal {
+  max-width: 1130px;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: 1.3fr 1.4fr .9fr 1.2fr 1fr;
+  gap: 26px;
+}
+
+.columns > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.columns strong { margin-bottom: 6px; color: white; }
+.footer p { margin: 6px 0 13px; }
+.footer a:not(.brand) { color: inherit; font-weight: 450; display: inline-flex; gap: 8px; align-items: center; }
+.footer a:hover { color: white; }
+
+.legal {
+  border-top: 1px solid #ffffff20;
+  margin-top: 38px;
+  padding-top: 21px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+@media (max-width: 1060px) {
+  .nav { min-height: 55px; padding: 0 10px 0 14px; }
+  .actions .toggle, .menu .mobileSource { display: flex; }
+  .actions .github, .menu { display: none; }
+  .menu[data-open=true] {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    inset: calc(100% + 6px) 0 auto;
+    gap: 3px;
+    padding: 14px;
+    max-height: 70dvh;
+    overflow: auto;
+    background: #142440;
+    border-radius: 14px;
+    box-shadow: 0 16px 28px #0f1d3333;
+  }
+
+  .menu > a, .group button { width: 100%; justify-content: flex-start; padding: 11px; }
+  .group button { justify-content: space-between; }
+  .dropdown { position: static; background: #203457; color: white; border: 0; }
+  .columns { grid-template-columns: 1fr 1fr; gap: 36px 14px; }
+}
+
+@media (max-width: 560px) {
+  .brand { font-size: 16px; gap: 6px; }
+  .brand svg { width: 27px; }
+  .actions { gap: 0; }
+  .nav { margin-top: 10px; top: 6px; padding-inline: 10px 6px; }
+  .actions .locale svg { display: none; }
+  .columns > div:first-child { grid-column: 1/-1; }
+  .columns { font-size: 13px; }
+  .legal { gap: 9px; }
+}
+
+@media (max-width: 370px) {
+  .brand { font-size: 13px; letter-spacing: -.4px; }
+  .actions button, .actions a { padding: 6px; }
+}
+
+@media (max-width: 355px) {
+  .nav .brand svg { display: none; }
+}
