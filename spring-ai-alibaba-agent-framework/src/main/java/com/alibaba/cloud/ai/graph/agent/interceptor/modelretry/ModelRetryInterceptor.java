@@ -97,8 +97,13 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 					String exceptionText = message.getText();
 					log.warn("The model call returned an exception message: {}", exceptionText);
 
+					// For non-retryable exceptions, return immediately.
+					if (!isRetryableExceptionMessage(exceptionText)) {
+						return modelResponse;
+					}
+
 					// Extract anomaly information from the text and determine whether a retry is possible.
-					if (attempt < maxAttempts && isRetryableExceptionMessage(exceptionText)) {
+					if (attempt < maxAttempts) {
 						lastException = new RuntimeException(exceptionText);
 						// Wait and try again
 						if (currentDelay > 0) {
@@ -113,13 +118,10 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 						// Calculate the next delay time (exponential backoff)
 						currentDelay = Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
 						continue;
-					} else if (attempt >= maxAttempts) {
-						log.error("The maximum number of retries has been reached {}, and the model call has failed.", maxAttempts);
-						throw new RuntimeException("Model call failed, maximum number of retries reached:" + exceptionText);
 					}
 
-					// For non-retryable exceptions, return immediately.
-					return modelResponse;
+					log.error("The maximum number of retries has been reached {}, and the model call has failed.", maxAttempts);
+					throw new RuntimeException("Model call failed, maximum number of retries reached:" + exceptionText);
 				}
 
 				// Successful response
