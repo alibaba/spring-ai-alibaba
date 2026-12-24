@@ -137,6 +137,25 @@ class ModelRetryInterceptorTest {
 	}
 
 	@Test
+	void testNonRetryableExceptionMessageWithMaxAttemptsOne() {
+		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
+				.maxAttempts(1)
+				.initialDelay(0)
+				.build();
+
+		AtomicInteger attemptCount = new AtomicInteger(0);
+		ModelCallHandler handler = request -> {
+			attemptCount.incrementAndGet();
+			return ModelResponse.of(new AssistantMessage("Exception: Invalid API key"));
+		};
+
+		ModelResponse response = interceptor.interceptModel(ModelRequest.builder().build(), handler);
+
+		assertEquals(1, attemptCount.get());
+		assertEquals("Exception: Invalid API key", ((AssistantMessage) response.getMessage()).getText());
+	}
+
+	@Test
 	void testExceptionMessageRetry() {
 		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
 				.maxAttempts(3)
@@ -490,25 +509,6 @@ class ModelRetryInterceptorTest {
 		assertThrows(IllegalArgumentException.class, () -> {
 			ModelRetryInterceptor.builder().backoffMultiplier(0.5).build();
 		}, "backoffMultiplier 必须 >= 1.0");
-	}
-
-	@Test
-	void testNonRetryableExceptionMessageWithMaxAttemptsOne() {
-		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
-				.maxAttempts(1)
-				.initialDelay(0)
-				.build();
-
-		AtomicInteger attemptCount = new AtomicInteger(0);
-		ModelCallHandler handler = request -> {
-			attemptCount.incrementAndGet();
-			return ModelResponse.of(new AssistantMessage("Exception: Invalid API key"));
-		};
-
-		ModelResponse response = interceptor.interceptModel(ModelRequest.builder().build(), handler);
-
-		assertEquals(1, attemptCount.get());
-		assertEquals("Exception: Invalid API key", ((AssistantMessage) response.getMessage()).getText());
 	}
 
 	private ChatResponse chatResponse(String text) {
