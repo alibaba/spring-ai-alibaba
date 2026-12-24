@@ -240,6 +240,43 @@ public class HttpNodeTest {
 	}
 
 	@Test
+	void fileResponseFilenameIgnoresOtherContentDispositionParameters() throws Exception {
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_DISPOSITION,
+					"attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf")
+			.addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM_VALUE)
+			.setBody(new okio.Buffer().write(new byte[] { 1, 2, 3 })));
+
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/report").toString()).build();
+
+		assertEquals("report.pdf", storedFileName(node));
+	}
+
+	@Test
+	void fileResponseFilenameDecodesExtendedFilename() throws Exception {
+		mockWebServer.enqueue(new MockResponse().setResponseCode(200)
+			.addHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''%E6%8A%A5%E5%91%8A.pdf")
+			.addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM_VALUE)
+			.setBody(new okio.Buffer().write(new byte[] { 1, 2, 3 })));
+
+		HttpNode node = HttpNode.builder().webClient(webClient).url(mockWebServer.url("/report").toString()).build();
+
+		assertEquals("\u62a5\u544a.pdf", storedFileName(node));
+	}
+
+	@SuppressWarnings("unchecked")
+	private static String storedFileName(HttpNode node) throws Exception {
+		Map<String, Object> messages = (Map<String, Object>) node.apply(new OverAllState()).get("messages");
+		List<String> files = (List<String>) messages.get("files");
+		try {
+			return InMemoryFileStorage.get(files.get(0)).getName();
+		}
+		finally {
+			InMemoryFileStorage.clear();
+		}
+	}
+
+	@Test
 	void testBasicAuth() throws Exception {
 		mockWebServer.enqueue(new MockResponse().setBody("OK"));
 
