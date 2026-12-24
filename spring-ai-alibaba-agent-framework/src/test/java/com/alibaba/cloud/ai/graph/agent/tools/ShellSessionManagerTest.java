@@ -1075,16 +1075,35 @@ class ShellSessionManagerTest {
 	void shellDetectionRecognizesPowerShellWrappedUnderCmd() {
 		List<String> wrapped = Arrays.asList(
 				"cmd.exe",
+				"/d",
 				"/c",
 				"chcp 65001>nul & powershell.exe -NoLogo -NoProfile -Command -");
 		assertTrue(ShellSessionManager.isPowerShellCommand(wrapped));
 		assertTrue(ShellSessionManager.isWindowsShellCommand(wrapped));
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(wrapped));
 
 		List<String> wrappedQuotedPath = Arrays.asList(
 				"cmd.exe",
 				"/c",
 				"chcp 65001>nul & \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command -");
 		assertTrue(ShellSessionManager.isPowerShellCommand(wrappedQuotedPath));
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(wrappedQuotedPath));
+	}
+
+	@Test
+	void utf8CodePageDetectionIgnoresPathSubstrings() {
+		// Regression: joined.contains("chcp") && contains("65001") skipped the wrapper
+		// when those digits appeared only inside an unrelated path / argument.
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"powershell.exe", "-File", "C:\\tools\\chcp\\65001\\run.ps1")));
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"pwsh", "-Command", "Get-Content C:\\chcp\\65001.txt")));
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(List.of("powershell.exe")));
+
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"cmd.exe", "/c", "chcp 65001>nul & powershell.exe -Command -")));
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"chcp", "65001")));
 	}
 
 	@Test
@@ -1221,6 +1240,40 @@ class ShellSessionManagerTest {
 					() -> "spaced shell path should launch, output=" + result.getOutput());
 			assertEquals(0, result.getExitCode());
 			assertTrue(result.getOutput().contains("SPACED_SHELL_OK"),
+					() -> "expected marker from custom shell, got: " + result.getOutput());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void customShellPathWithCmdMetacharactersLaunchesUnderChcpWrapper() throws Exception {
+		// Path contains cmd statement separator '&' — must stay inside ArgvQuote quotes
+		// so cmd.exe does not split the launch into two statements.
+		Path metaDir = Files.createTempDirectory("shell&amp ");
+		Path metaShell = metaDir.resolve("powershell.exe");
+		Path systemPowershell = Path.of(System.getenv("SystemRoot"),
+				"System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		Files.copy(systemPowershell, metaShell, StandardCopyOption.REPLACE_EXISTING);
+
+		Path workspace = Files.createTempDirectory("shell_session_meta_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.shellCommand(List.of(metaShell.toString()))
+				.commandTimeout(10000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("meta-shell-win").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"Write-Output 'META_SHELL_OK'", cfg);
+			assertFalse(result.isTimedOut(),
+					() -> "metachar shell path should launch, output=" + result.getOutput());
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains("META_SHELL_OK"),
 					() -> "expected marker from custom shell, got: " + result.getOutput());
 		}
 		finally {

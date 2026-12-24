@@ -429,6 +429,88 @@ public class ShellSessionManager {
 	}
 
 	/**
+	 * True when the argv already runs {@code chcp 65001} as a <em>statement-leading</em>
+	 * command (typically {@code cmd.exe /c "chcp 65001>nul & …"}). Path or argument
+	 * substrings such as {@code C:\chcp\65001\tool.ps1} must not match — otherwise
+	 * {@link ShellSession#resolveLaunchCommand()} would skip the UTF-8 wrapper and
+	 * PowerShell would again decode stdin with the ANSI/OEM code page.
+	 * Package visibility for unit tests.
+	 */
+	static boolean isUtf8CodePageConfigured(List<String> command) {
+		if (command == null || command.isEmpty()) {
+			return false;
+		}
+		for (String arg : command) {
+			if (arg == null || arg.isEmpty()) {
+				continue;
+			}
+			for (String statement : splitCmdStatements(arg)) {
+				if (isChcpUtf8Statement(statement)) {
+					return true;
+				}
+			}
+		}
+		// Rare separate-argv form: …, "chcp", "65001", …
+		for (int i = 0; i < command.size() - 1; i++) {
+			if (isExecutableNamed(command.get(i), "chcp") && codePageTokenIsUtf8(command.get(i + 1))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isChcpUtf8Statement(String statement) {
+		String lead = firstCmdToken(statement);
+		if (!isExecutableNamed(lead, "chcp")) {
+			return false;
+		}
+		int afterLead = indexAfterFirstCmdToken(statement);
+		if (afterLead < 0 || afterLead >= statement.length()) {
+			return false;
+		}
+		return codePageTokenIsUtf8(firstCmdToken(statement.substring(afterLead)));
+	}
+
+	/**
+	 * {@code 65001}, or {@code 65001} with cmd redirection glued on ({@code 65001>nul}).
+	 */
+	private static boolean codePageTokenIsUtf8(String token) {
+		if (token == null || token.isEmpty()) {
+			return false;
+		}
+		int i = 0;
+		while (i < token.length() && Character.isDigit(token.charAt(i))) {
+			i++;
+		}
+		return i > 0 && "65001".equals(token.substring(0, i));
+	}
+
+	private static int indexAfterFirstCmdToken(String statement) {
+		if (statement == null || statement.isBlank()) {
+			return -1;
+		}
+		boolean inQuotes = false;
+		boolean started = false;
+		for (int i = 0; i < statement.length(); i++) {
+			char c = statement.charAt(i);
+			if (c == '"') {
+				inQuotes = !inQuotes;
+				started = true;
+				continue;
+			}
+			if (!inQuotes && (c == ' ' || c == '\t' || c == '\n' || c == '\r'
+					|| c == '<' || c == '>' || c == ';')) {
+				if (started) {
+					return i;
+				}
+				continue;
+			}
+			started = true;
+		}
+		return started ? statement.length() : -1;
+	}
+
+	/**
 	 * Whether the launch argv denotes a Windows {@code cmd.exe} shell (possibly wrapping
 	 * another program). Detection uses executable <em>tokens</em> only — path segments in
 	 * unrelated arguments such as {@code --rcfile /tmp/cmd-config/bashrc} must not match.
@@ -697,8 +779,15 @@ public class ShellSessionManager {
 		/**
 		 * Windows PowerShell 5.x reads redirected stdin using the process ANSI/OEM code
 		 * page (often GBK). Setting {@code [Console]::InputEncoding} after start does
-		 * not fix that. Launch under CP65001 and use {@code -Command -} so the host
-		 * stays non-interactive (no prompt/logo pollution in command output).
+		 * not fix that.
+		 * <p>
+		 * Launch under {@code cmd.exe /d /c chcp 65001>nul & …} with
+		 * {@code -NoLogo -NoProfile -Command -} so the child OEM code page is UTF-8 and
+		 * the host stays non-interactive (no prompt/logo/profile noise in tool output).
+		 * This is an intentional Windows behavior change versus a raw interactive
+		 * {@code powershell.exe} process: callers that need a custom profile or an
+		 * already-UTF-8 launch should pass a preconfigured {@code shellCommand}
+		 * (including {@code chcp 65001}) so this wrapper is skipped.
 		 */
 		private List<String> resolveLaunchCommand() {
 			if (!isPowerShell || !isOsWindows() || isUtf8CodePageConfigured(command)) {
@@ -715,18 +804,16 @@ public class ShellSessionManager {
 				psArgs.add("-Command");
 				psArgs.add("-");
 			}
-			// Must quote/escape each argv element: a bare String.join breaks paths such as
-			// C:\Program Files\PowerShell\7\pwsh.exe and any arg with cmd metacharacters.
-			return Arrays.asList("cmd.exe", "/c", "chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
+			// /d skips cmd AutoRun; each argv element must be quoted/escaped — a bare
+			// String.join breaks paths such as C:\Program Files\…\pwsh.exe.
+			// Embedded " in an executable path remains a Windows cmd limitation; normal
+			// Program Files / metacharacter paths are covered by ArgvQuote + tests.
+			return Arrays.asList("cmd.exe", "/d", "/c",
+					"chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
 		}
 
 		private static boolean isOsWindows() {
 			return System.getProperty("os.name", "").toLowerCase().contains("windows");
-		}
-
-		private static boolean isUtf8CodePageConfigured(List<String> command) {
-			String joined = String.join(" ", command).toLowerCase();
-			return joined.contains("chcp") && joined.contains("65001");
 		}
 
 		private static boolean hasStdinCommandMode(List<String> command) {
@@ -815,11 +902,18 @@ public class ShellSessionManager {
 		 * where killing a process does not terminate its children, and where
 		 * {@code TerminateProcess} is asynchronous — without an await,
 		 * {@link #restart()} can return while timed-out PowerShell work is still alive.
+		 * <p>
+		 * When {@link ProcessHandle#descendants()} fails or anything in the tree is
+		 * still alive afterward, fall back to {@code taskkill /F /T} on Windows so a
+		 * busy PowerShell child under the {@code cmd.exe} chcp wrapper is not orphaned.
 		 */
 		private void destroyProcessTree(Process process) {
+			long pid = process.pid();
 			List<ProcessHandle> descendants = List.of();
+			boolean enumerated = false;
 			try {
 				descendants = process.toHandle().descendants().toList();
+				enumerated = true;
 				for (int i = descendants.size() - 1; i >= 0; i--) {
 					try {
 						descendants.get(i).destroyForcibly();
@@ -835,9 +929,19 @@ public class ShellSessionManager {
 			process.destroyForcibly();
 
 			long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(terminationTimeout, 1L));
+			awaitProcessExit(process, descendants, deadlineNanos);
+
+			if (isOsWindows() && (!enumerated || process.isAlive() || anyHandleAlive(descendants))) {
+				taskkillProcessTree(pid);
+				awaitProcessExit(process, descendants, deadlineNanos);
+			}
+		}
+
+		private void awaitProcessExit(Process process, List<ProcessHandle> descendants, long deadlineNanos) {
 			try {
 				long remaining = remainingMillis(deadlineNanos);
-				if (remaining > 0 && !process.waitFor(remaining, TimeUnit.MILLISECONDS)) {
+				if (remaining > 0 && process.isAlive()
+						&& !process.waitFor(remaining, TimeUnit.MILLISECONDS)) {
 					log.debug("Shell process did not exit within {} ms after forced destroy",
 							terminationTimeout);
 				}
@@ -865,6 +969,41 @@ public class ShellSessionManager {
 				catch (Exception e) {
 					log.debug("Descendant process {} did not confirm exit after destroy", ph.pid(), e);
 				}
+			}
+		}
+
+		private static boolean anyHandleAlive(List<ProcessHandle> handles) {
+			for (ProcessHandle ph : handles) {
+				try {
+					if (ph.isAlive()) {
+						return true;
+					}
+				}
+				catch (Exception ignored) {
+					// treat as not confirmably alive
+				}
+			}
+			return false;
+		}
+
+		/**
+		 * Windows {@code taskkill /F /T} terminates the pid and its entire child tree.
+		 * Used when {@link ProcessHandle} enumeration/destroy is incomplete.
+		 */
+		private void taskkillProcessTree(long pid) {
+			try {
+				Process taskkill = new ProcessBuilder(
+						"taskkill.exe", "/F", "/T", "/PID", Long.toString(pid))
+						.redirectErrorStream(true)
+						.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+						.start();
+				if (!taskkill.waitFor(Math.max(terminationTimeout, 1L), TimeUnit.MILLISECONDS)) {
+					taskkill.destroyForcibly();
+					log.debug("taskkill /T for pid {} did not finish within {} ms", pid, terminationTimeout);
+				}
+			}
+			catch (Exception e) {
+				log.debug("taskkill /T failed for pid {}", pid, e);
 			}
 		}
 
@@ -1356,6 +1495,16 @@ public class ShellSessionManager {
 			return this;
 		}
 
+		/**
+		 * Override the shell executable argv (default: {@code powershell.exe} on Windows,
+		 * {@code /bin/bash} elsewhere).
+		 * <p>
+		 * On Windows, bare PowerShell launches are wrapped as
+		 * {@code cmd.exe /d /c chcp 65001>nul & … -NoLogo -NoProfile -Command -} so
+		 * redirected stdin matches UTF-8 process I/O. Pass a command that already runs
+		 * {@code chcp 65001} (detected as a statement-leading token, not a path substring)
+		 * to skip that wrapper — for example when you need a custom profile or host mode.
+		 */
 		public Builder shellCommand(List<String> command) {
 			this.shellCommand = new ArrayList<>(command);
 			return this;
