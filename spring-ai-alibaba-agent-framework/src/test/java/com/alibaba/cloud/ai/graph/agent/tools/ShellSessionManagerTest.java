@@ -859,4 +859,37 @@ class ShellSessionManagerTest {
 			manager.cleanup(cfg);
 		}
 	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void utf8CommandInputIsAcceptedByPowerShell() throws Exception {
+		// Regression for Codex P2 on #5305: forcing UTF-8 Java writers without putting
+		// Windows PowerShell on CP65001 turns '测试' into mojibake (娴嬭瘯) inside the shell.
+		Path workspace = Files.createTempDirectory("shell_session_utf8_in_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-win-input").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult codePoints = manager.executeCommand(
+					"$s='测试'; Write-Output ('CPS:' + (($s.ToCharArray() | ForEach-Object { [int]$_ }) -join ','))",
+					cfg);
+			assertFalse(codePoints.isTimedOut(), "command should not time out");
+			assertEquals(0, codePoints.getExitCode());
+			assertTrue(codePoints.getOutput().contains("CPS:27979,35797"),
+					() -> "expected UTF-16 code points for 测试, got: " + codePoints.getOutput()
+							+ " (defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+
+			ShellSessionManager.CommandResult nativeOut = manager.executeCommand(
+					"Write-Output ([char]0x4F60+[char]0x597D+[char]0x4E16+[char]0x754C)", cfg);
+			assertFalse(nativeOut.isTimedOut(), "command should not time out");
+			assertEquals(0, nativeOut.getExitCode());
+			assertTrue(nativeOut.getOutput().contains(UTF8_HELLO_WORLD),
+					() -> "expected PowerShell native UTF-8 stdout, got: " + nativeOut.getOutput()
+							+ " (defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
 }

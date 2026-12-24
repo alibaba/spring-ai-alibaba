@@ -391,14 +391,15 @@ public class ShellSessionManager {
 			this.env = env;
 			this.terminationTimeout = terminationTimeout;
 			this.outputQueue = new LinkedBlockingQueue<>();
-			// Detect shell type
-			String shellCmd = command.isEmpty() ? "" : command.get(0).toLowerCase();
-			this.isPowerShell = shellCmd.contains("powershell");
-			this.isWindows = shellCmd.contains("cmd") || isPowerShell;
+			// Detect shell type across the full command line so wrappers such as
+			// `cmd.exe /c chcp 65001>nul & powershell.exe` still count as PowerShell.
+			String joined = String.join(" ", command).toLowerCase();
+			this.isPowerShell = joined.contains("powershell");
+			this.isWindows = joined.contains("cmd") || isPowerShell;
 		}
 
 		void start() throws IOException {
-			ProcessBuilder pb = new ProcessBuilder(command);
+			ProcessBuilder pb = new ProcessBuilder(resolveLaunchCommand());
 			pb.directory(workspace.toFile());
 			pb.environment().putAll(env);
 			pb.redirectErrorStream(false); // Keep stderr separate for better error tracking
@@ -406,6 +407,8 @@ public class ShellSessionManager {
 			process = pb.start();
 			// Use UTF-8 explicitly so shell I/O is consistent with GrepSearchTool /
 			// LocalFilesystemBackend and correct on Windows (often GBK default).
+			// Windows PowerShell must be launched under CP65001 (see resolveLaunchCommand)
+			// or it will still decode redirected stdin with the ANSI/OEM code page.
 			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
 			// Fresh queue per process generation: reader threads of a previous
 			// process may still offer their EOF markers after a restart, and those
@@ -446,6 +449,59 @@ public class ShellSessionManager {
 					queue.offer(new OutputLine("stderr", null)); // EOF marker
 				}
 			}, "shell-stderr-reader").start();
+		}
+
+		/**
+		 * Windows PowerShell 5.x reads redirected stdin using the process ANSI/OEM code
+		 * page (often GBK). Setting {@code [Console]::InputEncoding} after start does
+		 * not fix that. Launch under CP65001 and use {@code -Command -} so the host
+		 * stays non-interactive (no prompt/logo pollution in command output).
+		 */
+		private List<String> resolveLaunchCommand() {
+			if (!isPowerShell || !isOsWindows() || isUtf8CodePageConfigured(command)) {
+				return command;
+			}
+			List<String> psArgs = new ArrayList<>(command);
+			if (!hasStdinCommandMode(psArgs)) {
+				if (!hasIgnoreCaseFlag(psArgs, "-nologo")) {
+					psArgs.add("-NoLogo");
+				}
+				if (!hasIgnoreCaseFlag(psArgs, "-noprofile")) {
+					psArgs.add("-NoProfile");
+				}
+				psArgs.add("-Command");
+				psArgs.add("-");
+			}
+			return Arrays.asList("cmd.exe", "/c", "chcp 65001>nul & " + String.join(" ", psArgs));
+		}
+
+		private static boolean isOsWindows() {
+			return System.getProperty("os.name", "").toLowerCase().contains("windows");
+		}
+
+		private static boolean isUtf8CodePageConfigured(List<String> command) {
+			String joined = String.join(" ", command).toLowerCase();
+			return joined.contains("chcp") && joined.contains("65001");
+		}
+
+		private static boolean hasStdinCommandMode(List<String> command) {
+			for (int i = 0; i < command.size(); i++) {
+				String arg = command.get(i);
+				if (arg != null && arg.equalsIgnoreCase("-Command")
+						&& i + 1 < command.size() && "-".equals(command.get(i + 1))) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private static boolean hasIgnoreCaseFlag(List<String> command, String flag) {
+			for (String arg : command) {
+				if (arg != null && arg.equalsIgnoreCase(flag)) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		boolean restart() {
