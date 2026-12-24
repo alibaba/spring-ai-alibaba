@@ -343,6 +343,90 @@ public class ShellSessionManager {
 		return SESSION_REGISTRY.containsKey(threadId);
 	}
 
+	/**
+	 * Characters that force quoting when embedding an argv element into a
+	 * {@code cmd.exe /c} command string: whitespace, {@code "}, and cmd
+	 * metacharacters {@code ()%!^<>&|}.
+	 */
+	private static final String WINDOWS_CMD_QUOTE_TRIGGERS = " \t\n\u000B\"()%!^<>&|";
+
+	/**
+	 * Quote a single argument for embedding into a {@code cmd.exe /c} command string so
+	 * that cmd.exe and {@code CommandLineToArgvW} preserve its boundaries.
+	 * <p>
+	 * Implements the Windows {@code ArgvQuote} rules (escape {@code "} and trailing
+	 * {@code \} sequences) and also quotes when cmd metacharacters are present. Package
+	 * visibility for unit tests.
+	 *
+	 * @see <a href="https://learn.microsoft.com/en-us/archive/blogs/twistylittlepassagesallalike/everyone-quotes-command-line-arguments-the-wrong-way">
+	 * Everyone quotes command line arguments the wrong way</a>
+	 */
+	static String quoteWindowsCmdArgument(String argument) {
+		if (argument == null) {
+			return "\"\"";
+		}
+		boolean needsQuotes = argument.isEmpty();
+		if (!needsQuotes) {
+			for (int i = 0; i < argument.length(); i++) {
+				if (WINDOWS_CMD_QUOTE_TRIGGERS.indexOf(argument.charAt(i)) >= 0) {
+					needsQuotes = true;
+					break;
+				}
+			}
+		}
+		if (!needsQuotes) {
+			return argument;
+		}
+
+		StringBuilder out = new StringBuilder(argument.length() + 2);
+		out.append('"');
+		int numBackslashes = 0;
+		for (int i = 0; i < argument.length(); i++) {
+			char c = argument.charAt(i);
+			if (c == '\\') {
+				numBackslashes++;
+			}
+			else if (c == '"') {
+				appendAsciiBackslashes(out, numBackslashes * 2 + 1);
+				out.append('"');
+				numBackslashes = 0;
+			}
+			else {
+				appendAsciiBackslashes(out, numBackslashes);
+				numBackslashes = 0;
+				out.append(c);
+			}
+		}
+		// Escape trailing backslashes so the closing quote is a metacharacter, not literal.
+		appendAsciiBackslashes(out, numBackslashes * 2);
+		out.append('"');
+		return out.toString();
+	}
+
+	/**
+	 * Join argv elements into a single {@code cmd.exe /c} command fragment with each
+	 * element quoted/escaped. Package visibility for unit tests.
+	 */
+	static String joinWindowsCmdArguments(List<String> args) {
+		if (args == null || args.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < args.size(); i++) {
+			if (i > 0) {
+				sb.append(' ');
+			}
+			sb.append(quoteWindowsCmdArgument(args.get(i)));
+		}
+		return sb.toString();
+	}
+
+	private static void appendAsciiBackslashes(StringBuilder out, int count) {
+		for (int i = 0; i < count; i++) {
+			out.append('\\');
+		}
+	}
+
 	public Long getMaxOutputBytes() {
 		return maxOutputBytes;
 	}
@@ -472,7 +556,9 @@ public class ShellSessionManager {
 				psArgs.add("-Command");
 				psArgs.add("-");
 			}
-			return Arrays.asList("cmd.exe", "/c", "chcp 65001>nul & " + String.join(" ", psArgs));
+			// Must quote/escape each argv element: a bare String.join breaks paths such as
+			// C:\Program Files\PowerShell\7\pwsh.exe and any arg with cmd metacharacters.
+			return Arrays.asList("cmd.exe", "/c", "chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
 		}
 
 		private static boolean isOsWindows() {

@@ -29,6 +29,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -1032,6 +1035,76 @@ class ShellSessionManagerTest {
 					"13 UTF-8 bytes must exceed maxOutputBytes(10)");
 			assertFalse(result.getOutput().contains(UTF8_HELLO_WORLD),
 					"over-budget line must be omitted from output");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	// ==================== Windows cmd launch quoting ====================
+	// resolveLaunchCommand wraps PowerShell under `cmd.exe /c chcp 65001>nul & …`.
+	// A bare String.join breaks paths/args with spaces or cmd metacharacters.
+
+	@Test
+	void quoteWindowsCmdArgumentPreservesSpacesAndMetacharacters() {
+		assertEquals("powershell.exe", ShellSessionManager.quoteWindowsCmdArgument("powershell.exe"));
+		assertEquals("\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\"",
+				ShellSessionManager.quoteWindowsCmdArgument("C:\\Program Files\\PowerShell\\7\\pwsh.exe"));
+		assertEquals("\"C:\\Program Files (x86)\\pwsh.exe\"",
+				ShellSessionManager.quoteWindowsCmdArgument("C:\\Program Files (x86)\\pwsh.exe"));
+		assertEquals("\"C:\\tmp\\shell&amp\\pwsh.exe\"",
+				ShellSessionManager.quoteWindowsCmdArgument("C:\\tmp\\shell&amp\\pwsh.exe"));
+		assertEquals("\"\"", ShellSessionManager.quoteWindowsCmdArgument(""));
+		assertEquals("\"a\\\"b\"", ShellSessionManager.quoteWindowsCmdArgument("a\"b"));
+		// Trailing backslashes are doubled only when the argument is quoted.
+		assertEquals("C:\\dir\\", ShellSessionManager.quoteWindowsCmdArgument("C:\\dir\\"));
+		assertEquals("\"C:\\dir with space\\\\\"",
+				ShellSessionManager.quoteWindowsCmdArgument("C:\\dir with space\\"));
+	}
+
+	@Test
+	void joinWindowsCmdArgumentsQuotesEachElement() {
+		String joined = ShellSessionManager.joinWindowsCmdArguments(Arrays.asList(
+				"C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+				"-NoLogo",
+				"-NoProfile",
+				"-Command",
+				"-"));
+		assertEquals(
+				"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo -NoProfile -Command -",
+				joined);
+		assertFalse(joined.startsWith("C:\\Program "),
+				"executable path with spaces must not be left unquoted after join");
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void customShellPathWithSpacesLaunchesUnderChcpWrapper() throws Exception {
+		// Mimic C:\Program Files\...\pwsh.exe: copy powershell into a temp dir whose
+		// name contains spaces so the chcp wrapper must quote the executable path.
+		Path spacedDir = Files.createTempDirectory("shell Program Files ");
+		Path spacedShell = spacedDir.resolve("powershell.exe");
+		Path systemPowershell = Path.of(System.getenv("SystemRoot"),
+				"System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		Files.copy(systemPowershell, spacedShell, StandardCopyOption.REPLACE_EXISTING);
+
+		Path workspace = Files.createTempDirectory("shell_session_spaced_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.shellCommand(List.of(spacedShell.toString()))
+				.commandTimeout(10000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("spaced-shell-win").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"Write-Output 'SPACED_SHELL_OK'", cfg);
+			assertFalse(result.isTimedOut(),
+					() -> "spaced shell path should launch, output=" + result.getOutput());
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains("SPACED_SHELL_OK"),
+					() -> "expected marker from custom shell, got: " + result.getOutput());
 		}
 		finally {
 			manager.cleanup(cfg);
