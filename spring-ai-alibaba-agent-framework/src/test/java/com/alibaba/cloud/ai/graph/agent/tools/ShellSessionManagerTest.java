@@ -691,7 +691,7 @@ class ShellSessionManagerTest {
 			manager.initialize(cfg);
 			try {
 				ShellSessionManager.CommandResult result = manager.executeCommand(
-						"(sleep 120 &); sleep 120",
+						"sleep 120 & wait",
 						cfg);
 				assertTrue(result.isTimedOut(), "background+sleep command must time out");
 				assertTrue(result.isSessionRestarted());
@@ -1359,7 +1359,7 @@ class ShellSessionManagerTest {
 		assertEquals("\"C:\\tmp\\shell&amp\\pwsh.exe\"",
 				ShellSessionManager.quoteWindowsCmdArgument("C:\\tmp\\shell&amp\\pwsh.exe"));
 		assertEquals("\"\"", ShellSessionManager.quoteWindowsCmdArgument(""));
-		assertEquals("\"a\\\"b\"", ShellSessionManager.quoteWindowsCmdArgument("a\"b"));
+		assertEquals("^\"a\\^\"b^\"", ShellSessionManager.quoteWindowsCmdArgument("a\"b"));
 		// Trailing backslashes are doubled only when the argument is quoted.
 		assertEquals("C:\\dir\\", ShellSessionManager.quoteWindowsCmdArgument("C:\\dir\\"));
 		assertEquals("\"C:\\dir with space\\\\\"",
@@ -1370,6 +1370,35 @@ class ShellSessionManagerTest {
 				ShellSessionManager.quoteWindowsCmdArgument("C:\\tools\\%USERNAME%\\powershell.exe"));
 	}
 
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	void embeddedQuotesAndCmdMetacharactersRoundTrip() throws Exception {
+		Path script = Files.createTempFile("shell argv ", ".ps1");
+		Files.writeString(script, "[Console]::WriteLine($args[0])");
+		try {
+			for (String argument : List.of("a\"&b", "a\"|b", "a\"^b", "a\"(b)", "a\"%USERNAME%!b", "a\\\"&b\\")) {
+				ProcessBuilder builder = new ProcessBuilder("cmd.exe", "/d", "/v:off", "/c",
+						"chcp 65001>nul & " + ShellSessionManager.joinWindowsCmdArguments(List.of(
+								"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.toString(), argument)));
+				builder.environment().put("__LC_LITERAL_PERCENT__", "%");
+				Process child = builder.redirectErrorStream(true).start();
+				try {
+					assertTrue(child.waitFor(10, TimeUnit.SECONDS));
+					assertEquals(0, child.exitValue(), () -> { try { return new String(child.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); } });
+					assertEquals(argument, new String(child.getInputStream().readAllBytes(),
+							java.nio.charset.StandardCharsets.UTF_8).stripTrailing());
+				}
+				finally {
+					child.descendants().forEach(ProcessHandle::destroyForcibly);
+					child.destroyForcibly();
+				}
+			}
+		}
+		finally {
+			Files.deleteIfExists(script);
+		}
+	}
 	@Test
 	void wrapPowerShellRecognizesStdinCommandAliases() {
 		assertTrue(ShellSessionManager.hasPowerShellStdinCommandMode(

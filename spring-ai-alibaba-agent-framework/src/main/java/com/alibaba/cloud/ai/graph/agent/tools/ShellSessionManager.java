@@ -410,6 +410,19 @@ public class ShellSessionManager {
 		// Escape trailing backslashes so the closing quote is a metacharacter, not literal.
 		appendAsciiBackslashes(out, numBackslashes * 2);
 		out.append('"');
+		// cmd parses quotes before the child applies Windows argv parsing.
+		// Escape all cmd metacharacters when literal quotes occur in an argument.
+		if (argument.indexOf('"') >= 0) {
+			StringBuilder escaped = new StringBuilder();
+			for (int i = 0; i < out.length(); i++) {
+				char c = out.charAt(i);
+				if (c == '"' || "()!^<>&|".indexOf(c) >= 0) {
+					escaped.append('^');
+				}
+				escaped.append(c);
+			}
+			return escaped.toString();
+		}
 		return out.toString();
 	}
 
