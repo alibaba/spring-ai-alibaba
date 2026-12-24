@@ -35,3 +35,14 @@ session_call receipt "{\"version\":\"agentrt.v1\",\"data\":{\"sessionId\":\"$SES
 | 异步工具回调 | `execution/complete` | 原执行号、作业 `handle`、状态和 `receiptId` |
 
 框架开发者可通过 [Harness Adapter](adapter.md) 处理认领和提交。实现其他语言的 Worker 时，以所部署源码的 `runtime/protocol/openapi.json` 为准，参见[协议定义](../../../runtime/protocol/openapi.json)。
+
+## 续读、实例登记和诊断
+
+| 路径 | 调用方 | 作用 |
+| --- | --- | --- |
+| `session/snapshot`、`session/history` | 客户端 | 快照支持 `windowSize`。从 `historyCursor` 向前读消息，沿 `cursor` 订阅事件 |
+| `worker/presence`、`execution/presence` | Agent Worker、Hands | 登记实例和容量。实例心跳与任务租约分别维护 |
+| `worker/confirmSignal` | 当前 Agent Worker | 确认收到定向控制，客户端通过事件观察实际效果 |
+| `admin/diagnostics` | 具备管理权限的运维服务 | 按会话与任务定位等待原因、认领实例和模型尝试 |
+
+以上路径使用 `POST /v1/` 前缀。直连 SSE 的恢复规则见[多副本订阅](subscriptions.md)，消息派发规则见[任务认领](dispatch.md)。

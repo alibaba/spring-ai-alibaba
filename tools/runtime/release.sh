@@ -21,13 +21,19 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage"/bin "$stage"/lib "$stage"/sdk
 ESBUILD=./node_modules/.bin/esbuild
 bundle() {
- "$ESBUILD" "$1" --bundle --platform=node --target=node22 --format=esm --external:@earendil-works/* --external:pg-native --banner:js='import {createRequire} from "node:module";const require=createRequire(import.meta.url);' --outfile="$stage/bin/$2.mjs"
+ "$ESBUILD" "$1" --bundle --platform=node --target=node22 --format=esm --external:@earendil-works/* --external:pg-native --banner:js='import {createRequire as bundleRequire} from "node:module";const require=bundleRequire(import.meta.url);' --outfile="$stage/bin/$2.mjs"
+ node --check "$stage/bin/$2.mjs"
  chmod +x "$stage/bin/$2.mjs"
 }
 bundle runtime/server/dist/index.js runtime
 bundle app-server/dist/main.js app-server
 cp app-server/dist/index.html app-server/dist/chat.bundle.js app-server/dist/chat.css "$stage/bin/"
 tools/runtime/package-pi.sh "$stage"
+if [ "$name" = agentrt ]; then
+ tools/runtime/package-mq.sh "$stage/mq-deps"
+ mv "$stage/mq-deps/node_modules" "$stage/bin/node_modules"
+ rm -rf "$stage/mq-deps"
+fi
 bundle workers/agent/dist/index.js agent-worker
 bundle clients/cli/dist/index.js agentrt
 bundle clients/acp/dist/index.js acp
@@ -38,7 +44,7 @@ bundle workers/hands/dist/index.js hands
 bundle harnesses/delegation/dist/stdio.js mcp
 bundle harnesses/delegation/dist/pi.js pi-extension
 if [ "$name" = agentrt ]; then
- for path in runtime/protocol runtime/core runtime/server runtime/storage runtime/connectors app-server sdk/agent/typescript sdk/agent/runtime-ts sdk/adapter/typescript sdk/hands/typescript sdk/hands/mcp workers/agent workers/hands clients/cli clients/acp harnesses/typescript harnesses/pi harnesses/codex harnesses/workspace harnesses/delegation; do
+ for path in runtime/protocol runtime/core runtime/rocketmq runtime/server runtime/storage runtime/connectors app-server sdk/agent/typescript sdk/agent/runtime-ts sdk/adapter/typescript sdk/hands/typescript sdk/hands/mcp workers/agent workers/hands clients/cli clients/acp harnesses/typescript harnesses/pi harnesses/codex harnesses/workspace harnesses/delegation; do
   (cd "$path"; pnpm pack --pack-destination "$stage/sdk" >/dev/null)
  done
  for module in runtime-sdk adapter-sdk hands-sdk spring-ai-adapter spring-ai-worker spring-ai-durable-starter rocketmq-relay agentscope-adapter agentscope-durable-starter agentscope-worker; do

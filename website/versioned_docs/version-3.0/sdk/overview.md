@@ -11,7 +11,9 @@ description: "通过 CLI、Web Chat、ACP 和 Agent SDK 连接本地或云端会
 
 [快速开始](quick-start.md) · [邀请成员](collaboration.md) · [跨会话待办](inbox.md) · [客户端 SDK 对照](reference.md)
 
-![应用、CLI、Web Chat 与编辑器通过 Agent SDK 接入本地 App Server 或 Cloud Agents](/img/docs-3.0/modules.svg)
+![应用、CLI、Web Chat 与编辑器通过 Agent SDK 接入本地 App Server 或 Cloud Agents](/img/docs-3.0/modules-zh.svg)
+
+应用从[会话 SDK](reference.md)进入，服务端开发者可按需接入[框架](../runtime/harnesses.md)或[工具执行器](../runtime/tools.md)。客户端只需目标服务的地址和用户凭据。
 
 ## 先选择会话保存在哪里
 

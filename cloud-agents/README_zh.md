@@ -1,21 +1,31 @@
 # Cloud Agents（Managed Agents）
 
-[统一客户端](../README.md#客户端与-sdk) 通过 Gateway 接入。访问 `/chat.html` 可使用与本地 App Server 相同的 Web Chat，`/personal` 提供平台专有的个人和团队功能。
+[English](README.md) · [自部署](deploy/README.md) · [创建托管会话](../docs/zh/cloud/quick-start.md) · [API 参考](docs/api-reference.md)
 
-Cloud Agents 管理业务 Agent 的发布、资源、授权和会话。平台统一运行 Pi，多个同构副本通过 Durable Runtime 认领任务。发布者配置模型、指令、Skill、工具和权限，无需部署或选择 Harness。
+**Cloud Agents 在 Durable Runtime 之上提供可自部署的 Agent 托管平台。** 团队发布指令、模型、Skill、MCP 和工作区版本。平台负责 Pi 运行环境、身份、授权和治理。多个业务 Agent 可以共用相同版本的 Pi 副本。
 
-[Gateway](gateway/) 为所有客户端提供统一入口。控制台、管理 API 和 Webhook 由 Control Plane 处理，`/v1/sessions` 及其子路径（含 SSE）由 Gateway 直接路由到 Agent Service。前端源码在 [control-plane/console/](control-plane/console/)，构建产物由同一个 Go 服务托管。应用可以通过 [Java SDK](../sdk/agent/java/README_zh.md) 或 [TypeScript SDK](../sdk/agent/typescript/) 接入。
+![控制面、会话数据面与执行环境](../docs/assets/cloud-zh.svg)
 
-Agent Service 负责创建和管理会话、执行 Turn、推送事件。版本和授权已下发时，登录仍有效的所有者可以在控制面停机期间创建首个会话。管理索引通过 RocketMQ 异步更新。详见[会话管理与故障边界](docs/durable-reconstruction.md)。
+## 一次请求经过哪些组件
 
-[控制台](http://127.0.0.1:18080/)和 [Personal Agent](http://127.0.0.1:18080/personal) 共用一个前端、一个部署包和登录状态。旧链接 `/personal.html` 仍可打开。
+| 入口 | 处理方 | 状态归属 |
+| --- | --- | --- |
+| Console、资源 API 和 Webhook | [Gateway](gateway/README.md) → [Control Plane](control-plane/README.md) | 租户、资源、发布版本、策略和管理索引 |
+| `/v1/sessions`、操作与 SSE | Gateway → [Agent Service](agent-service/README.md) | 会话目录、发布绑定、访问检查与接口投影 |
+| 已授权的推理和等待 | Agent Service → [Runtime](../runtime/README.md) ← [Pi Worker](../workers/agent/README.md) | 执行库保存 Turn、检查点、等待条件和结果。Pi 负责推理 |
+| 工具调用 | Runtime ↔ [Tool Worker](tool-worker/README.md) | Runtime 记录调用与结果，执行侧保留工具运行记录 |
 
-- [架构与支持边界](docs/durable-reconstruction.md)
-- [API 入门](docs/api-quickstart.md)
-- [API 参考](docs/api-reference.md)
-- [部署](deploy/README.md)
+用户只配置 Gateway 地址。Web Chat 位于 `/chat.html`，个人和团队工作台位于 `/personal`，均由 [Console](control-plane/console/README.md) 所在的 Go 服务托管。程序调用可使用 [Java](../sdk/agent/java/README_zh.md) 或 [TypeScript](../sdk/agent/typescript/README.md)。
 
-Agent Service 的 `platform` 包处理平台业务，`execution.remote` 负责签名调用 Runtime 和转换执行结果。Agent Worker 运行受管 Pi，Tool Worker 认领并执行工具。RocketMQ 传递权限、资源和会话索引变更。
+## 派发和恢复
+
+![Runtime 与 Pi、Hands 直接连接 RocketMQ](../docs/assets/dispatch-zh.svg)
+
+普通 Topic 向空闲的 Pi 分配可运行任务。LiteTopic 按实例投递控制、按执行 ID 关联工具命令与结果。派发逻辑内置于 Runtime，Worker 收到消息后仍要认领和校验。权限与配置变更使用另一组独立 Topic。详见 [RocketMQ 拓扑](docs/cloud-rocketmq.md)。
+
+用户访问和任务执行分别授权。控制面暂时不可用时，已具备绑定、配置和有效执行许可的任务可以继续。需要控制面资源的步骤保留等待状态。新登录、发布和部分管理操作需要控制面恢复。管理索引可能滞后，实时进度从会话接口读取。参见[授权和故障边界](docs/durable-reconstruction.md)。
+
+[会话窗口与事件续读](docs/events-and-streaming.md) · [共享会话与审批](../docs/zh/cloud/collaboration.md) · [设备与执行位置](../docs/zh/cloud/devices.md) · [运行诊断](../docs/zh/cloud/operations.md)
 
 ## 包名与升级
 

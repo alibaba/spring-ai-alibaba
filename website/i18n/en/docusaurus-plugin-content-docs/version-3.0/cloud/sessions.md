@@ -13,6 +13,12 @@ When a client opens a session through Gateway, Agent Service checks the callerâ€
 - **Member and resource permissions** can change. Current access determines whether a caller can read, steer or approve. External operations also require valid execution grants.
 - **Placement** can change in an eligible idle private session. Changes apply to subsequent Turns. See [devices and placement](devices.md).
 
+## Listing sessions and restoring on demand
+
+Use `GET /v1/sessions?summary=true&limit=100` to list visible session summaries. Agent Service skips loading a Runtime snapshot for every row. Pass `nextCursor` as `after` for the following page. Always check this cursor because permission filtering can return fewer than 100 items.
+
+Open a session with `GET /v1/sessions/{id}?windowSize=40` for recent work, unfinished turns and authorized approval details. Subscribe to `GET /v1/sessions/{id}/events/stream` with the snapshot's `cursor`. Current access permissions apply on each read. The SDK handles reconnection and expired cursors as described in [Streaming and reconnecting](../sdk/events.md).
+
 ## What happens during an interruption?
 
 | Condition | Behavior |

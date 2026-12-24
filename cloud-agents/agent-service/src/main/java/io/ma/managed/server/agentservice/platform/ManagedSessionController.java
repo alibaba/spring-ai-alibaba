@@ -15,14 +15,19 @@
  */
 package io.ma.managed.server.agentservice.platform;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import io.agentscope.durable.DurableException;
 import io.agentscope.durable.DurableJson;
+import io.ma.managed.server.agentservice.execution.remote.RuntimeClient;
 import io.ma.managed.server.durable.ManagedStageTiming;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -41,8 +46,10 @@ import reactor.core.scheduler.Schedulers;
 /** Thin transport. All store and provider calls run off Reactor's event loops. */
 @RestController
 public final class ManagedSessionController {
-    private static final int STREAM_BUFFER_CAPACITY = 256;
-    private static final Duration STREAM_POLICY_RECHECK = Duration.ofSeconds(15);
+    private record ReadKey(
+            String sessionId, String identity, String cursor, String preview, boolean messages) {}
+
+    private final Map<ReadKey, Mono<JsonNode>> reads = new ConcurrentHashMap<>();
     private final ManagedSessions sessions;
 
     public ManagedSessionController(ManagedSessions sessions) {
@@ -75,16 +82,28 @@ public final class ManagedSessionController {
     public Mono<String> list(
             @RequestHeader HttpHeaders headers,
             @RequestParam(required = false) String after,
-            @RequestParam(defaultValue = "100") int limit) {
+            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(defaultValue = "false") boolean summary) {
         return Mono.fromCallable(
-                        () -> DurableJson.value(sessions.list(headers, after, limit)).toString())
+                        () ->
+                                DurableJson.value(sessions.list(headers, after, limit, summary))
+                                        .toString())
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
     @GetMapping(value = "/v1/sessions/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
-    public Mono<String> get(@PathVariable String id, @RequestHeader HttpHeaders headers) {
+    public Mono<String> get(
+            @PathVariable String id,
+            @RequestHeader HttpHeaders headers,
+            @RequestParam(required = false) Integer windowSize) {
         return Mono.fromCallable(
-                        () -> DurableJson.value(sessions.authorizedView(id, headers)).toString())
+                        () ->
+                                DurableJson.value(
+                                                windowSize == null
+                                                        ? sessions.authorizedView(id, headers)
+                                                        : sessions.authorizedView(
+                                                                id, headers, windowSize))
+                                        .toString())
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
@@ -110,12 +129,16 @@ public final class ManagedSessionController {
                             if (queue != null) queue.close();
                             var body = DurableJson.parse(json);
                             return DurableJson.value(
-                                            sessions.request(
-                                                    id,
-                                                    headers,
-                                                    body.required("operation").asText(),
-                                                    body.path("payload"),
-                                                    requestId(headers)))
+                                            RuntimeClient.traced(
+                                                    headers.getFirst("traceparent"),
+                                                    () ->
+                                                            sessions.request(
+                                                                    id,
+                                                                    headers,
+                                                                    body.required("operation")
+                                                                            .asText(),
+                                                                    body.path("payload"),
+                                                                    requestId(headers))))
                                     .toString();
                         })
                 .subscribeOn(Schedulers.boundedElastic());
@@ -150,7 +173,9 @@ public final class ManagedSessionController {
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) String deltas,
             @RequestHeader HttpHeaders headers) {
-        String position = cursor == null ? headers.getFirst("Last-Event-ID") : cursor;
+        String resume = headers.getFirst("Last-Event-ID");
+        String position = resume == null || resume.isEmpty() ? cursor : resume;
+        String identity = DurableJson.hash(headers);
         boolean messages =
                 deltas != null
                         && Arrays.stream(deltas.split(","))
@@ -160,27 +185,50 @@ public final class ManagedSessionController {
                     var next = new AtomicReference<>(position);
                     var live = new AtomicReference<String>();
                     var opened = new AtomicBoolean();
-                    return Mono.fromCallable(
-                                    () -> {
-                                        var data = page(next.get(), 100);
-                                        if (messages) {
-                                            data.put("preview", true);
-                                            data.put("previewPosition", live.get());
-                                        }
-                                        return DurableJson.value(
-                                                sessions.request(
-                                                        id,
-                                                        headers,
-                                                        "events",
-                                                        DurableJson.value(data),
-                                                        "read"));
-                                    })
-                            .subscribeOn(Schedulers.boundedElastic())
+                    var delay = new AtomicLong();
+                    var lastWrite = new AtomicLong(System.nanoTime());
+                    return Mono.defer(
+                                    () ->
+                                            read(
+                                                    new ReadKey(
+                                                            id,
+                                                            identity,
+                                                            next.get(),
+                                                            live.get(),
+                                                            messages),
+                                                    headers))
                             .flatMapMany(
                                     batch -> {
-                                        opened.set(true);
+                                        boolean empty =
+                                                batch.required("events").isEmpty()
+                                                        && batch.path("previews").isEmpty();
+                                        boolean more = batch.path("hasMore").asBoolean();
+                                        delay.set(
+                                                more
+                                                        ? 0
+                                                        : empty
+                                                                ? Math.min(
+                                                                        messages ? 400 : 2000,
+                                                                        Math.max(
+                                                                                100,
+                                                                                delay.get() * 2))
+                                                                : 50);
                                         next.set(batch.required("cursor").asText());
                                         live.set(batch.path("previewPosition").asText(null));
+                                        if (empty
+                                                && System.nanoTime() - lastWrite.get()
+                                                        > Duration.ofSeconds(10).toNanos()) {
+                                            opened.set(true);
+                                            lastWrite.set(System.nanoTime());
+                                            return Flux.just(
+                                                    ServerSentEvent.<String>builder()
+                                                            .comment("heartbeat")
+                                                            .build());
+                                        }
+                                        if (!empty) {
+                                            opened.set(true);
+                                            lastWrite.set(System.nanoTime());
+                                        }
                                         var provisional =
                                                 Flux.fromIterable(batch.path("previews"))
                                                         .map(
@@ -213,11 +261,58 @@ public final class ManagedSessionController {
                                                                                 .build());
                                         return Flux.concat(provisional, committed);
                                     })
-                            .repeatWhen(done -> done.delayElements(Duration.ofMillis(400)))
+                            .repeatWhen(
+                                    done ->
+                                            done.concatMap(
+                                                    n -> Mono.delay(Duration.ofMillis(delay.get())),
+                                                    1))
+                            .onErrorResume(
+                                    DurableException.class,
+                                    error -> {
+                                        if (opened.get()
+                                                && error.code()
+                                                        == DurableException.Code.CURSOR_EXPIRED)
+                                            return Flux.just(
+                                                    ServerSentEvent.<String>builder()
+                                                            .event("resync")
+                                                            .data("{}")
+                                                            .build());
+                                        return Flux.error(error);
+                                    })
                             .onErrorResume(
                                     SecurityException.class,
                                     denied -> opened.get() ? Flux.empty() : Flux.error(denied));
                 });
+    }
+
+    // Share only simultaneous reads with identical request credentials and
+    // positions. Each client drains its page independently before polling again.
+    private Mono<JsonNode> read(ReadKey key, HttpHeaders headers) {
+        return reads.computeIfAbsent(
+                key,
+                k ->
+                        Mono.delay(Duration.ofMillis(5))
+                                .then(
+                                        Mono.fromCallable(
+                                                        () -> {
+                                                            var data = page(k.cursor(), 100);
+                                                            if (k.messages()) {
+                                                                data.put("preview", true);
+                                                                data.put(
+                                                                        "previewPosition",
+                                                                        k.preview());
+                                                            }
+                                                            return DurableJson.value(
+                                                                    sessions.request(
+                                                                            k.sessionId(),
+                                                                            headers,
+                                                                            "events",
+                                                                            DurableJson.value(data),
+                                                                            "read"));
+                                                        })
+                                                .subscribeOn(Schedulers.boundedElastic()))
+                                .doOnTerminate(() -> reads.remove(k))
+                                .cache());
     }
 
     private static Map<String, Object> page(String cursor, int limit) {

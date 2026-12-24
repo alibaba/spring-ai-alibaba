@@ -32,6 +32,8 @@ In this table `client` refers to TypeScript’s `AgentClient` or Java’s `Agent
 | Approve | `approve(turn, item, true)` | `approve(req, turn, item, true)` | `approve` |
 | Cancel | `cancel(turn)` | `cancel(req, turn)` | `cancel` |
 
+[Resuming subscriptions](events.md) shows how to save a view and cursor together. In TypeScript, call `watch({ fromSnapshot: true, windowSize: 40, includeMessages: true })` for recent activity. In the CLI, use `agentrt status --window 40`.
+
 ## Choosing extensions
 
 Local TypeScript clients can specify `threadId` to address a thread. The shared cloud interface accepts only `main`. Use the [task APIs](../cloud/tasks.md) for managed subtasks. Team sessions and device binding require Cloud Agents.

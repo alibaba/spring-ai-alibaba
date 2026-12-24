@@ -74,6 +74,7 @@ spec:
             - {name: MANAGED_AGENTS_PORT, value: {{ $port | quote }}}
             {{- end }}
             {{- if eq $plane "control-plane" }}
+            - {name: MANAGED_DURABLE_MQ_TLS, value: {{ $.Values.durable.mqTls | quote }}}
             - {name: MANAGED_DURABLE_MQ_NAMESPACE, value: {{ $.Values.durable.mqNamespace | quote }}}
             - {name: CONTROL_PLANE_HTTP_BIND, value: ":8081"}
             - {name: CONTROL_PLANE_PUBLIC_BIND, value: ":8080"}
@@ -97,9 +98,11 @@ spec:
             - {name: MANAGED_DURABLE_BRAIN_PARALLELISM, value: {{ $.Values.durable.brainParallelism | quote }}}
             - {name: MANAGED_DURABLE_MQ_RECEIVE_WAIT_MS, value: {{ $.Values.durable.mqReceiveWaitMs | quote }}}
             {{- else if eq $plane "tool-worker" }}
+            - {name: AGENTRT_DISPATCH, value: "rocketmq"}
             - {name: MANAGED_DURABLE_SERVICE_URL, value: "http://{{ $name }}-agent-service:9084/internal/durable/"}
             {{- end }}
             {{- if has $plane (list "agent-service" "tool-worker") }}
+            - {name: MANAGED_DURABLE_MQ_TLS, value: {{ $.Values.durable.mqTls | quote }}}
             - {name: MANAGED_DURABLE_MQ_NAMESPACE, value: {{ $.Values.durable.mqNamespace | quote }}}
             - {name: MANAGED_DURABLE_INITIALIZE_SCHEMA, value: "false"}
             - {name: MANAGED_DURABLE_OBJECTS, value: {{ $.Values.durable.objects | quote }}}

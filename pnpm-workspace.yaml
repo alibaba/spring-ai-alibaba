@@ -11,6 +11,7 @@ packages:
   - runtime/connectors
   - runtime/core
   - runtime/protocol
+  - runtime/rocketmq
   - runtime/server
   - runtime/storage
   - sdk/adapter/typescript
@@ -23,3 +24,9 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: false
+patchedDependencies:
+  rocketmq-client-nodejs@1.1.2: patches/rocketmq-client-nodejs@1.1.2.patch
+# Build the Linux release images on developer machines as well as in CI.
+supportedArchitectures:
+  os: [current, linux]
+  cpu: [current]

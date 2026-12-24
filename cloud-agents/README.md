@@ -1,21 +1,31 @@
 # Cloud Agents (Managed Agents)
 
-The [shared clients](../README.md#客户端与-sdk) connect through the Gateway. Open `/chat.html` for the same Web Chat served by the local App Server, or `/personal` for additional personal and team features.
+[中文](README_zh.md) · [Deployment](deploy/README.en.md) · [First session](../docs/en/cloud/quick-start.md) · [API reference](docs/api-reference.en.md)
 
-Cloud Agents manages publishing, resources, permissions and sessions. Identical Pi replicas claim work from Durable Runtime. Publishers configure models, instructions, skills, tools and permissions. The platform supplies the Harness.
+**Cloud Agents is a self-hosted platform built on Durable Runtime.** Publishers select instructions, models, skills, MCP services and workspaces. The platform supplies a managed Pi fleet. Multiple agents can share compatible Pi replicas.
 
-[Gateway](gateway/) provides one endpoint for all clients. It routes the console, management APIs and webhooks to Control Plane and sends `/v1/sessions` and its subpaths, including SSE, directly to Agent Service. The [frontend](control-plane/console/) is built into the same Go service image. Applications can connect through the [Java SDK](../sdk/agent/java/README.md) or the [TypeScript SDK](../sdk/agent/typescript/).
+![Gateway routing, authorization and execution](../docs/assets/cloud.svg)
 
-Agent Service owns Session creation, lifecycle, Turns and event delivery. For an already authenticated owner, the first Session can start while Control Plane is down if the Agent version and its grants are already available locally. The management index catches up through RocketMQ. See [Session ownership](docs/durable-reconstruction.en.md#session-ownership).
+## Routing and ownership
 
-The [console](http://127.0.0.1:18080/) and [Personal Agent](http://127.0.0.1:18080/personal) share one frontend, deployment and sign-in. Existing `/personal.html` links still work.
+| Traffic | Path | Responsibility |
+| --- | --- | --- |
+| Console, resources and webhooks | Gateway → Control Plane | Identity, releases, policy and management indexes |
+| `/v1/sessions`, actions and SSE | Gateway → Agent Service | Session directory, access checks, version binding and protocol translation |
+| Inference and waits | Agent Service → Runtime ← Pi Worker | Runtime persists turns and checkpoints. Pi runs the harness and calls the model |
+| External tools | Runtime ↔ Tool Worker | Runtime tracks calls and results. Hands keeps tool execution records |
 
-- [Architecture and supported scope](docs/durable-reconstruction.en.md)
-- [API quickstart](docs/api-quickstart.en.md)
-- [API reference](docs/api-reference.en.md)
-- [Deployment](deploy/README.en.md)
+Clients use one Gateway URL. Open `/chat.html` for Web Chat and `/personal` for the personal and team workspace. The Go service serves both UIs. Applications use the [Java](../sdk/agent/java/README.md) or [TypeScript](../docs/en/sdk/typescript.md) SDK.
 
-Agent Service keeps business logic in `platform` and signed Runtime calls and projections in `execution.remote`. Agent Worker runs managed Pi. Tool Worker claims tool calls from Runtime. RocketMQ delivers authorization, resource and session index changes.
+## Dispatch and recovery
+
+![RocketMQ work distribution and targeted delivery](../docs/assets/dispatch.svg)
+
+Pi consumes available work on a shared topic. LiteTopic routes controls by worker instance and tool updates by execution ID. Runtime owns dispatch. Workers still claim work and validate authority. Configuration changes and session indexes travel on separate topics. See [RocketMQ topology](docs/cloud-rocketmq.en.md).
+
+User access and execution grants have separate lifetimes. Existing sessions with valid grants and available resources can progress while Control Plane is offline. Steps that need a platform resource can wait for recovery. New sign-ins, publishing and some management operations require Control Plane. Session APIs expose live progress when management indexes lag.
+
+[Failure boundaries](docs/durable-reconstruction.en.md) · [Event streams](docs/events-and-streaming.en.md) · [Sharing](../docs/en/cloud/collaboration.md) · [Device placement](../docs/en/cloud/devices.md) · [Operations](../docs/en/cloud/operations.md)
 
 ## Package names and upgrades
 

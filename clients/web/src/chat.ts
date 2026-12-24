@@ -67,6 +67,40 @@ const active = () =>
       t.threadId === field("thread").value &&
       ["running", "waiting", "paused"].includes(t.status),
   );
+const windowSize = 40;
+let historyPage: HTMLElement | undefined;
+let historyCursor: string | undefined;
+
+let browseRequest = 0;
+async function browse(current: Session, cursor?: string) {
+  const request = ++browseRequest;
+  const page = await current.history({
+    direction: "backward",
+    limit: 60,
+    cursor,
+  });
+  if (current !== session || request !== browseRequest) return;
+  const body = element("section", "");
+  const rows = page.items
+    .slice()
+    .reverse()
+    .map((m: Data) => {
+      const row = element("article", "");
+      row.append(
+        element(
+          "small",
+          m.role + " · " + new Date(m.createdAt).toLocaleString(),
+        ),
+        element("p", m.text ?? m.name ?? "", m.role === "user" ? "user" : ""),
+      );
+      return row;
+    });
+  body.append(...rows);
+  historyPage = body;
+  historyCursor = page.cursor ?? undefined;
+  if (snapshot) render(snapshot, current);
+  el("timeline").scrollTop = 0;
+}
 function render(s: Snapshot, current: Session) {
   const write = !s.closed && ["owner", "editor"].includes(s.role);
   el("heading").textContent = s.title;
@@ -102,6 +136,27 @@ function render(s: Snapshot, current: Session) {
   const timeline = el("timeline");
   const follow =
     timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+  if (historyPage) {
+    if (historyPage.parentElement === timeline) return;
+    const back = action(
+      element("button", "返回实时会话", "quiet"),
+      async () => {
+        browseRequest++;
+        historyPage = undefined;
+        if (snapshot) render(snapshot, current);
+        timeline.scrollTop = timeline.scrollHeight;
+      },
+    );
+    timeline.replaceChildren(back);
+    if (historyCursor)
+      timeline.append(
+        action(element("button", "更早的消息", "quiet"), () =>
+          browse(current, historyCursor),
+        ),
+      );
+    timeline.append(historyPage);
+    return;
+  }
   const entries = s.turns.map((t) => {
     const row = element("article", "");
     const open = ["running", "waiting", "paused", "queued"].includes(t.status);
@@ -177,6 +232,12 @@ function render(s: Snapshot, current: Session) {
       );
     return row;
   });
+  if (s.historyCursor || s.turns.length >= windowSize)
+    entries.unshift(
+      action(element("button", "按页查看历史消息", "quiet"), () =>
+        browse(current),
+      ),
+    );
   timeline.replaceChildren(...entries);
   if (follow) timeline.scrollTop = timeline.scrollHeight;
 }
@@ -187,6 +248,8 @@ function clear() {
   el("placement").hidden = true;
   session = undefined;
   snapshot = undefined;
+  historyPage = undefined;
+  historyCursor = undefined;
   previews.clear();
   el("timeline").replaceChildren();
   el("heading").textContent = "选择或新建会话";
@@ -201,11 +264,14 @@ function clear() {
 async function retrySnapshot(current: Session, signal: AbortSignal) {
   for (;;) {
     try {
-      return await current.snapshot(signal, true);
+      return await current.snapshot(signal, true, windowSize);
     } catch (e) {
       if (
         signal.aborted ||
-        (e instanceof Error && "status" in e && Number(e.status) < 500)
+        (e instanceof Error &&
+          "status" in e &&
+          Number(e.status) < 500 &&
+          Number(e.status) !== 429)
       )
         throw e;
       await delay(600, signal);
@@ -226,6 +292,7 @@ async function join(id: string) {
     for await (const update of current.watch({
       fromSnapshot: true,
       includeMessages: true,
+      windowSize,
       preview: true,
       signal: ctrl.signal,
     })) {
@@ -255,7 +322,11 @@ async function join(id: string) {
         BigInt(update.event.seq) <= BigInt(snapshot.sequence)
       )
         continue;
-      if (update.type === "snapshot") previews.clear();
+      if (update.type === "snapshot") {
+        previews.clear();
+        historyPage = undefined;
+        historyCursor = undefined;
+      }
       const next =
         update.type === "snapshot"
           ? update.snapshot
@@ -283,28 +354,49 @@ async function join(id: string) {
     throw error;
   }
 }
+let directoryGeneration = 0;
 async function refresh() {
-  const items: Data[] = [];
-  let after: string | undefined;
-  for (;;) {
-    const page = await client.list(after);
-    items.push(...page.items);
-    after = page.nextCursor;
-    if (!after) break;
+  const generation = ++directoryGeneration;
+  const owner = client;
+  const list = el("list");
+  list.replaceChildren();
+  async function page(after?: string) {
+    const result = await owner.list(after);
+    if (owner !== client || generation !== directoryGeneration) return;
+    list.querySelector("[data-more]")?.remove();
+    list.append(
+      ...result.items
+        .slice()
+        .reverse()
+        .map((s) => {
+          const button = action(element("button", s.title), () =>
+            join(s.sessionId),
+          );
+          button.dataset.id = s.sessionId;
+          button.setAttribute(
+            "aria-current",
+            String(s.sessionId === session?.sessionId),
+          );
+          return button;
+        }),
+    );
+    if (result.nextCursor) {
+      const more = action(
+        element("button", "加载更多会话", "quiet"),
+        async () => {
+          more.setAttribute("disabled", "true");
+          try {
+            await page(result.nextCursor);
+          } finally {
+            more.removeAttribute("disabled");
+          }
+        },
+      );
+      more.dataset.more = "true";
+      list.append(more);
+    }
   }
-  el("list").replaceChildren(
-    ...items.reverse().map((s) => {
-      const button = action(element("button", s.title), () =>
-        join(s.sessionId),
-      );
-      button.dataset.id = s.sessionId;
-      button.setAttribute(
-        "aria-current",
-        String(s.sessionId === session?.sessionId),
-      );
-      return button;
-    }),
-  );
+  await page();
 }
 if (mode === "cloud") {
   field("agent").value = "";

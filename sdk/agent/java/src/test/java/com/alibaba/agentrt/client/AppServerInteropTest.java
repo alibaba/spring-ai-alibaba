@@ -70,6 +70,12 @@ class AppServerInteropTest {
             var snapshot = dest.snapshot();
             assertTrue(snapshot.required("turns").isEmpty());
             assertEquals(src.sessionId(), snapshot.at("/origin/sessionId").asText());
+            for (int i = 0; i < 3; i++) src.submit("read-" + i, "message " + i);
+            var recent = src.snapshot(1);
+            assertEquals(1, recent.required("windowSize").asInt());
+            assertEquals(2, recent.required("messages").size());
+            var page = src.historyBefore(recent.required("historyCursor").asText(), 1);
+            assertEquals(1, page.required("items").size());
         } finally {
             app.destroy();
             if (!app.waitFor(6, TimeUnit.SECONDS)) app.destroyForcibly();

@@ -4,20 +4,11 @@
 
 The standalone Runtime schedules all sessions. Clients use the platform API. Agent Service manages authorization and the session directory. Agent Worker runs managed Pi and scales independently from the session API. Each replica restores the frozen model route, tool permissions and workspace for its current task. The platform enforces approval and tool execution policies.
 
-```mermaid
-flowchart LR
-  Clients --> Gateway
-  Gateway -->|Management| CP[Control Plane]
-  Gateway -->|Sessions · SSE| AS[Agent Service]
-  CP -.->|RocketMQ| AS
-  AS -->|agentrt.v1| RT[Durable Runtime]
-  AW[Pi Worker × N] -->|Claim · commit| RT
-  AW --> Model
-  TW[Tool Worker] -->|Claim · result| RT
-  TW -->|Authorize| AS
-  TW --> Tools[Sandbox · MCP]
-  RT --> DB[(Execution store)]
-```
+![Cloud Agents](../../docs/assets/cloud.svg)
+
+Hands checks authorization with Agent Service before starting tools. Resource updates and execution notifications use separate topics.
+
+The managed Workers connect directly to [RocketMQ](cloud-rocketmq.en.md). Free Pi instances receive Turns on a shared Topic. LiteTopics route controls by instance and tool commands and results by execution ID. Each delivery requires a matching Runtime claim. External Workers keep their HTTP long polls. Embedded Workers run in the App Server process.
 
 `platform/RemoteSessions` implements `AgentExecution` and `TurnAdmissions`. The `execution/remote` package signs requests and maps responses. A platform `runId` identifies the same Runtime Turn across Worker attempts. See the [architecture and protocol](../../docs/runtime/architecture.md).
 

@@ -1,40 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" role="img" aria-labelledby="title">
-  <title id="title">Two ways to connect to Agent Runtime</title>
-  <defs>
-    <marker id="tip" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0 7 3.5 0 7Z" fill="#2755ab"/></marker>
-    <marker id="claim" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0 7 3.5 0 7Z" fill="#167569"/></marker>
-  </defs>
-  <rect width="900" height="480" fill="#f5f8ff" rx="16"/>
-  <g font-family="system-ui, sans-serif" font-size="21" text-anchor="middle" fill="#112d55" font-weight="600">
-    <rect x="36" y="18" width="828" height="58" rx="13" fill="#162e57"/>
-    <text x="450" y="55" font-size="23" fill="#fff">CLI   ·   Web Chat   ·   ACP   ·   Client SDK</text>
-    <g transform="translate(18 0)">
-      <rect x="0" y="104" width="420" height="355" fill="#e9f0ff" stroke="#bdd0ef" rx="16"/>
-      <text x="210" y="139" font-size="22">Self-hosted agent</text>
-      <rect x="26" y="158" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
-      <text x="210" y="193">App Server / Session API</text>
-      <path d="M56 76V155" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
-      <path d="M210 214V253" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
-      <rect x="26" y="256" width="368" height="60" rx="11" fill="#0e6b60"/>
-      <text x="210" y="294" font-size="23" fill="#fff">Durable Runtime</text>
-      <rect x="26" y="380" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
-      <text x="210" y="415">Your framework or harness</text>
-      <path d="M210 380V320" stroke="#167569" stroke-width="2.4" stroke-dasharray="6 4" marker-end="url(#claim)"/>
-      <text x="226" y="354" text-anchor="start" fill="#126158" font-size="17">Claim / commit</text>
-    </g>
-    <g transform="translate(462 0)">
-      <rect x="0" y="104" width="420" height="355" fill="#e9f0ff" stroke="#bdd0ef" rx="16"/>
-      <text x="210" y="139" font-size="22">Cloud Agents</text>
-      <rect x="26" y="158" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
-      <text x="210" y="193">Gateway → Agent Service</text>
-      <path d="M56 76V155" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
-      <path d="M210 214V253" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
-      <rect x="26" y="256" width="368" height="60" rx="11" fill="#0e6b60"/>
-      <text x="210" y="294" font-size="23" fill="#fff">Durable Runtime</text>
-      <rect x="26" y="380" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
-      <text x="210" y="415">Managed Pi worker</text>
-      <path d="M210 380V320" stroke="#167569" stroke-width="2.4" stroke-dasharray="6 4" marker-end="url(#claim)"/>
-      <text x="226" y="354" text-anchor="start" fill="#126158" font-size="17">Claim / commit</text>
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 483" width="1200" height="483" role="img" aria-labelledby="title">
+<title id="title">Local, self-hosted and managed deployments each own their state</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="483" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="20" y="18" width="1160" height="137" rx="21" fill="#f1f5fb" stroke="#a4bcd7" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="42" y="53" text-anchor="start" fill="#395e87" font-size="21" font-weight="700">Local development</text>
+<rect x="46" y="69" width="235" height="64" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="163.5" y="109" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">CLI · Web · ACP</text>
+<rect x="364" y="69" width="217" height="64" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="472.5" y="109" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">App Server</text>
+<rect x="670" y="69" width="230" height="64" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="785" y="109" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Runtime</text>
+<rect x="986" y="69" width="168" height="64" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="1070" y="109" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">SQLite</text>
+<path d="M281 101H361" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="322" y="86" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTP</text>
+<path d="M581 101H667" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="625" y="86" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Local</text>
+<path d="M900 101H983" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<rect x="20" y="173" width="1160" height="137" rx="21" fill="#f1f5fb" stroke="#a4bcd7" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="42" y="208" text-anchor="start" fill="#395e87" font-size="21" font-weight="700">Self-hosted service</text>
+<rect x="46" y="224" width="235" height="64" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="163.5" y="264" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">App / framework</text>
+<rect x="364" y="224" width="217" height="64" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="472.5" y="264" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Session API</text>
+<rect x="670" y="224" width="230" height="64" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="785" y="264" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Runtime</text>
+<rect x="986" y="224" width="168" height="64" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="1070" y="264" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">PostgreSQL</text>
+<path d="M281 256H361" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="322" y="241" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTP</text>
+<path d="M581 256H667" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="625" y="241" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Submit</text>
+<path d="M900 256H983" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<rect x="20" y="328" width="1160" height="137" rx="21" fill="#f1f5fb" stroke="#a4bcd7" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="42" y="363" text-anchor="start" fill="#395e87" font-size="21" font-weight="700">Cloud Agents</text>
+<rect x="46" y="379" width="235" height="64" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="163.5" y="419" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Client / SDK</text>
+<rect x="364" y="379" width="217" height="64" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="472.5" y="419" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Agent Service</text>
+<rect x="670" y="379" width="230" height="64" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="785" y="419" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Runtime</text>
+<rect x="986" y="379" width="168" height="64" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="1070" y="419" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">PostgreSQL</text>
+<path d="M281 411H361" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="322" y="396" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Gateway</text>
+<path d="M581 411H667" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="625" y="396" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Sign</text>
+<path d="M900 411H983" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+</g>
 </svg>

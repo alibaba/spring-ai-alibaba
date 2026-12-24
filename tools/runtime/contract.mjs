@@ -70,6 +70,10 @@ const properties = {
     items: object({ name: id, text: str }, ["name", "text"]),
   },
   instanceId: id,
+  dispatchId: id,
+  capacity: { type: "integer", minimum: 1, maximum: 1024 },
+  version: id,
+  offline: { type: "boolean" },
   harnessDevice: { type: ["string", "null"] },
   confirmDevices: object(),
   channel: { enum: ["heartbeat", "model", "hands"] },
@@ -172,6 +176,15 @@ const mandatory = {
     fork: ["threadId", "requestId"],
   },
   worker: {
+    presence: ["instanceId", "harness", "stateVersion", "version", "capacity"],
+    confirmSignal: [
+      "sessionId",
+      "instanceId",
+      "turnId",
+      "runId",
+      "epoch",
+      "dispatchId",
+    ],
     claim: ["harness", "stateVersion"],
     commit: [...lease, "commitId", "kind"],
     artifact: [...lease, "name", "requestId", "base64"],
@@ -180,6 +193,7 @@ const mandatory = {
     context: [...lease, "kind"],
   },
   execution: {
+    presence: ["instanceId", "version", "capacity"],
     complete: ["sessionId", "executionId", "handle", "receiptId", "status"],
     stage: [
       "sessionId",
@@ -204,6 +218,7 @@ const mandatory = {
   },
   admin: {
     inspect: ["sessionId", "turnId"],
+    diagnostics: ["sessionId", "turnId"],
     expire: ["sessionId", "before"],
     access: ["subject", "enabled", "revision"],
     reconcile: ["sessionId", "executionId", "requestId", "status", "evidence"],
@@ -275,6 +290,7 @@ for (const [group, list] of Object.entries(operations)) {
             ...required,
             ...(group === "session" && op === "fork" ? ["position"] : []),
             ...fields[group].split(" "),
+            ...(name === "session_snapshot" ? ["windowSize"] : []),
             ...(name === "session_configurePlacement"
               ? ["confirmDevices"]
               : []),
@@ -310,7 +326,18 @@ for (const [group, list] of Object.entries(operations)) {
             ...(name === "session_submit"
               ? ["expectedPlacementRevision", "taskBudget"]
               : []),
-            ...(name === "worker_claim" ? ["agentId", "instanceId"] : []),
+            ...(name === "worker_claim"
+              ? ["agentId", "instanceId", "sessionId", "dispatchId", "turnId"]
+              : []),
+            ...(name === "execution_claim"
+              ? ["sessionId", "dispatchId", "waitMs", "instanceId"]
+              : []),
+            ...(name === "admin_diagnostics" ? ["after"] : []),
+            ...(name === "admin_drain" ? ["instanceId"] : []),
+            ...(name === "worker_presence" || name === "execution_presence"
+              ? ["offline"]
+              : []),
+            ...(name === "admin_poll" ? ["waitMs"] : []),
             ...(name === "execution_renew" ? ["admit"] : []),
             ...(name === "worker_commit"
               ? ["programStep", "delayMs", "timerOnly"]
@@ -327,6 +354,22 @@ for (const [group, list] of Object.entries(operations)) {
       ),
       required,
     );
+    if (name === "session_snapshot")
+      shape.properties.windowSize = {
+        type: "integer",
+        minimum: 1,
+        maximum: 250,
+      };
+    if (name === "worker_claim" || name === "execution_claim") {
+      shape.if = { required: ["dispatchId"] };
+      shape.then = {
+        required:
+          name === "worker_claim"
+            ? ["sessionId", "turnId", "instanceId"]
+            : ["sessionId", "executionId"],
+        properties: { waitMs: { const: 0 } },
+      };
+    }
     if (name === "execution_complete") {
       shape.properties = Object.fromEntries(
         [...required, "result"].map((k) => [k, properties[k] ?? {}]),
@@ -376,13 +419,25 @@ for (const [group, list] of Object.entries(operations)) {
 document.paths["/v1/session/watch"] = {
   get: {
     operationId: "session_watch",
-    parameters: ["sessionId", "threadId", "cursor", "preview"].map((name) => ({
-      name,
-      in: "query",
-      required: name === "sessionId",
-      schema: name === "preview" ? { type: "boolean" } : str,
-    })),
+    parameters: [
+      {
+        name: "Last-Event-ID",
+        in: "header",
+        description:
+          "Resume after this committed event. Takes precedence over cursor.",
+        schema: str,
+      },
+      ...["sessionId", "threadId", "cursor", "preview"].map((name) => ({
+        name,
+        in: "query",
+        required: name === "sessionId",
+        schema: name === "preview" ? { type: "boolean" } : str,
+      })),
+    ],
     responses: {
+      410: {
+        description: "Expired cursor. Reload the snapshot before resuming.",
+      },
       200: {
         description: "Committed events plus optional previews",
         content: { "text/event-stream": { schema: str } },

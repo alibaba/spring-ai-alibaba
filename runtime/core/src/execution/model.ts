@@ -90,9 +90,14 @@ export async function dispatch(
   );
   // Reject the batch before publishing any branch. A partial launch can
   // otherwise strand a sibling waiting for a human approval.
-  if (t.taskBudget && calls.filter((call) => th.definition.tools.some(
-      (tool) => tool.name === call.name && tool.metadata?.childTask === true,
-    )).length > t.taskBudget.maxParallel) {
+  if (
+    t.taskBudget &&
+    calls.filter((call) =>
+      th.definition.tools.some(
+        (tool) => tool.name === call.name && tool.metadata?.childTask === true,
+      ),
+    ).length > t.taskBudget.maxParallel
+  ) {
     await finish(c, t, "failed", "Task parallelism reached");
     return;
   }
@@ -105,17 +110,26 @@ export async function dispatch(
     const registered = th.definition.tools.find((tool) => tool.name === name);
     check(registered, "unregistered tool");
     const deviceId = t.placement?.tools[name];
-    const binding = deviceId && Object.hasOwn(t.placement!.tools, name)
-      ? { ...registered, route: "hands" as const, target: deviceTarget(c.sk,c.session.owner, deviceId),
-          approval: true, metadata: { deviceId }, credentialRef: undefined, completionSubject: undefined }
-      : registered.route === "hands" && c.session.devices?.[name]
+    const binding =
+      deviceId && Object.hasOwn(t.placement!.tools, name)
         ? {
             ...registered,
-            target: c.session.devices[name],
-            manifest: c.session.manifests?.[name] ?? registered.manifest,
+            route: "hands" as const,
+            target: deviceTarget(c.sk, c.session.owner, deviceId),
+            approval: true,
+            metadata: { deviceId },
+            credentialRef: undefined,
+            completionSubject: undefined,
           }
-        : registered;
+        : registered.route === "hands" && c.session.devices?.[name]
+          ? {
+              ...registered,
+              target: c.session.devices[name],
+              manifest: c.session.manifests?.[name] ?? registered.manifest,
+            }
+          : registered;
     const call: Call = {
+      traceparent: t.traceparent,
       executionId: uuid(),
       runId: t.runId!,
       stepId: ref.stepId,
@@ -128,7 +142,7 @@ export async function dispatch(
       name,
       args,
       binding,
-      ...(binding.target?.startsWith("personal:") && {deviceAdmitted:false}),
+      ...(binding.target?.startsWith("personal:") && { deviceAdmitted: false }),
       iteration: 0,
       status: binding.approval ? "approval" : "pending",
       deadline: 0,

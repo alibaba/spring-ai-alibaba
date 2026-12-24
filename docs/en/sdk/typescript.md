@@ -42,6 +42,8 @@ unset AGENTRT_TOKEN
 
 Both calls should print the same `turnId`. Persist `sessionId` and `requestId` with the business record before sending. After a timeout, check the receipt and retry with the same ID and original input only if missing. Generate a new ID for a new user request.
 
+To display a long session, pass `fromSnapshot: true, includeMessages: true, windowSize: 40` to `session.watch`. Fetch older messages with `historyCursor` while keeping the live subscription open. See [event streaming](events.md) for the full example.
+
 ## Connect to a hosted agent
 
 ```ts

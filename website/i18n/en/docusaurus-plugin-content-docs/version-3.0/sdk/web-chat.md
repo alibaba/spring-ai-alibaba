@@ -13,6 +13,8 @@ Web Chat lets you join a conversation in progress. Choose the service that owns 
 | Cloud Agents | `http://127.0.0.1:18080/chat.html` | Personal platform token |
 | Cloud personal workspace | `http://127.0.0.1:18080/personal` | Platform account with agent and workspace management |
 
+For long sessions, Web Chat opens the latest 40 Turns and any older unfinished tasks. Loading earlier messages keeps live updates running. A reopened view uses committed state and events, so live previews can briefly differ between devices.
+
 ## Join from another window
 
 1. In the [quick start](../quick-start.md), leave the task waiting for approval and keep the Turn ID printed by the CLI.
@@ -29,3 +31,5 @@ Clients read the same snapshot and [event stream](events.md). Live text is a tem
 Open the execution location panel in a personal session. Check the service that owns the session, the model endpoint, the target device and its directory. Moving one tool leaves the other tools in place. Resolve pending work and approvals before changing locations. Confirmed changes apply to future Turns.
 
 If the selected device goes offline, the task waits for it. Check the [pairing and device process](../cloud/devices.md) before resubmitting. To continue with another harness, [review and import context](personal.md).
+
+The session directory loads up to 100 entries per page. Opening a session shows the last 40 turns and any older unfinished work. Browse message history in pages of 60 while the live subscription stays connected. Return to the live view to see the latest progress.

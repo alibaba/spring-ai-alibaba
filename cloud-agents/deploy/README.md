@@ -2,6 +2,8 @@
 
 Gateway、Control Plane（含 Console）、Agent Service、Durable Runtime、Agent Worker、Tool Worker 分开部署。本地配置包含 PostgreSQL 17、RocketMQ 5、数据库初始化任务和测试模型。仅 Gateway 对外提供平台 API。
 
+![托管服务与部署边界](../../docs/assets/cloud-zh.svg)
+
 ## 使用独立 Durable Runtime
 
 本地按下方命令初始化。`init` 在 `local/.env.runtime` 生成平台签名密钥、两种 Worker 令牌和测试模型路由。`build` 同时构建平台和独立运行时镜像。`up` 加载 `runtime.yaml`，默认项目名是 `agentrt-independent`。请勿将密钥文件复制到其他环境。
@@ -12,6 +14,19 @@ Gateway、Control Plane（含 Console）、Agent Service、Durable Runtime、Age
 2. Agent Service 的 `MANAGED_DURABLE_MODEL_BINDINGS` 只声明连接信息。使用 `tools/runtime/model-routes.mjs` 计算路由。Agent Worker 通过 `AGENTRT_URL` 连接执行接口，令牌绑定租户、Harness 与模型路由。模型密钥只注入 Agent Worker，平台固定使用 `pi`。
 3. Tool Worker 的 `MANAGED_AGENTS_RUNTIME_URL` 指向执行接口，`MANAGED_AGENTS_RUNTIME_HANDS_TOKEN` 对应 `hands` 身份，目标与 Agent Service 的 `MANAGED_AGENTS_RUNTIME_HANDS` 一致，默认 `managed-tools`。启动前核验使用单独的 `MANAGED_AGENTS_HANDS_TOKEN`。
 4. 单一 Runtime 地址可同时提供会话与执行接口。拆分部署时，分别为平台和 Worker 指定 `AGENTRT_MODE=session`、`AGENTRT_MODE=worker` 对应的入口，两组服务连接同一执行库。基础 `compose.yaml` 适用于外接 Runtime，启动前请设置运行时地址并配置好对应的 Worker。
+
+### 云端任务派发
+
+通过 `AGENTRT_DISPATCH_CONCURRENCY` 限制每个 Runtime 的并发发布量。可选的 `AGENTRT_ADMIN_TOKEN` 和 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 用于[运行观测与单实例排空](../../docs/zh/cloud/operations.md)。
+
+`runtime.yaml` 启用 Runtime 内置派发。Runtime 和 Pi Worker 通过 Node.js SDK 直连 RocketMQ，Hands Worker 通过 Java SDK 接入。Runtime 在进程内发布事务派发记录并消费 Hands 回执。执行接口仍用于校验授权、认领、续租和提交。详见 [RocketMQ 拓扑和恢复行为](../docs/cloud-rocketmq.md)。
+
+如果使用外部 Runtime，设置 `AGENTRT_DISPATCH=rocketmq`，所有会写入状态的 Runtime 副本使用相同配置。为受管 `worker` 和 `hands` 身份添加 `"dispatch":"rocketmq"`。外部 HTTP Worker 使用独立凭据，不设置该字段。平台和 Worker 使用同一个 MQ 命名空间，每个独立部署使用不同的前缀。
+
+- **Pi** 使用含 MQ 客户端的 `node-worker` 镜像。为专用 Secret 提供 `AGENTRT_ROCKETMQ`、`AGENTRT_URL`、`AGENTRT_TOKEN` 和模型连接。
+- **Hands** 使用 `MANAGED_DURABLE_MQ_ENDPOINT`、`MANAGED_AGENTS_RUNTIME_URL` 和 `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN`。目标默认是 `managed-tools`。修改目标时同时配置 Runtime 的 `AGENTRT_HANDS_TARGET`。
+- **Runtime** 在 `all` 和 `worker` 模式下负责派发，`session` 副本只写入派发记录。Runtime 和 Pi 的 `AGENTRT_ROCKETMQ`、`AGENTRT_MQ_NAMESPACE`、`AGENTRT_ROCKETMQ_TLS` 应保持一致。每个命名空间绑定一个租户和一种 Harness。Runtime 按目标找到受管 Hands 的令牌，解密回执。轮换该令牌前请排空在途回执。
+- **Helm** 外接启用内置派发的 Runtime。通过 `durable.mqNamespace`、`durable.mqTls` 统一配置前缀和 TLS。Pi 和 Runtime 可分别设置 `AGENTRT_MQ_ACCESS_KEY` 和 `AGENTRT_MQ_SECRET_KEY`，Hands 使用 `MANAGED_DURABLE_MQ_ACCESS_KEY` 和 `MANAGED_DURABLE_MQ_SECRET_KEY`。
 
 ### 受管 Pi 与扩容
 
@@ -90,7 +105,7 @@ tools/managed-native.sh test
 
 **测试会创建资源并强制替换本地 Agent 容器，请在独占环境运行。** 两个浏览器上下文分别提交和审批任务。测试在 Hands 执行期间终止 Agent，验证新实例接续同一任务、工具只写入一次，再检查 Skill、MCP 和产物回读。
 
-[控制台](http://127.0.0.1:18080/)和 [Personal Agent](http://127.0.0.1:18080/personal) 共用一个前端、一个部署包和登录状态。旧链接 `/personal.html` 仍可打开。运行 `tools/managed-native.sh cli --help` 查看 CLI 用法，使用 `tools/managed-native.sh acp` 从编辑器接入。运行 `tools/managed-native.sh test-clients` 验证个人空间的多端协作。该测试会生成本地测试资源和会话。
+[控制台](http://127.0.0.1:18080/)和 [个人工作台](http://127.0.0.1:18080/personal) 共用一个前端、一个部署包和登录状态。旧链接 `/personal.html` 仍可打开。运行 `tools/managed-native.sh cli --help` 查看 CLI 用法，使用 `tools/managed-native.sh acp` 从编辑器接入。运行 `tools/managed-native.sh test-clients` 验证个人空间的多端协作。该测试会生成本地测试资源和会话。
 
 `sdk` 记录源码提交与本次打包的各个 AgentScope 依赖的 SHA-256。存在清单时，`build` 会在制作镜像前检查服务包。`sdk-info` 校验运行中的 Agent Service 和 Tool Worker。更新 SDK 时请一起重建这两个服务。
 

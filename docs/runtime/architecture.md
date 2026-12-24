@@ -6,36 +6,11 @@ Durable Runtime 让一次已受理的请求可以跨进程、跨设备、跨等�
 
 ## 组件与部署边界
 
-```mermaid
-flowchart TB
-  client[Web · CLI · SDK · ACP] --> gw[Gateway]
-  subgraph ma[Managed Agents]
-    gw -->|资源| cp[Control Plane]
-    gw -->|会话| as[Agent Service]
-    cp -.->|授权与配置 · RocketMQ| as
-  end
-  device[个人设备] <-->|配对授权| gw
-  standalone[自建应用] -->|agentrt.v1| api
-  as -->|签名委托| api
-  subgraph rt[Durable Runtime · TypeScript]
-    api[Durable Session] -->|提交与控制| engine[Durable Execution]
-    pool[Worker API] --> engine
-    api -->|消息与事件| pg[(共享事务存储)]
-    engine -->|任务与检查点| pg
-  end
-  subgraph worker[Agent Worker · 云端 Pi 或自建 Harness]
-    adapter[Harness Adapter] --- loop[AgentLoop]
-  end
-  adapter -->|认领与提交| pool
-  loop --> model[模型服务]
-  loop --> local[自建应用内工具]
-  hands[平台 Tool Worker] -->|认领与回报| pool
-  hands -->|启动前核验| as
-  hands --> sandbox[Sandbox · MCP]
-  hands --- ledger[(工具执行记录)]
-  engine -->|Connector| tool[远程工具]
-  as -->|按执行标识查证| memory[平台记忆服务]
-```
+![本地、自建和托管部署](../assets/architecture-zh.svg)
+
+自建部署由应用指定 Harness 和执行环境。托管部署将资源发布和会话访问分开，使用同一套 Runtime 执行协议。
+
+![托管服务的路由和执行边界](../assets/cloud-zh.svg)
 
 | 边界 | 权威数据与职责 | 独立扩缩容依据 |
 | --- | --- | --- |
@@ -46,9 +21,11 @@ flowchart TB
 | Agent Worker 与 Adapter | 还原原生消息和应用状态，准备模型请求，运行 AgentLoop，把决策和工具结果提交给 Runtime | 模型并发、Harness 名称和状态格式。兼容的实例才可接管 |
 | 工具执行端 | 进程内函数、外部 API、平台回调、独立 Hands 各自持有访问其环境所需的最小权限 | 工具耗时、网络边界、设备在线状态与隔离要求 |
 
-Runtime 可与应用就近部署，也可作为多个应用的共享服务。共享服务使用 PostgreSQL，单机验证可用 SQLite。RocketMQ 分发平台授权、配置与会话摘要。Agent Worker 和 Tool Worker 独立向 Runtime 认领任务，运行状态与认领资格以执行库为准。
+Runtime 可与应用就近部署，也可作为多个应用的共享服务。共享服务使用 PostgreSQL，单机验证可用 SQLite。RocketMQ 分发平台授权、配置与会话摘要，也在独立的 Topic 上传递云端执行通知和工具结果。Agent Worker 和 Tool Worker 独立向 Runtime 认领任务，运行状态与认领资格以执行库为准。
 
 ## Durable Session 与 Durable Execution
+
+![会话与执行的存储和调用关系](../assets/runtime-zh.svg)
 
 **Durable Session** 回答用户在这段会话中做了什么、现在进展如何。Managed Agents 决定租户、资源和产品访问策略，Runtime 按委托身份和会话角色校验操作。Session 受理请求、校验重复提交，再调用 Execution 的命令接口。观察会话时可按需读取三类数据。
 
@@ -65,6 +42,8 @@ Runtime 可与应用就近部署，也可作为多个应用的共享服务。共
 **显式恢复与分支。** 可从空闲源线程的检查点创建独立分支，分支继承当时的状态并开始自己的消息历史。要恢复原线程，会话须空闲、定义须匹配，并传入当前 `headPosition` 作为 `expectedPosition`。恢复追加一个新版本，原消息与已发生的外部操作都保留。并发恢复时，先提交的请求会改变版本，其他客户端须重新读取后再决定是否继续。已有公开进度时，旧格式中未记录这部分数据的检查点会标记为 `missing_public_state`。
 
 ## 一次请求如何继续
+
+受管 Pi 和 Hands 分别通过 `worker/presence` 和 `execution/presence` 登记实例。Runtime 根据心跳、排空标记、版本、路由和可用槽位决定是否准许新认领。正在执行的任务继续按原租约提交。控制指令有独立的接收确认。长工具完成后由 Hands 从执行存储推送结果，回执超时按原执行号查证。详见[派发与恢复](../../cloud-agents/docs/cloud-rocketmq.md)和[运行观测](../zh/cloud/operations.md)。
 
 1. **创建会话。** 平台解析身份、发布版本和资源权限，持久化会话的执行引擎、Harness 和工具路由。Runtime 按租户与 Session 创建主 Thread，校验定义指纹。重试相同创建可安全返回，改变已绑定的定义需要显式升级。自建应用也可以按预注册的 Agent 标识创建。
 2. **受理请求。** Agent Service 先验证调用者权限，再转交请求号与输入。Runtime 把 Turn、回执和已提交事件写入同一事务。客户端可凭请求号查回原回执。平台的 `runId` 对应 Runtime 的 `turnId`。主 Thread 串行，独立 Thread 可并行。
@@ -163,13 +142,23 @@ Runtime 可与应用就近部署，也可作为多个应用的共享服务。共
 
 ### 可靠消费与实时查看
 
+[多副本订阅与长会话恢复](../zh/runtime/subscriptions.md)介绍事件页合并、慢连接处理和历史游标。客户端示例见[订阅指南](../zh/sdk/events.md)。
+
 `session/consume` 按租户、会话、主体、Thread 范围和消费方名称保存进度。先把事件应用到自己的索引，再用返回的 `previous` 和 `cursor` 调用 `session/ack`。写索引后崩溃可能再次读到同一页，索引按事件身份去重。游标早于保留窗口时，从同一范围读取新快照，重建索引后再用 `reset` 确认新位置。实时预览只用于界面展示。
 
 `session/runs` 按状态和 Thread 过滤，`session/jobs` 按父任务或 Job 查询。历史消息可以通过 `direction=backward` 反向读取。改变过滤条件或读取方向后必须从新的一页开始。`snapshot` 包含各 Thread 的公开状态和版本。请求 `includeMessages` 会同时读取会话消息，长会话列表和历史查询应当直接使用分页接口。
 
 ### 路由与运维
 
-执行池按租户、队列、角色、Harness、状态版本、模型连接和能力选择任务。RocketMQ 传递带代次的唤醒通知，消费者只唤醒等待认领的实例。数据库决定谁持有租约。通知丢失时仍会检查到期任务，重复通知不会重新执行已提交的步骤。
+![RocketMQ 派发与认领](../assets/dispatch-zh.svg)
+
+[执行通知与 Worker 认领](../zh/runtime/dispatch.md)对照进程内通知、HTTP 长轮询和 RocketMQ 的适用边界。
+
+执行池按租户、队列、角色、Harness、状态版本、模型连接和能力选择任务。云端 Pi Worker 有空闲槽位才从普通 Topic 接收 Turn。同一实例还通过 LiteTopic 接收定向控制信号，收到后向 Runtime 复核租约和控制状态。Hands 订阅工具命令与取消，结果按工具执行 ID 发回，Runtime 直接消费并保存回执。接续该 Turn 的 Pi 可以是另一实例。
+
+Runtime 在保存任务状态的事务中更新派发记录。执行副本内置的派发循环领取到期记录，在事务外发往 RocketMQ。多个副本通过行锁跳过其他副本已领取的记录，故障后可重新领取到期记录。每次重新安排执行都会生成新的 `dispatchId`。发布成功后如果 Worker 没有认领，Runtime 保留重发机会。认领成功后，下一次检查推迟至租约到期。收到重复或过期消息时，Worker 无法据此领取其他任务。工具结果不确定时仍需查询执行记录或核验外部效果。
+
+外部 Worker 可以只用 HTTP 长轮询。App Server 内嵌 Worker 通过进程内提交通知和到期计时器唤醒，直接调用相同的执行接口。三条路径均遵守会话授权、线程排队和租约校验。
 
 `admin/drain` 停止给指定主体分配新工作，已有工作可以续租并提交。`admin/overview` 提供等待、重试、积压和用量信息。`admin/compact` 先校验恢复基线，再删除早于基线的增量。使用文件式 `AGENTRT_CONFIG` 时，替换文件并向每个进程发送 `SIGHUP` 可重新加载身份配置。校验失败时保留原凭据，环境变量设置的签名密钥优先。
 

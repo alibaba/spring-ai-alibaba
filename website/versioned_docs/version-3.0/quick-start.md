@@ -11,12 +11,9 @@ description: "使用本地模拟模型创建任务，重启服务并从浏览器
 
 ## 1. 启动 App Server
 
-3.0 对应[独立源码分支](https://github.com/alibaba/spring-ai-alibaba/tree/feat/durable-runtime-standalone)。如果已有该分支的检出目录，直接从安装依赖开始。以下命令适用于 Bash 或 Zsh。
+从包含 `package.json` 和 `bin/agentrt` 的 Agent Runtime 3.0 源码根目录开始。在 Bash 或 Zsh 中执行下列命令。
 
 ```bash
-git clone --single-branch --branch feat/durable-runtime-standalone \
-  https://github.com/alibaba/spring-ai-alibaba.git agent-runtime
-cd agent-runtime
 pnpm install --frozen-lockfile
 pnpm run build
 export PATH="$PWD/bin:$PATH"
@@ -57,7 +54,7 @@ agentrt serve
 
 ```bash
 agentrt --agent review receipt demo-1
-agentrt --agent review status
+agentrt --agent review status --window 40
 ```
 
 回执中的 `result.turnId` 与第一次提交一致，最终状态为 `succeeded`。在同一会话原样重复第二步的 `send` 命令，仍会得到原任务的回执。重新执行 `new` 会创建另一段会话。

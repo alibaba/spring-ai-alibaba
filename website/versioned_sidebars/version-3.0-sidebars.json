@@ -20,7 +20,9 @@
         "runtime/architecture",
         "runtime/sessions",
         "runtime/event-log",
+        "runtime/subscriptions",
         "runtime/scheduling",
+        "runtime/dispatch",
         "runtime/recovery"
       ]
     },

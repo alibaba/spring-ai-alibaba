@@ -21,19 +21,29 @@ import { forkState, requireIdle } from "../execution/index.js";
 
 export async function list(tx: RuntimeTransaction, p: Principal, d: Data) {
   allow(!p.platform);
+  const limit = bound(d.limit, 100, 500);
+  // Exclude platform-only sessions before applying the page limit.
+  const visible =
+    p.kind !== "user"
+      ? ""
+      : tx.pg
+        ? " AND (s.payload::json->'grant') IS NULL"
+        : " AND json_extract(s.payload,'$.grant') IS NULL";
   const rows = await tx.rows(
-    "SELECT s.sid,s.payload,m.role FROM agentrt_sessions s JOIN agentrt_members m ON m.tenant=s.tenant AND s.sid=m.sid WHERE m.tenant=? AND m.subject=? AND s.sid>? ORDER BY s.sid LIMIT ?",
+    "SELECT s.sid,s.payload,m.role FROM agentrt_sessions s JOIN agentrt_members m ON m.tenant=s.tenant AND s.sid=m.sid WHERE m.tenant=? AND m.subject=? AND s.sid>?" +
+      visible +
+      " ORDER BY s.sid LIMIT ?",
     p.tenant,
     p.subject,
     d.after ?? "",
-    bound(d.limit, 100, 500),
+    limit + 1,
   );
   return {
-    items: rows.flatMap(({ sid, payload, role }) => {
-      const { title, createdAt, closed, grant } = JSON.parse(payload);
-      if (grant && p.kind === "user") return [];
-      return [{ sessionId: sid, title, createdAt, closed, role }];
+    items: rows.slice(0, limit).map(({ sid, payload, role }) => {
+      const { title, createdAt, closed } = JSON.parse(payload);
+      return { sessionId: sid, title, createdAt, closed, role };
     }),
+    ...(rows.length > limit && { nextCursor: rows[limit - 1].sid }),
   };
 }
 export async function create(

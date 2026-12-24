@@ -45,6 +45,17 @@ Send `operation` and `payload` to `POST /v1/sessions/{id}/requests`. Assign a fr
 | `respond` | `runId`, `interactionId`, `response` | Send a boolean for approval or agreed JSON for manual tools |
 | `cancel` | `runId` | Request cancellation and verify final state |
 
+## Load the list and initial view
+
+Reuse the URLs and headers above. Fetch summaries for the list and a windowed snapshot only when a session opens.
+
+```bash
+curl --fail-with-body "$BASE_URL/v1/sessions?summary=true&limit=100" "${headers[@]}"
+curl --fail-with-body "$SESSION_URL?windowSize=40" "${headers[@]}"
+```
+
+Pass the list’s `nextCursor` as `after`. Permission filtering can produce short pages, so check the cursor before stopping. The snapshot’s `cursor` is the starting position for the event stream below.
+
 ## Subscribe and resume
 
 Set `CURSOR` to `snapshot.cursor` from the snapshot or the last processed SSE event ID. Omit `Last-Event-ID` for an initial subscription from the beginning.

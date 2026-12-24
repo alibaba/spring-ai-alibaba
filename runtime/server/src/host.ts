@@ -1,3 +1,5 @@
+import { Observability } from "./observability.js";
+import { managedDispatch } from "./dispatch.js";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { moveObject, s3 } from "@agentrt/storage";
@@ -34,7 +36,8 @@ export async function startRuntime(
         c.url = env.AGENTRT_LOCAL_JOB_URL;
   if (!config.tokens || Object.keys(config.tokens).some((k) => k.length < 16))
     throw Error("Use unique tokens with at least 16 characters");
-  if (env.AGENTRT_DELEGATION_KEY) config.delegationKey = env.AGENTRT_DELEGATION_KEY;
+  if (env.AGENTRT_DELEGATION_KEY)
+    config.delegationKey = env.AGENTRT_DELEGATION_KEY;
   if (config.delegationKey && config.delegationKey.length < 32)
     throw Error("Use at least 32 bytes for delegation");
   if (env.AGENTRT_PLATFORM_KEY) {
@@ -63,13 +66,20 @@ export async function startRuntime(
   const mode = env.AGENTRT_MODE ?? "all";
   if (mode !== "all" && mode !== "session" && mode !== "worker")
     throw Error("Invalid AGENTRT_MODE");
+  const stats = new Observability(env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
   const objects = s3(env);
   const runtime = new DurableRuntime(
     await openAtStartup(env.DATABASE_URL),
     config.agents,
     Number(env.AGENTRT_LEASE_MS ?? 15000),
-    env.AGENTRT_OUTBOX === "true",
+    env.AGENTRT_DISPATCH !== "rocketmq" && env.AGENTRT_OUTBOX === "true",
     objects,
+    !supplied && env.AGENTRT_DISPATCH === "rocketmq"
+      ? {
+          harness: env.AGENTRT_HARNESS ?? "pi",
+          target: env.AGENTRT_HANDS_TARGET ?? "managed-tools",
+        }
+      : undefined,
   );
   if (config.platformKey) {
     runtime.deviceAdapters.set("pi", {
@@ -79,7 +89,28 @@ export async function startRuntime(
       accept: acceptDeviceDecision,
     });
   }
-  const server = httpHost(runtime, config, mode, assets);
+  if (runtime.dispatch && env.AGENTRT_ADMIN_TOKEN) {
+    const token = env.AGENTRT_ADMIN_TOKEN;
+    if (
+      token.length < 32 ||
+      Object.hasOwn(config.tokens, token) ||
+      token === config.platformKey ||
+      token === config.delegationKey
+    )
+      throw Error(
+        "Use a separate Runtime admin token of at least 32 characters",
+      );
+    const tenant = Object.values(config.tokens).find(
+      (p) => p.kind === "hands" && p.dispatch === "rocketmq",
+    )?.tenant;
+    if (!tenant) throw Error("Missing managed tenant");
+    config.tokens[token] = { kind: "admin", subject: "runtime-admin", tenant };
+  }
+  const dispatch =
+    runtime.dispatch && mode !== "session"
+      ? managedDispatch(runtime, config, env, stats)
+      : undefined;
+  const server = httpHost(runtime, config, mode, assets, stats, env);
   const shutdown = new AbortController();
   let sweeping = false;
   let moving = false;
@@ -118,6 +149,7 @@ export async function startRuntime(
       : (config.connectors ?? []).map((c) =>
           new JobConnector(runtime, c).run(shutdown.signal),
         );
+  if (dispatch) jobs.push(dispatch(server.pollDispatch, shutdown.signal));
   const ready = once(server, "listening");
   server.listen(Number(env.PORT ?? 8100), env.AGENTRT_HOST ?? "127.0.0.1");
   try {
@@ -138,6 +170,7 @@ export async function startRuntime(
     server.close();
     server.closeAllConnections();
     await Promise.allSettled(jobs);
+    await stats.flush();
     await runtime.close();
   }
 }

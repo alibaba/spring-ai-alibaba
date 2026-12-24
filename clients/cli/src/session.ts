@@ -7,11 +7,20 @@ type Options = {
   request?: string;
   thread?: string;
   cursor?: string;
+  window?: string;
   subscriber?: string;
   revision?: string;
   json?: boolean;
   follow?: boolean;
 };
+export function windowSize(value?: string) {
+  if (value === undefined) return;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 250)
+    throw Error("--window must be 1..250");
+  return n;
+}
+
 export async function runSession(
   session: AgentSession,
   command: string,
@@ -20,12 +29,15 @@ export async function runSession(
   print: (value: unknown) => void,
   display: () => Promise<void>,
 ) {
+  const size = windowSize(v.window);
   const end = ["succeeded", "failed", "canceled", "interrupted"];
   async function watch(target?: string) {
     for await (const change of session.watch({
       threadId: v.thread,
       cursor: v.cursor,
       fromSnapshot: !v.cursor,
+      windowSize: size,
+      includeMessages: v.window !== undefined,
       preview: !v.json,
     })) {
       if (change.type === "snapshot") {
@@ -88,7 +100,12 @@ export async function runSession(
         required(args[0], "subscription name"),
         sessionBookmarks,
         async (change) => print(change),
-        { threadId: v.thread, preview: !v.json },
+        {
+          threadId: v.thread,
+          preview: !v.json,
+          windowSize: size,
+          includeMessages: v.window !== undefined,
+        },
       );
       break;
     case "watch":

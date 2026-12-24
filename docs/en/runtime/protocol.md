@@ -36,3 +36,14 @@ The following paths use POST under `/v1/`. Give execution credentials only to th
 | Asynchronous tool callback | `execution/complete` | Original execution ID, job `handle`, status and `receiptId` |
 
 Framework developers can use a [Harness Adapter](adapter.md) to claim and commit. When implementing another language, use `runtime/protocol/openapi.json` from the deployed revision. See the [protocol definition](../../../runtime/protocol/openapi.json).
+
+## Resumption, presence and diagnostics
+
+| Path | Caller | Purpose |
+| --- | --- | --- |
+| `session/snapshot` and `session/history` | Client | Set `windowSize` on the snapshot. Use `historyCursor` for older messages and `cursor` for new events |
+| `worker/presence` and `execution/presence` | Agent Worker and Hands | Register an instance and capacity. Presence heartbeats and task leases are independent |
+| `worker/confirmSignal` | Current Agent Worker | Confirm delivery of a targeted control. Clients observe its effect through events |
+| `admin/diagnostics` | Authorized operator | Inspect wait reasons, the assigned replica and model attempts by session and Turn |
+
+Use the `POST /v1/` prefix for these paths. See [resuming SSE](subscriptions.md) and [claiming work](dispatch.md).

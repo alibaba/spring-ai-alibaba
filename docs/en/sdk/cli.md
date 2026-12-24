@@ -38,6 +38,15 @@ agentrt --session "$SESSION_ID" watch
 
 For interactive use the CLI remembers a session in the current directory. Check `status` after changing directories, services or agents. Scripts should pass `--session` and `--json` explicitly. `send -f` follows the submitted task. `watch` follows the session. Press Ctrl+C to stop watching and return later.
 
+Use `--window` to limit the recent turns loaded from a long session. `status` reads the current view and `watch` continues streaming. Both retain unfinished turns outside the window. Choose a size from 1 to 250 or omit it for a full snapshot.
+
+```bash
+agentrt --session "$SESSION_ID" status --window 40
+agentrt --session "$SESSION_ID" watch --window 40
+```
+
+For a long session, use `agentrt --session "$SESSION_ID" status --window 40` to inspect recent Turns and older unfinished work. Use `receipt` with the original request ID to check acceptance. See [resuming after a disconnect](events.md).
+
 ## Change work in progress
 
 | Intent | In the selected session |

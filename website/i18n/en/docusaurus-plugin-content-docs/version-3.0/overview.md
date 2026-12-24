@@ -11,6 +11,8 @@ slug: /
 
 [Quickstart](quick-start.md) · [Runtime architecture](runtime/architecture.md) · [Frameworks and harnesses](runtime/harnesses.md)
 
+![Clients, sessions, execution and Workers](/img/docs-3.0/runtime.svg)
+
 ## How Runtime keeps a task running
 
 When Runtime accepts a request, it creates a task called a Turn in the session and returns a receipt. Clients and workers interact with that Turn through two interfaces.
@@ -34,7 +36,7 @@ An application that only submits requests, follows progress and handles approval
 
 ## Host agents and collaborate across clients
 
-![Clients reach Runtime directly or through Cloud Agents. Workers claim tasks and commit progress.](/img/docs-3.0/architecture-en.svg)
+![Deployment boundaries for local, self-hosted and Cloud Agents installations](/img/docs-3.0/architecture-en.svg)
 
 **[Cloud Agents](cloud/overview.md)** adds hosting on top of Runtime. Your team publishes agent versions and assigns workspaces and tool permissions. The platform supplies Pi workers. You can also [deploy Runtime independently](runtime/deployment.md) to run a framework of your choice.
 

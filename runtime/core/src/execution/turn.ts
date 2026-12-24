@@ -23,13 +23,23 @@ export async function enqueue(
   maxModelCalls?: number,
   reservedId?: string,
   maxTokensPerTurn?: number,
-  options?: { handler?: string; participantOf?: Turn["participantOf"]; taskBudget?: Turn["taskBudget"] },
+  options?: {
+    handler?: string;
+    participantOf?: Turn["participantOf"];
+    taskBudget?: Turn["taskBudget"];
+  },
 ) {
   conflict(!c.session.closed && !th.closed, "closed");
-  const placement = th.threadId === "main" && subject === c.session.owner && !parent ? c.session.placement : undefined;
+  const placement =
+    th.threadId === "main" && subject === c.session.owner && !parent
+      ? c.session.placement
+      : undefined;
   const t: Turn = {
     ...(placement && { placement }),
     turnId: reservedId ?? uuid(),
+    traceparent:
+      c.tx.traceparent ??
+      `00-${uuid().replaceAll("-", "")}-${uuid().replaceAll("-", "").slice(0, 16)}-01`,
     messageId: uuid(),
     inputRevision: 1,
     ...options,
@@ -38,7 +48,8 @@ export async function enqueue(
     subject,
     input: content(input),
     business: obj(business),
-    modelWorker: !!placement?.harnessDevice || th.definition.modelExecution === "worker",
+    modelWorker:
+      !!placement?.harnessDevice || th.definition.modelExecution === "worker",
     parent,
     status: "queued",
     phase: "ready",
@@ -91,6 +102,7 @@ export async function enqueue(
 }
 export function release(t: Turn) {
   delete t.worker;
+  delete t.instanceId;
   t.deadline = 0;
 }
 export async function finish(

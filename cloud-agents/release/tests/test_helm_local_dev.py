@@ -22,6 +22,18 @@ class DurableHelmTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         return [value for value in yaml.safe_load_all(result.stdout) if value]
 
+    def test_runtime_dispatch_is_embedded_and_workers_use_the_same_namespace(self):
+        settings = ['piWorker.enabled=true', 'piWorker.image=fixture/worker:1', 'piWorker.existingSecret=pi',
+                    'durable.mqNamespace=tenant1', 'durable.mqTls=true']
+        resources = self.render(*settings)
+        pods={r['metadata']['name'].removeprefix('test-managed-agents-'):r['spec']['template']['spec']['containers'][0]
+              for r in resources if r['kind']=='Deployment'}
+        self.assertNotIn('dispatch', pods)
+        for role in ['pi-worker','tool-worker']:
+            env={e['name']:e['value'] for e in pods[role]['env']}
+            self.assertEqual('tenant1',env['MANAGED_DURABLE_MQ_NAMESPACE' if role=='tool-worker' else 'AGENTRT_MQ_NAMESPACE'])
+            self.assertEqual('rocketmq',env['AGENTRT_DISPATCH'])
+
     def test_roles_use_only_their_own_credentials_and_actual_ports(self):
         resources = self.render()
         deployments = {r['metadata']['name'].removeprefix('test-managed-agents-'): r for r in resources if r['kind'] == 'Deployment'}

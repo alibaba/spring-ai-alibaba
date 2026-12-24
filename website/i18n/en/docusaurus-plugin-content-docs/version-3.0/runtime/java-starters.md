@@ -14,7 +14,7 @@ Applications that only call a deployed Agent can use the [client SDK](../sdk/jav
 
 ## Verify recovery across JVMs
 
-Complete the [source build](../quick-start.md) and install JDK 17 or later and Maven. Run from the standalone branch root.
+Complete the [source build](../quick-start.md) and install JDK 17 or later and Maven. Run from the project root.
 
 ```bash
 mvn -T2 -f runtime/pom.xml -Pagentscope \

@@ -17,7 +17,12 @@ public class SessionProbe {
         if (!args[3].equals(session.findTurn(args[2]))) {
             throw new AssertionError("Java SDK did not recover the original Turn ID");
         }
-        var cursor = session.snapshot().required("cursor").asText();
+        var recent = session.snapshot(1);
+        if (recent.required("windowSize").asInt() != 1
+                || session.historyBefore(null, 1).required("items").isEmpty()) {
+            throw new AssertionError("Java SDK did not recover recent history");
+        }
+        var cursor = recent.required("cursor").asText();
         session.events(cursor, 10);
     }
 }

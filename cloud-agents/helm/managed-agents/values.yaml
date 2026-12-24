@@ -29,6 +29,7 @@ ingress:
 durable:
   objects: database
   mqNamespace: managed
+  mqTls: false
   mqReceiveWaitMs: 10000
   liveEventsSecret: ""
   brainParallelism: 0

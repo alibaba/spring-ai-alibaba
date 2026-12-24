@@ -11,11 +11,9 @@ Use two terminals and a browser to test recovery. The demo uses a fixture model 
 
 ## 1. Start App Server
 
-Use the main branch of the [Agent Runtime repository](../../README.md). If you already have a checkout, start with dependency installation. Commands use Bash or Zsh.
+Start in the Agent Runtime 3.0 source directory containing `package.json` and `bin/agentrt`. Run the commands in Bash or Zsh.
 
 ```bash
-git clone https://code.alibaba-inc.com/ken.lj/agent-runtime.git
-cd agent-runtime
 pnpm install --frozen-lockfile
 pnpm run build
 export PATH="$PWD/bin:$PATH"
@@ -56,7 +54,7 @@ The tool may still be running just after approval. If the status is still `waiti
 
 ```bash
 agentrt --agent review receipt demo-1
-agentrt --agent review status
+agentrt --agent review status --window 40
 ```
 
 The receipt's `result.turnId` matches the first submission and the final status is `succeeded`. Repeating the same `send` in the same session returns the original receipt. Running `new` creates a different session.

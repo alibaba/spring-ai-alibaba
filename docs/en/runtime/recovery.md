@@ -7,6 +7,8 @@ description: "Distinguish committed results, retryable steps and external outcom
 
 Recovery starts with the durable record of the original Turn. A compatible worker rebuilds context and reuses confirmed results. Uncommitted variables, partial output and open file handles do not move with the task.
 
+When only the client disconnected, retrieve the original receipt by request ID and resume from the [session cursor](subscriptions.md). A replacement Worker takes over interrupted execution once the original lease is no longer valid.
+
 ## Locate the interruption
 
 | Interruption | Recovery |

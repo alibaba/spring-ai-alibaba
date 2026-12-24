@@ -75,6 +75,8 @@ export type ChatSnapshot = Pick<
   | "origin"
   | "placement"
   | "cursor"
+  | "windowSize"
+  | "historyCursor"
   | "sequence"
   | "title"
   | "messages"
@@ -235,14 +237,14 @@ export class AgentClient {
   }> {
     if (this.transport instanceof ManagedAgentClient)
       return this.transport.list(after);
-    const { items } = await this.transport.list(after);
+    const { items, nextCursor } = await this.transport.list(after);
     return {
       items: items.map(({ sessionId, title, createdAt }) => ({
         sessionId,
         title,
         createdAt,
       })),
-      nextCursor: items.length === 100 ? items.at(-1)?.sessionId : undefined,
+      nextCursor,
     };
   }
 }
@@ -359,10 +361,33 @@ export class AgentSession {
   async snapshot(
     signal?: AbortSignal,
     includeMessages = true,
+    windowSize?: number,
   ): Promise<ChatSnapshot> {
     if (this.transport instanceof ManagedSession)
-      return project(await this.transport.snapshot(signal));
-    return this.transport.snapshot(undefined, signal, includeMessages);
+      return project(await this.transport.snapshot(signal, windowSize));
+    return this.transport.snapshot(
+      undefined,
+      signal,
+      includeMessages,
+      windowSize,
+    );
+  }
+  async history(
+    options: {
+      cursor?: string;
+      limit?: number;
+      direction?: "forward" | "backward";
+    } = {},
+  ) {
+    if (this.transport instanceof ManagedSession) {
+      const result = await this.transport.history(
+        options.cursor,
+        options.limit,
+        options.direction,
+      );
+      return { ...result, hasMore: !!result.cursor };
+    }
+    return this.transport.history(options);
   }
   submit(
     input: string,

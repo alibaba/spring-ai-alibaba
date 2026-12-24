@@ -31,6 +31,11 @@ assert.equal(local.MANAGED_DURABLE_MQ_ENDPOINT, "mq:19981");
 const target = resolve("cloud-agents/agent-service/target");
 const jars = readdirSync(target).filter((name) => name.endsWith("-exec.jar"));
 assert.equal(jars.length, 1, "Package the Agent Service first");
+const gatewayTarget = resolve("cloud-agents/gateway/target");
+const gatewayJars = readdirSync(gatewayTarget).filter((x) =>
+  x.endsWith("-exec.jar"),
+);
+assert.equal(gatewayJars.length, 1, "Package the Gateway first");
 const workerTarget = resolve("cloud-agents/tool-worker/target");
 const handsJars = readdirSync(workerTarget).filter((x) =>
   x.endsWith("-exec.jar"),
@@ -52,12 +57,21 @@ writeFileSync(
         ["gateway", "schema-durable"].map((name) => [
           name,
           {
+            ...(name === "gateway" && {
+              volumes: [join(gatewayTarget, gatewayJars[0]) + ":/app.jar:ro"],
+            }),
             environment: {
               JAVA_TOOL_OPTIONS: javaOpts + " -Xmx160m",
             },
           },
         ]),
       ),
+      ...(live ? {} : { runtime: { deploy: { replicas: 2 } } }),
+      ...(process.env.AGENTRT_TEST_WEB === "true" && {
+        "control-plane": {
+          volumes: [resolve("cloud-agents/control-plane/ui") + ":/ui:ro"],
+        },
+      }),
       "agent-service": {
         environment: {
           JAVA_TOOL_OPTIONS: javaOpts + " -Xmx240m",
@@ -85,6 +99,8 @@ writeFileSync(
 const env = {
   PATH: process.env.PATH,
   HOME: process.env.HOME,
+  AGENTRT_ADMIN_TOKEN: crypto.randomUUID(),
+  AGENTRT_PREVIEW_KEY: crypto.randomUUID(),
   BIND_ADDRESS: "127.0.0.1",
   CONTROL_PLANE_PUBLIC_PORT: "0",
   ...Object.fromEntries(
@@ -126,7 +142,8 @@ const dc = (...args) =>
       "--env-file",
       file,
       "--env-file",
-      join(deploy, "local/.env.runtime"),
+      process.env.AGENTRT_TEST_RUNTIME_ENV ??
+        join(deploy, "local/.env.runtime"),
       "-f",
       join(deploy, "compose.yaml"),
       "-f",
@@ -288,6 +305,11 @@ async function verifyGateway({
     { name: "probe", url: "http://model:8090/mcp", transport: "http" },
     "always_allow",
   );
+  // The resource-probe fixture reads this file before invoking the MCP tool.
+  await workspace.putSkill(
+    "local-skill",
+    "---\nname: local-skill\ndescription: local-skill-marker\n---\nRead only.",
+  );
   const publish = async (marker) => {
     await workspace.putSkill(
       "review",
@@ -317,7 +339,7 @@ async function verifyGateway({
     (await old.view()).executionResources.definitionVersion,
     (await isolatedSession.view()).executionResources.definitionVersion,
   );
-  const session = await publish("original-skill-17 local-skill-marker");
+  const session = await publish("original-skill-17");
   const current = await publish("changed-skill-32");
   const resources = (await session.snapshot()).executionResources;
   const updated = (await current.snapshot()).executionResources;
@@ -342,6 +364,178 @@ async function verifyGateway({
         JSON.stringify(await target.snapshot()).slice(-1800),
     );
   };
+  // Exercise real directed delivery, including cancellation during inference
+  // and during a remote tool attempt. Do not use the session's final state
+  // alone as proof that the owner or the Hands actually received the signal.
+  const inspect = (path, data) =>
+    JSON.parse(
+      dc(
+        "exec",
+        "-T",
+        "runtime",
+        "node",
+        "--input-type=module",
+        "-e",
+        `
+    const res=await fetch('http://localhost:8100'+process.argv[1],{headers:{Authorization:"Bearer "+process.env.AGENTRT_ADMIN_TOKEN,"Content-Type":"application/json"},
+    method:process.argv[2]?"POST":"GET",body:process.argv[2]||undefined});
+    if(!res.ok) throw Error(process.argv[1]+": "+res.status);
+    const body=await res.json();console.log(JSON.stringify(body.data??body));
+  `,
+        path,
+        data ? JSON.stringify({ version: "agentrt.v1", data }) : "",
+      ),
+    );
+  const countLog = (service, marker) =>
+    dc("logs", "--no-color", service).split(marker).length - 1;
+  async function expectLog(service, marker, previous = 0) {
+    for (let i = 0; i < 40; i++) {
+      if (countLog(service, marker) > previous) return;
+      await sleep(350);
+    }
+    assert.fail("Missing delivery on " + service + " for " + marker);
+  }
+  async function verifyOwners(old = new Set()) {
+    // Each Pi has one slot. Keep both busy before canceling either one.
+
+    const sessions = await Promise.all(
+      replicas.map(async () => {
+        const target = await client.createSession({
+          agentId: isolated.agent.id,
+        });
+        const prompt = "outage-inference-" + crypto.randomUUID();
+        const owner = await target.submit(prompt);
+        try {
+          await expectLog("model", "inference-start " + prompt);
+        } catch (error) {
+          const diagnostics = inspect("/v1/admin/diagnostics", {
+            sessionId: target.sessionId,
+            turnId: owner.turnId,
+          });
+          console.error(
+            "Missing owner input",
+            diagnostics.status,
+            diagnostics.events.map((e) => [e.type, e.at, e.runId]),
+          );
+          throw error;
+        }
+        return { target, owner };
+      }),
+    );
+    await Promise.all(
+      sessions.map(async ({ target, owner }) => {
+        await target.cancel(owner.turnId);
+        await waitFor(owner.turnId, "CANCELLED", target);
+      }),
+    );
+    // Compose interleaves historical logs across replicas. Inspect only
+    // the current subscription of each container, including after restart.
+    const received = await Promise.all(
+      replicas.map(async (id) => {
+        for (let i = 0; i < 40; i++) {
+          const log = execFileSync("docker", ["logs", id], {
+            env,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          const latest = log
+            .split("Agent subscribed to turn-ready and turn-owner ")
+            .at(-1);
+          const owner = latest.split(/\s/)[0];
+          const match = latest.match(/Received turn-owner (\S+) (\S+)/);
+          if (match && !old.has(owner)) {
+            assert.equal(match[1], owner);
+            return match;
+          }
+          await sleep(350);
+        }
+        assert.fail("No owner control for current Pi process in " + id);
+      }),
+    );
+    assert.equal(new Set(received.map((m) => m[2])).size, replicas.length);
+    const owners = new Set(received.map((m) => m[1]));
+    assert.equal(owners.size, replicas.length);
+    return owners;
+  }
+  const owners = await verifyOwners();
+  dc("restart", "-t", "3", "agent-worker");
+  const activeOwners = await verifyOwners(owners);
+  console.log(
+    "Both Pi owners received targeted controls before and after restart",
+  );
+  const cancelSession = await client.createSession({
+    agentId: isolated.agent.id,
+  });
+  const original = globalThis.fetch;
+  let parent;
+  globalThis.fetch = async (...params) => {
+    const response = await original(...params);
+    if (String(params[0]).endsWith("/requests"))
+      parent = response.headers.get("traceparent");
+    return response;
+  };
+  const pendingTool = await cancelSession
+    .submit("durable-probe")
+    .finally(() => {
+      globalThis.fetch = original;
+    });
+  assert.match(parent ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  await waitFor(pendingTool.turnId, "WAITING", cancelSession);
+  const approval = (await cancelSession.snapshot()).interactions[0];
+  const running = countLog("runtime", "Applied hands-updates running");
+  await cancelSession.approve(pendingTool.turnId, approval.interactionId, true);
+  await expectLog("runtime", "Applied hands-updates running", running);
+  await cancelSession.cancel(pendingTool.turnId);
+  await waitFor(pendingTool.turnId, "CANCELLED", cancelSession);
+  await expectLog("runtime", "Published hands-controls");
+  await expectLog("runtime", "Applied hands-updates canceled");
+  await expectLog("runtime", "Committed Hands completion");
+  console.log("Directed Agent and Hands cancellation over RocketMQ verified");
+  const diag = inspect("/v1/admin/diagnostics", {
+    sessionId: cancelSession.sessionId,
+    turnId: pendingTool.turnId,
+  });
+  assert.equal(diag.traceId, parent.split("-")[1]);
+  assert.equal(diag.status, "canceled");
+  assert.ok(diag.tools.some((t) => t.status === "canceled"));
+  assert.ok(!JSON.stringify(diag).includes("durable-probe"));
+  const metrics = () => inspect("/metrics");
+  // A hard restart may leave recently heartbeating instances online for up
+  // to the registry TTL. Verify expiry and the identities of both replacements.
+  let list = [];
+  for (let i = 0; i <= 17; i++) {
+    list = metrics().instances.filter((x) => x.online && x.role === "worker");
+    if (list.length === 2 && list.every((x) => activeOwners.has(x.instanceId)))
+      break;
+    await sleep(1000);
+  }
+  assert.deepEqual(new Set(list.map((x) => x.instanceId)), activeOwners);
+  assert.equal(list.length, 2);
+  const { subject, instanceId } = list[0];
+  const drain = (enabled) =>
+    inspect("/v1/admin/drain", { subject, instanceId, enabled });
+  drain(true);
+  try {
+    const instances = metrics().instances;
+    assert.equal(instances.find((i) => i.instanceId === instanceId).free, 0);
+    assert.ok(
+      instances.find((i) => i.instanceId === list[1].instanceId).free > 0,
+    );
+    const task = await cancelSession.submit("local-probe");
+    await waitFor(task.turnId, "SUCCEEDED", cancelSession);
+    const continuation = inspect("/v1/admin/diagnostics", {
+      sessionId: cancelSession.sessionId,
+      turnId: task.turnId,
+    });
+    const claims = continuation.events.filter((e) => e.type === "turn.claimed");
+    assert.ok(claims.length > 0);
+    assert.ok(claims.every((e) => e.instanceId === list[1].instanceId));
+  } finally {
+    drain(false);
+  }
+  console.log(
+    "Gateway Trace, redacted diagnosis, live metrics and per-instance drain verified",
+  );
   if (process.env.AGENTRT_TEST_DRAIN === "1") {
     const { verifyDrain } = await import("./managed-drain.mjs");
     await verifyDrain({ client, agentId: isolated.agent.id, env, dc, waitFor });
@@ -554,6 +748,21 @@ async function verifyGateway({
   assert.ok(points.length >= 2);
   const origin = Number(points[0].position),
     head = Number(points.at(-1).position);
+  const tail = await session.snapshot(undefined, 1);
+  assert.equal(tail.windowSize, 1);
+  assert.equal(tail.turns.length, 1);
+  assert.equal(tail.turns[0].turnId, memory.turnId);
+  assert.equal(tail.turns[0].input, "personal-memory-write");
+  assert.ok(tail.historyCursor);
+  assert.ok(
+    (await session.history(tail.historyCursor, 1, "backward")).items.length,
+  );
+  assert.ok(
+    (await client.list()).items.some((s) => s.sessionId === session.sessionId),
+  );
+  console.log(
+    "Summary directory, recent Turn and paged history after control-plane recovery verified",
+  );
   const branch = await session.fork(origin);
   assert.notEqual(branch.sessionId, session.sessionId);
   const onBranch = await branch.submit("local-probe");
@@ -854,7 +1063,10 @@ async function checkDevice(url, token, client, agentId, waitFor) {
   const worker = spawn(
     process.execPath,
     ["clients/cli/dist/index.js", "device", "run", device.id],
-    { env: { ...env, AGENTRT_HOME: home }, stdio: ["ignore", "ignore", "inherit"] },
+    {
+      env: { ...env, AGENTRT_HOME: home },
+      stdio: ["ignore", "ignore", "inherit"],
+    },
   );
   try {
     await waitFor(turnId, "SUCCEEDED", session);

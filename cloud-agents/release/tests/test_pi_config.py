@@ -26,11 +26,14 @@ class PiDeploymentTests(unittest.TestCase):
         self.worker = dict(AGENTRT_TOKEN='worker', AGENTRT_HARNESS='pi', AGENTRT_HARNESSES='pi', AGENTRT_MODEL='fixture',
                            OPENAI_BASE_URL=model['baseUrl'], OPENAI_API_KEY='never-print-secret')
 
+        self.runtime = {}
+        self.hands = {'MANAGED_AGENTS_RUNTIME_HANDS_TOKEN': 'hands'}
+
     def check(self, ok):
         config = {'services': {
             'agent-service': {'environment': self.platform},
-            'runtime': {'environment': dict(AGENTRT_PLATFORM_KEY='x' * 32, AGENTRT_CONFIG_JSON=json.dumps({'tokens': self.tokens}))},
-            'tool-worker': {'environment': {'MANAGED_AGENTS_RUNTIME_HANDS_TOKEN': 'hands'}},
+            'runtime': {'environment': dict(self.runtime, AGENTRT_PLATFORM_KEY='x' * 32, AGENTRT_CONFIG_JSON=json.dumps({'tokens': self.tokens}))},
+            'tool-worker': {'environment': self.hands},
             'agent-worker': {'environment': self.worker, 'deploy': {'replicas': 2}},
         }}
         result = subprocess.run([str(ROOT / 'tools/managed-native.sh'), 'check-pi-config', '--stdin'],
@@ -75,6 +78,20 @@ class PiDeploymentTests(unittest.TestCase):
         catalog['other'] = dict(catalog['default'], api='openai-responses')
         self.platform['MANAGED_DURABLE_MODEL_BINDINGS'] = json.dumps(catalog)
         self.check(False)
+
+    def test_runtime_and_workers_share_broker_without_a_relay(self):
+        for role in self.tokens.values():
+            role['dispatch'] = 'rocketmq'
+        self.runtime.update(AGENTRT_DISPATCH='rocketmq', AGENTRT_ROCKETMQ='mq:19981',
+                            AGENTRT_MQ_NAMESPACE='cloud', AGENTRT_ROCKETMQ_TLS='true')
+        self.worker.update(self.runtime)
+        self.hands.update(AGENTRT_DISPATCH='rocketmq', MANAGED_DURABLE_MQ_ENDPOINT='mq:19981',
+                          MANAGED_DURABLE_MQ_NAMESPACE='cloud', MANAGED_DURABLE_MQ_TLS='true')
+        self.check(True)
+        for key in ('AGENTRT_MQ_NAMESPACE', 'AGENTRT_ROCKETMQ', 'AGENTRT_ROCKETMQ_TLS'):
+            self.runtime[key] = 'other'
+            self.check(False)
+            self.runtime[key] = self.worker[key]
 
     def test_rejects_bad_json_without_logging_values(self):
         self.platform['MANAGED_DURABLE_MODEL_BINDINGS'] = 'never-print-secret'

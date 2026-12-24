@@ -12,6 +12,7 @@ import type {
 } from "@agentrt/protocol";
 
 export interface Turn extends TurnView {
+  traceparent?: string;
   expiresAt?: number;
   recovery: RecoveryView;
   inputRevision: number;
@@ -28,6 +29,7 @@ export interface Turn extends TurnView {
   runId?: string;
   epoch: number;
   worker?: string;
+  instanceId?: string;
   deadline: number;
   step: number;
   attempt: number;
@@ -71,6 +73,7 @@ export interface Turn extends TurnView {
   parent?: { turnId: string; executionId: string; mode: string };
 }
 export interface Call extends ToolRequest {
+  traceparent?: string;
   executionId: string;
   turnId: string;
   threadId: string;
@@ -91,6 +94,8 @@ export interface Call extends ToolRequest {
     | "canceled";
   due: number;
   iteration: number;
+  instanceId?: string;
+  completionWorker?: string;
   leaseAction?: "start" | "recover" | "cancel";
   observationFailures?: number;
   retryAt?: number;

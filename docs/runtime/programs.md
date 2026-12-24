@@ -97,6 +97,8 @@ await new AgentWorker(endpoint, workerToken, definition.harness,
 
 ## 订阅业务进度
 
+客户端在[会话快照](../zh/sdk/events.md)上建立视图，再应用增量。业务状态版本用于检查状态变更是否连续，事件游标用于断线续读。两者与 Worker 内部的具名步骤记录分别保存。
+
 程序中的 `ctx.state`（Java 使用 `ctx.state()`）保留私有业务数据。`ctx.publish` 只提交允许当前会话成员查看的字段。补丁和下一次具名操作或最终结果一起提交。恢复时 SDK 校验已经提交的补丁并跳过发布。在相同位置改动补丁会得到 `program_changed`。若持久化的操作记录缺失或校验失败，Runtime 挂起当前 Turn 并报告 `program_history_invalid`。修复历史后方可恢复。
 
 ```ts

@@ -1,39 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 916 366" role="img" aria-labelledby="title desc">
-  <title id="title">Durable Runtime</title>
-  <desc id="desc">Durable Session accepts requests. Durable Execution tracks steps and coordinates agent and tool workers. Both use a persistent store.</desc>
-  <defs>
-    <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse">
-      <path d="M0 0 9 5 0 10 2 5Z" fill="#40728a"/>
-    </marker>
-  </defs>
-  <rect width="916" height="366" fill="#f6f9fc" rx="18"/>
-  <g font-family="Inter, system-ui, sans-serif" text-anchor="middle">
-    <rect x="22" y="111" width="167" height="95" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
-    <text x="105" y="153" font-size="20" fill="#214c89" font-weight="650">Client</text>
-    <text x="105" y="177" font-size="15" fill="#214c89" font-weight="500">SDK · API</text>
-    <rect x="300" y="20" width="310" height="325" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
-    <text x="455" y="55" font-size="22" fill="#116959" font-weight="650">Durable Runtime</text>
-    <rect x="318" y="76" width="274" height="55" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
-    <text x="455" y="110" font-size="20" fill="#fff" font-weight="650">Durable Session</text>
-    <rect x="318" y="168" width="274" height="55" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
-    <text x="455" y="202" font-size="20" fill="#fff" font-weight="650">Durable Execution</text>
-    <rect x="318" y="272" width="274" height="54" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="455" y="306" font-size="20" fill="#1e4159" font-weight="650">Persistent store</text>
-    <path d="M189 153 H242 V104 H317" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <text x="240" y="90" font-size="15" fill="#3b6880" font-weight="500">Requests</text>
-    <text x="243" y="178" font-size="15" fill="#3b6880" font-weight="500">Events</text>
-    <path d="M455 133 V166" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <path d="M455 225 V270" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <text x="515" y="253" font-size="15" fill="#3b6880" font-weight="500">State</text>
-    <rect x="721" y="47" width="174" height="93" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
-    <text x="808" y="88" font-size="20" fill="#214c89" font-weight="650">Agent Worker</text>
-    <text x="808" y="112" font-size="15" fill="#214c89" font-weight="500">Harness · Adapter</text>
-    <rect x="721" y="232" width="174" height="93" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="808" y="273" font-size="20" fill="#1e4159" font-weight="650">Tool Worker</text>
-    <text x="808" y="297" font-size="15" fill="#1e4159" font-weight="500">Optional Hands</text>
-    <path d="M594 185 H664 V94 H719" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <text x="666" y="79" font-size="15" fill="#3b6880" font-weight="500">Turn</text>
-    <path d="M594 207 H664 V279 H719" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)" stroke-dasharray="6 5"/>
-    <text x="665" y="303" font-size="15" fill="#3b6880" font-weight="500">Tool call</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 463" width="1200" height="463" role="img" aria-labelledby="title">
+<title id="title">Session and Execution share transactional storage. Workers claim work and run the harness.</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="463" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="319" y="24" width="563" height="415" rx="21" fill="#eef9f6" stroke="#72b4a8" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="341" y="59" text-anchor="start" fill="#08655f" font-size="21" font-weight="700">Durable Runtime</text>
+<rect x="25" y="96" width="205" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="127.5" y="141" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Agent SDK</text>
+<rect x="345" y="96" width="220" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="455" y="141" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Session</text>
+<rect x="625" y="96" width="231" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="740.5" y="141" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Execution</text>
+<rect x="974" y="96" width="200" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1074" y="141" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Agent Worker</text>
+<rect x="345" y="243" width="220" height="74" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="455" y="288" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">Events &amp; history</text>
+<rect x="625" y="243" width="231" height="74" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="740.5" y="288" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">Leases &amp; state</text>
+<rect x="345" y="353" width="511" height="60" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600.5" y="391" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">SQLite  /  PostgreSQL</text>
+<rect x="958" y="243" width="232" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="1074" y="288" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Harness + Adapter</text>
+<rect x="974" y="353" width="200" height="60" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="1074" y="391" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Model &amp; tools</text>
+<rect x="25" y="243" width="205" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="127.5" y="288" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Session view</text>
+<path d="M230 133H342" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="287" y="117" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Submit</text>
+<path d="M565 133H622" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M974 133H859" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="915" y="116" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Claim / save</text>
+<path d="M455 170V240" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="455" y="212" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Append</text>
+<path d="M740 170V240" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="740" y="212" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Persist</text>
+<path d="M455 317V350" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M740 317V350" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M1074 170V240" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="1074" y="212" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Run</text>
+<path d="M1074 317V350" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M345 280H233" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="289" y="263" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">SSE</text>
+<path d="M127 170V240" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="127" y="212" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Snapshot</text>
+</g>
 </svg>

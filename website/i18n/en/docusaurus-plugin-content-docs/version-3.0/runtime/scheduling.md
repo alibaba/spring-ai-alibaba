@@ -7,6 +7,8 @@ description: "Follow a Turn through queueing, claims, lease renewal, suspension 
 
 Runtime stores the task and its next step. A worker executes that step. One Turn can span several claims. Its identity, committed progress and wait conditions survive the worker process.
 
+An in-process wake, an HTTP long poll or RocketMQ can notify a Worker. Eligibility and the current lease determine whether a free instance can take over. See [task dispatch and Worker claims](dispatch.md).
+
 ## Who can advance this Turn?
 
 | Stage | Runtime | Worker |

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 541" width="1200" height="541" role="img" aria-labelledby="title">
+<title id="title">Shared turn delivery, targeted controls and execution-specific tool updates</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="541" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="20" y="100" width="298" height="357" rx="21" fill="#eef9f6" stroke="#72b4a8" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="42" y="135" text-anchor="start" fill="#08655f" font-size="21" font-weight="700">Durable Runtime</text>
+<rect x="43" y="171" width="252" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="169" y="216" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Dispatch</text>
+<rect x="43" y="329" width="252" height="74" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="169" y="374" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">Worker API</text>
+<rect x="431" y="100" width="338" height="357" rx="21" fill="#f1f5fb" stroke="#a4bcd7" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="453" y="135" text-anchor="start" fill="#395e87" font-size="21" font-weight="700">RocketMQ</text>
+<rect x="455" y="161" width="290" height="60" rx="13" fill="#fff2d8" stroke="#e1bf82" stroke-width="2"/>
+<text x="600" y="199" text-anchor="middle" fill="#794609" font-size="23" font-weight="600">turn-ready</text>
+<rect x="455" y="254" width="290" height="60" rx="13" fill="#fff2d8" stroke="#e1bf82" stroke-width="2"/>
+<text x="600" y="292" text-anchor="middle" fill="#794609" font-size="23" font-weight="600">turn-owner</text>
+<rect x="455" y="347" width="290" height="60" rx="13" fill="#fff2d8" stroke="#e1bf82" stroke-width="2"/>
+<text x="600" y="385" text-anchor="middle" fill="#794609" font-size="23" font-weight="600">hands-*</text>
+<rect x="904" y="172" width="267" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1037.5" y="217" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Pi Worker</text>
+<rect x="904" y="329" width="267" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1037.5" y="374" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Hands Worker</text>
+<path d="M295 196H452" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" stroke-dasharray="8 6"/>
+<text x="371" y="179" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Publish</text>
+<path d="M294 222H368V284H452" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" stroke-dasharray="8 6"/>
+<path d="M294 240H335V377H452" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="383" y="359" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Jobs / results</text>
+<path d="M745 191H901" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" stroke-dasharray="8 6"/>
+<text x="823" y="174" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Free slot</text>
+<path d="M745 284H827V229H901" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" stroke-dasharray="8 6"/>
+<text x="824" y="313" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Instance ID</text>
+<path d="M745 377H901" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="823" y="360" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Execution ID</text>
+<path d="M1037 172V59H9V366H40" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="596" y="45" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTP  ·  Claim / renew / commit</text>
+<path d="M1037 403V506H169V406" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="599" y="492" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTP  ·  Claim / authorize</text>
+</g>
+</svg>

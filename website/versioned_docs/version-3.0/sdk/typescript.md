@@ -42,6 +42,8 @@ unset AGENTRT_TOKEN
 
 两次打印的 `turnId` 应当相同。生产应用在发送前将 `sessionId` 和 `requestId` 关联到业务记录。网络超时先查回执，查不到时才用相同标识和原输入重试。用户发起新请求时生成新的标识。
 
+展示长会话时，把 `fromSnapshot: true, includeMessages: true, windowSize: 40` 传给 `session.watch`。用 `historyCursor` 按需加载更早的消息，读取下一页时保持实时订阅。完整示例见[订阅事件](events.md)。
+
 ## 切换到托管服务
 
 ```ts

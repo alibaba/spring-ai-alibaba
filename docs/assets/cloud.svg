@@ -1,39 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 916 393" role="img" aria-labelledby="title desc">
-  <title id="title">Cloud Agents</title>
-  <desc id="desc">Gateway routes resource traffic to Control Plane and session traffic to Agent Service. Workers claim work from Runtime.</desc>
-  <defs>
-    <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse">
-      <path d="M0 0 9 5 0 10 2 5Z" fill="#40728a"/>
-    </marker>
-  </defs>
-  <rect width="916" height="393" fill="#f6f9fc" rx="18"/>
-  <g font-family="Inter, system-ui, sans-serif" text-anchor="middle">
-    <rect x="306" y="18" width="304" height="56" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
-    <text x="458" y="53" font-size="20" fill="#214c89" font-weight="650">Gateway</text>
-    <path d="M376 75 V99 H189 V134" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
-    <path d="M540 75 V99 H727 V134" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
-    <text x="286" y="91" font-size="15" fill="#3b6880" font-weight="500">Resources</text>
-    <text x="625" y="91" font-size="15" fill="#3b6880" font-weight="500">Sessions</text>
-    <rect x="26" y="136" width="326" height="78" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="189" y="170" font-size="20" fill="#1e4159" font-weight="650">Control Plane</text>
-    <text x="189" y="194" font-size="15" fill="#1e4159" font-weight="500">Console · Policies · Releases</text>
-    <rect x="564" y="136" width="326" height="78" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
-    <text x="727" y="170" font-size="20" fill="#214c89" font-weight="650">Agent Service</text>
-    <text x="727" y="194" font-size="15" fill="#214c89" font-weight="500">Access · Session bindings</text>
-    <path d="M354 175 H562" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)" stroke-dasharray="6 5"/>
-    <text x="458" y="161" font-size="15" fill="#3b6880" font-weight="500">RocketMQ</text>
-    <rect x="564" y="277" width="326" height="85" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
-    <text x="727" y="314" font-size="20" fill="#fff" font-weight="650">Durable Runtime</text>
-    <text x="727" y="338" font-size="15" fill="#daffef" font-weight="500">Session · Execution</text>
-    <path d="M727 215 V275" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
-    <text x="786" y="250" font-size="15" fill="#3b6880" font-weight="500">Delegate</text>
-    <rect x="26" y="248" width="326" height="55" rx="12" fill="#e1f5ef" stroke="#86c8bb" stroke-width="1.5"/>
-    <text x="189" y="282" font-size="20" fill="#116959" font-weight="650">Agent Worker</text>
-    <rect x="26" y="320" width="326" height="55" rx="12" fill="#e1f5ef" stroke="#86c8bb" stroke-width="1.5"/>
-    <text x="189" y="354" font-size="20" fill="#116959" font-weight="650">Tool Worker</text>
-    <path d="M354 275 H458 V297 H562" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <path d="M354 347 H562" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)" marker-start="url(#tip)"/>
-    <text x="405" y="264" font-size="15" fill="#3b6880" font-weight="500">Turn</text>
-    <text x="456" y="337" font-size="15" fill="#3b6880" font-weight="500">Tool call</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 599" width="1200" height="599" role="img" aria-labelledby="title">
+<title id="title">Gateway routes management and session traffic separately. Runtime coordinates Pi and Hands.</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="599" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="28" y="48" width="266" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="161" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">CLI · Web · SDK · ACP</text>
+<rect x="453" y="48" width="294" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="600" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Gateway</text>
+<rect x="888" y="48" width="302" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Control Plane + Console</text>
+<rect x="453" y="232" width="294" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="277" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Agent Service</text>
+<rect x="906" y="232" width="266" height="74" rx="13" fill="#fff2d8" stroke="#e1bf82" stroke-width="2"/>
+<text x="1039" y="277" text-anchor="middle" fill="#794609" font-size="23" font-weight="600">RocketMQ</text>
+<rect x="28" y="232" width="266" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="161" y="277" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Runtime</text>
+<rect x="28" y="440" width="266" height="74" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="161" y="485" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">PostgreSQL</text>
+<rect x="453" y="423" width="294" height="61" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="461.5" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Pi Worker</text>
+<rect x="453" y="507" width="294" height="61" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="545.5" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Hands Worker</text>
+<rect x="906" y="423" width="266" height="61" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="461.5" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Model API</text>
+<rect x="906" y="507" width="266" height="61" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="545.5" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">MCP · Sandbox</text>
+<path d="M294 85H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="374" y="67" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS</text>
+<path d="M747 85H885" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="816" y="67" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">UI / admin</text>
+<path d="M600 122V229" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="600" y="184" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Sessions / SSE</text>
+<path d="M1039 122V229" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="1039" y="184" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Grants / index</text>
+<path d="M906 269H750" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="827" y="252" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Changes</text>
+<path d="M453 269H297" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="374" y="252" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Signed calls</text>
+<path d="M161 306V437" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="161" y="379" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">State</text>
+<path d="M245 306V362H365V454H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="366" y="345" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">MQ + HTTP</text>
+<path d="M245 306V362H365V538H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<path d="M747 454H903" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="826" y="437" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Inference</text>
+<path d="M747 538H903" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="826" y="521" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Tools</text>
+</g>
 </svg>

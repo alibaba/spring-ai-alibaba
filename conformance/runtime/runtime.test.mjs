@@ -30,7 +30,7 @@ const principal = (kind, subject = kind, tenant = "team") => ({
 });
 const actor = principal("user");
 async function setup(t, tools = [], settings = {}) {
-  const { file = ":memory:", ...config } = settings;
+  const { file = ":memory:", dispatch, ...config } = settings;
   let db = await openDatabase(file);
   let skew = 0;
   const runtime = () =>
@@ -42,6 +42,9 @@ async function setup(t, tools = [], settings = {}) {
       },
       [{ ...definition, tools, ...config }],
       1100,
+      false,
+      undefined,
+      dispatch,
     );
   let rt = runtime();
   t.after(() => rt.close());
@@ -753,7 +756,11 @@ test("session removal cleans up message and checkpoint data", async (t) => {
   await complete(s, "remove");
   await s.session("close");
   await s.rt.call(principal("admin"), "admin", "purge", { sessionId: "s" });
-  for (const table of ["agentrt_messages", "agentrt_checkpoints", "agentrt_steps"])
+  for (const table of [
+    "agentrt_messages",
+    "agentrt_checkpoints",
+    "agentrt_steps",
+  ])
     assert.equal(
       await s.rt.db.transact((tx) =>
         tx.one("SELECT 1 FROM " + table + " WHERE sid='s'"),
@@ -1743,6 +1750,15 @@ test("a new connection ignores old provisional text, drops expired previews and 
   assert.deepEqual(
     w.read("t/s", "a", first.previewPosition).previews.map((x) => x.text),
     ["ok"],
+  );
+  for (let i = 0; i < 800; i++) w.push("hot", { text: String(i) });
+  assert.equal(
+    w.read("hot", undefined, first.previewPosition).previews.length,
+    64,
+  );
+  assert.equal(
+    w.read("t/s", "a", first.previewPosition).previews[0].text,
+    "ok",
   );
   time = 3000;
   assert.deepEqual(
@@ -2955,4 +2971,634 @@ test("a missing replay receipt suspends only its own program and never dispatche
   assert.deepEqual((await s.claim()).program, committed.work.program);
   const events = (await s.session("events")).events;
   assert.equal(events.filter((e) => e.type === "tool.dispatched").length, 1);
+});
+
+for (const timing of ["early", "normal", "afterTimeout"])
+  test(`Managed Hands push is admitted, idempotent and fenced (${timing})`, async (t) => {
+    const early = timing === "early";
+    const { rt, submit, claim, commit, advance } = await setup(
+      t,
+      [{ route: "hands", name: "work", schema: {}, target: "desk" }],
+      { dispatch: { harness: "probe", target: "desk" } },
+    );
+    const turnId = await submit("long");
+    const w = (await commit(await claim(), { kind: "prepare", checkpoint: {} }))
+      .work;
+    const decision = {
+      text: "",
+      calls: [{ name: "work", args: {}, callId: "c" }],
+    };
+    await commit(w, { kind: "decision", decision, checkpoint: { decision } });
+    const poll = async () =>
+      (await rt.call(principal("relay"), "admin", "poll")).items;
+    const hands = {
+      ...principal("hands", "device"),
+      target: "desk",
+      dispatch: "rocketmq",
+    };
+    await rt.call(hands, "execution", "presence", {
+      instanceId: "hands",
+      version: "1",
+      capacity: 4,
+    });
+    const { job } = await rt.call(hands, "execution", "claim", {
+      ...(await poll())[0].hint,
+      instanceId: "hands",
+    });
+    const { sessionId, executionId, iteration } = job;
+    const data = {
+      sessionId,
+      executionId,
+      handle: executionId,
+      receiptId: "reply",
+      status: "succeeded",
+      result: "ok",
+    };
+    const push = (actor = hands, payload = data) =>
+      rt.call(actor, "execution", "complete", payload);
+    await assert.rejects(push(), { code: "FORBIDDEN" });
+    await rt.call(hands, "execution", "renew", {
+      sessionId,
+      executionId,
+      iteration,
+      admit: true,
+    });
+    await assert.rejects(push({ ...hands, subject: "other" }), {
+      code: "FORBIDDEN",
+    });
+    await assert.rejects(push(hands, { ...data, handle: "other" }));
+    const running = () =>
+      rt.call(hands, "execution", "observe", {
+        sessionId,
+        executionId,
+        iteration,
+        receiptId: "accept",
+        status: "running",
+        handle: executionId,
+        retryAfter: 30000,
+      });
+    if (!early) {
+      await running();
+      advance();
+      assert.equal((await poll()).length, 0);
+      const diag = await rt.call(principal("admin"), "admin", "diagnostics", {
+        sessionId,
+        turnId,
+      });
+      assert.equal(diag.reason, "tool");
+      if (timing === "afterTimeout") {
+        for (let i = 0; i < 15; i++) advance();
+        await rt.call(hands, "execution", "presence", {
+          instanceId: "replacement",
+          version: "1",
+          capacity: 4,
+        });
+        const items = await poll();
+        assert.equal(items.length, 1);
+        const resumed = await rt.call(hands, "execution", "claim", {
+          ...items[0].hint,
+          instanceId: "replacement",
+        });
+        assert.equal(resumed.job.action, "recover");
+        assert.equal(resumed.job.executionId, executionId);
+        assert.ok(resumed.job.iteration > iteration);
+      }
+    }
+    const result = await push();
+    if (early) await assert.rejects(running(), { code: "FENCED" });
+    assert.deepEqual(await push(), result);
+    await assert.rejects(
+      push(hands, { ...data, receiptId: "other", result: "changed" }),
+    );
+    const ready = await poll();
+    assert.equal(ready.length, 1);
+    assert.equal(ready[0].hint.turnId, turnId);
+    assert.equal(ready[0].hint.type, "turn-ready");
+  });
+
+test("MQ dispatch is directed, fenced and redelivered at lease expiry, with FIFO promotion", async (t) => {
+  const { rt, submit, commit, control, advance, session } = await setup(
+    t,
+    [{ route: "hands", name: "work", schema: {}, target: "desk" }],
+    { dispatch: { harness: "probe", target: "desk" } },
+  );
+  const relay = principal("relay");
+  const worker = { ...principal("worker", "agent"), dispatch: "rocketmq" };
+  const hands = {
+    ...principal("hands", "device"),
+    target: "desk",
+    dispatch: "rocketmq",
+  };
+  const take = async (type) => {
+    const { items } = await rt.call(relay, "admin", "poll");
+    assert.deepEqual(
+      items.map((i) => i.hint.type),
+      [type],
+    );
+    const { receipt, hint } = items[0];
+    return {
+      hint,
+      ack: () =>
+        rt.call(relay, "admin", "ack", { receipt, messageId: hint.messageId }),
+    };
+  };
+  const claim = (hint, instanceId = "one") =>
+    rt.call(worker, "worker", "claim", {
+      ...hint,
+      instanceId,
+      harness: "probe",
+      stateVersion: "1",
+    });
+  for (const instanceId of ["one", "two"])
+    await rt.call(worker, "worker", "presence", {
+      instanceId,
+      version: "1",
+      harness: "probe",
+      stateVersion: "1",
+      capacity: 2,
+    });
+  await rt.call(hands, "execution", "presence", {
+    instanceId: "hands",
+    version: "1",
+    capacity: 4,
+  });
+  const tool = (hint) =>
+    rt.call(hands, "execution", "claim", { ...hint, instanceId: "hands" });
+  const first = await submit("tool");
+  const second = await submit("next");
+  await assert.rejects(claim({}), /dispatch required/);
+  await assert.rejects(tool({}), /dispatch required/);
+  const initial = await take("turn-ready");
+  assert.equal(initial.hint.turnId, first);
+  assert.equal(
+    (await claim({ ...initial.hint, turnId: second })).work,
+    undefined,
+  );
+  const original = (await claim(initial.hint)).work;
+  await initial.ack();
+  await control(first, "steer", { input: "adjust" });
+  const signal = await take("turn-owner");
+  assert.equal(signal.hint.instanceId, "one");
+  assert.equal(signal.hint.runId, original.runId);
+  await signal.ack();
+  assert.equal(
+    (
+      await rt.call(worker, "worker", "confirmSignal", {
+        ...signal.hint,
+        instanceId: "stale",
+      })
+    ).received,
+    false,
+  );
+  assert.equal(
+    (await rt.call(worker, "worker", "confirmSignal", signal.hint)).received,
+    true,
+  );
+  assert.equal(
+    (await rt.call(worker, "worker", "confirmSignal", signal.hint)).received,
+    false,
+  );
+  advance();
+  assert.equal((await claim(initial.hint)).work, undefined);
+  const retry = await take("turn-ready");
+  await retry.ack();
+  const replacement = (await claim(retry.hint, "two")).work;
+  assert.ok(replacement.epoch > original.epoch);
+  await assert.rejects(commit(original, { kind: "prepare", checkpoint: {} }), {
+    code: "FENCED",
+  });
+  const w = (await commit(replacement, { kind: "prepare", checkpoint: {} }))
+    .work;
+  const decision = {
+    text: "",
+    calls: [{ name: "work", args: {}, callId: "c" }],
+  };
+  await commit(w, { kind: "decision", decision, checkpoint: { decision } });
+  const command = await take("hands-commands");
+  const job = (await tool(command.hint)).job;
+  assert.equal(job.action, "start");
+  await control(first, "cancel");
+  assert.equal((await tool(command.hint)).job, undefined);
+  const cancel = await take("hands-controls");
+  const canceled = (await tool(cancel.hint)).job;
+  assert.equal(canceled.action, "cancel");
+  assert.equal(canceled.executionId, job.executionId);
+  const receipt = {
+    sessionId: "s",
+    executionId: job.executionId,
+    iteration: canceled.iteration,
+    status: "canceled",
+    receiptId: "cancel-ack",
+  };
+  await rt.call(hands, "execution", "observe", receipt);
+  await rt.call(hands, "execution", "observe", receipt);
+  assert.equal((await session("turn", { turnId: first })).status, "canceled");
+  assert.equal((await take("turn-ready")).hint.turnId, second);
+});
+
+test("owner controls outrank ready work and remain armed until receipt or lease expiry", async (t) => {
+  const { rt, submit, control, advance, session } = await setup(t, [], {
+    dispatch: { harness: "probe", target: "desk" },
+  });
+  const relay = principal("relay");
+  const actor = { ...principal("worker", "agent"), dispatch: "rocketmq" };
+  const poll = async () =>
+    (await rt.call(relay, "admin", "poll", { limit: 1 })).items;
+  await rt.call(actor, "worker", "presence", {
+    instanceId: "one",
+    version: "1",
+    harness: "probe",
+    stateVersion: "1",
+    capacity: 2,
+  });
+  const turnId = await submit("one");
+  await rt.call(actor, "worker", "claim", {
+    ...(await poll())[0].hint,
+    instanceId: "one",
+    harness: "probe",
+    stateVersion: "1",
+  });
+  await session("openThread", { threadId: "other", requestId: randomUUID() });
+  await submit("two", "other");
+  await control(turnId, "steer", { input: "abc" });
+  const [signal] = await poll();
+  assert.equal(signal.hint.type, "turn-owner");
+  const ack = await rt.call(relay, "admin", "ack", {
+    messageId: signal.hint.messageId,
+    receipt: signal.receipt,
+  });
+  assert.equal(ack.removed, false);
+  assert.equal((await poll())[0].hint.type, "turn-ready");
+  await control(turnId, "pause");
+  const [pause] = await poll();
+  assert.equal(pause.hint.action, "pause");
+  assert.equal(
+    (await rt.call(actor, "worker", "confirmSignal", signal.hint)).received,
+    false,
+  );
+  advance();
+  assert.equal(
+    (await rt.call(actor, "worker", "confirmSignal", pause.hint)).received,
+    false,
+  );
+});
+
+test("Worker registry fences offline and incompatible replicas, preserves live leases on drain", async (t) => {
+  const { rt, submit, advance } = await setup(t, [], {
+    dispatch: { harness: "probe", target: "desk" },
+    metadata: { harnessVersion: "2" },
+  });
+  const worker = { ...principal("worker", "pool"), dispatch: "rocketmq" };
+  const admin = principal("admin");
+  const profile = { harness: "probe", stateVersion: "1", capacity: 1 };
+  const presence = (instanceId, version = "2", offline = false) =>
+    rt.call(worker, "worker", "presence", {
+      ...profile,
+      instanceId,
+      version,
+      offline,
+    });
+  const list = async () => (await rt.call(admin, "admin", "workers")).instances;
+  const turnId = await submit("test");
+  const poll = async () =>
+    (await rt.call(principal("relay"), "admin", "poll")).items[0].hint;
+  const hint = await poll();
+  const claim = (instanceId, msg = hint) =>
+    rt.call(worker, "worker", "claim", { ...profile, ...msg, instanceId });
+  assert.ok((await claim("one")).unavailable);
+  await presence("old", "1");
+  assert.ok((await claim("old")).incompatible);
+  await presence("one");
+  await presence("two");
+  const { work } = await claim("one");
+  assert.equal(work.turnId, turnId);
+  assert.ok((await claim("one")).unavailable);
+  await rt.call(admin, "admin", "drain", {
+    subject: "pool",
+    instanceId: "one",
+    enabled: true,
+  });
+  assert.ok((await presence("one")).draining);
+  assert.ok((await rt.call(worker, "worker", "renew", work)).deadline);
+  const rows = await list();
+  assert.equal(rows.find((x) => x.instanceId === "one").busy, 1);
+  assert.equal(rows.find((x) => x.instanceId === "two").free, 1);
+  assert.equal(
+    (await rt.call(principal("admin", "admin", "another"), "admin", "workers"))
+      .instances.length,
+    0,
+  );
+  advance();
+  const next = await poll();
+  assert.ok((await claim("one", next)).unavailable);
+  assert.ok((await claim("two", next)).work.epoch > work.epoch);
+  for (let i = 0; i < 8; i++) advance();
+  assert.ok((await list()).every((x) => !x.online && !x.free));
+  await assert.rejects(presence("one", "1"), { code: "CONFLICT" });
+});
+
+test("a lost broker delivery retries only the unclaimed head, across Runtime restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "agentrt-mq-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const { rt, advance, submit, restart } = await setup(t, [], {
+    file: join(dir, "state.db"),
+    dispatch: { harness: "probe", target: "desk" },
+  });
+  const first = await submit("first");
+  await submit("queued");
+  const relay = principal("relay");
+  const [delivery] = (await rt.call(relay, "admin", "poll")).items;
+  await rt.call(relay, "admin", "ack", {
+    messageId: delivery.hint.messageId,
+    receipt: delivery.receipt,
+  });
+  const recovered = await restart();
+  assert.equal((await recovered.call(relay, "admin", "poll")).items.length, 0);
+  for (let i = 0; i < 6; i++) advance();
+  const { items } = await recovered.call(relay, "admin", "poll");
+  assert.equal(items.length, 1);
+  assert.equal(items[0].hint.turnId, first);
+  assert.equal(items[0].hint.dispatchId, delivery.hint.dispatchId);
+  assert.notEqual(items[0].receipt, delivery.receipt);
+  const external = await recovered.call(
+    principal("worker"),
+    "worker",
+    "claim",
+    { harness: "probe", stateVersion: "1" },
+  );
+  assert.equal(external.work.turnId, first);
+});
+
+test("Runtime diagnostics follow a committed Turn across lease recovery without recording user input", async (t) => {
+  const { createServer } = await import("node:http");
+  const { httpHost } = await import("../../runtime/server/dist/server.js");
+  const { Observability } =
+    await import("../../runtime/server/dist/observability.js");
+  const { rt, advance, claim, commit } = await setup(t);
+  const serve = async (s) => {
+    await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
+    t.after(() => s.close());
+    return "http://127.0.0.1:" + s.address().port;
+  };
+  const spans = [];
+  const sink = await serve(
+    createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      spans.push(...JSON.parse(body).resourceSpans[0].scopeSpans[0].spans);
+      res.end("{}");
+    }),
+  );
+  const stats = new Observability(sink + "/v1/traces");
+  const base = await serve(
+    httpHost(
+      rt,
+      {
+        tokens: {
+          user: actor,
+          root: principal("admin"),
+          other: principal("admin", "root", "other"),
+        },
+      },
+      "all",
+      undefined,
+      stats,
+    ),
+  );
+  const traceparent = "00-0123456789abcdef0123456789abcdef-1234567890abcdef-01";
+  const get = (path, token = "root", data, accept = "application/json") =>
+    fetch(base + path, {
+      method: data ? "POST" : "GET",
+      headers: {
+        Authorization: "Bearer " + token,
+        traceparent,
+        accept,
+        "Content-Type": "application/json",
+      },
+      body: data && JSON.stringify({ version: "agentrt.v1", data }),
+    });
+  const shell = await fetch(base + "/ops");
+  assert.match(shell.headers.get("content-security-policy"), /nonce-/);
+  const html = await shell.text();
+  assert.match(html, /Agent Runtime/);
+  assert.doesNotThrow(
+    () => new Function(html.match(/<script[^>]*>([\s\S]+?)<\/script>/)[1]),
+  );
+  assert.equal((await fetch(base + "/metrics")).status, 401);
+  assert.equal((await get("/metrics", "user")).status, 403);
+  const input = {
+    sessionId: "s",
+    requestId: randomUUID(),
+    input: "hidden-user-message",
+  };
+  const response = await get("/v1/session/submit", "user", input);
+  assert.equal(response.status, 200);
+  const {
+    data: { turnId },
+  } = await response.json();
+  const first = await claim();
+  assert.equal(first.traceparent, traceparent);
+  advance();
+  const retry = await claim();
+  assert.equal(retry.traceparent, traceparent);
+  assert.notEqual(first.runId, retry.runId);
+  await commit(retry, {
+    kind: "complete",
+    text: "hidden-answer",
+    checkpoint: {},
+  });
+  const path = "/v1/admin/diagnostics",
+    q = { sessionId: "s", turnId };
+  assert.equal((await get(path, "user", q)).status, 403);
+  assert.equal((await get(path, "other", q)).status, 404);
+  const { data } = await (await get(path, "root", q)).json();
+  assert.equal(data.traceId, traceparent.split("-")[1]);
+  assert.equal(data.status, "succeeded");
+  assert.equal(data.events.filter((x) => x.type === "turn.claimed").length, 2);
+  const { data: tail } = await (
+    await get(path, "root", { ...q, after: Number(data.events.at(-1).seq) })
+  ).json();
+  assert.deepEqual(tail.events, []);
+  const metrics = await (await get("/metrics")).json();
+  assert.equal(metrics.counters.turn_claimed_total, 2);
+  assert.equal(metrics.counters.turn_queue_seconds_count, 1);
+  assert.equal(metrics.counters.turn_duration_seconds_count, 1);
+  assert.equal(metrics.gauges.turns_succeeded, 1);
+  assert.equal(
+    (await (await get("/metrics", "other")).json()).counters.turn_claimed_total,
+    undefined,
+  );
+  assert.match(
+    await (await get("/metrics", "root", undefined, "text/plain")).text(),
+    /agentrt_turn_claimed_total 2\n/,
+  );
+  await stats.flush();
+  assert.ok(
+    spans.some(
+      (s) =>
+        s.name === "turn.succeeded" &&
+        BigInt(s.endTimeUnixNano) > BigInt(s.startTimeUnixNano),
+    ),
+  );
+  assert.ok(
+    spans.every(
+      (s) =>
+        s.traceId === data.traceId &&
+        s.parentSpanId === traceparent.split("-")[2],
+    ),
+  );
+  assert.doesNotMatch(
+    JSON.stringify([data, metrics, spans]),
+    /hidden-|Bearer /,
+  );
+});
+test("Trace sampling and collector outages cannot change a committed receipt", async (t) => {
+  const { createServer } = await import("node:http");
+  const { Observability } =
+    await import("../../runtime/server/dist/observability.js");
+  let calls = 0;
+  const collector = createServer((req, res) => {
+    calls++;
+    req.resume();
+    res.writeHead(503);
+    res.end();
+  });
+  await new Promise((resolve) => collector.listen(0, "127.0.0.1", resolve));
+  t.after(() => collector.close());
+  const stats = new Observability(
+    "http://127.0.0.1:" + collector.address().port + "/v1/traces",
+  );
+  const { rt, claim, commit, session } = await setup(t);
+  rt.observers.add(stats.mark);
+  const parent = "00-0123456789abcdef0123456789abcdef-1234567890abcdef-";
+  const data = { sessionId: "s", requestId: "first", input: "private" };
+  await rt.call(actor, "session", "submit", data, parent + "00");
+  await stats.flush();
+  assert.equal(calls, 0);
+  await commit(await claim(), {
+    kind: "complete",
+    text: "finished",
+    checkpoint: {},
+  });
+  const second = { ...data, requestId: "second" };
+  const receipt = await rt.call(
+    actor,
+    "session",
+    "submit",
+    second,
+    parent + "01",
+  );
+  await stats.flush();
+  assert.equal(calls, 1);
+  const overview = await rt.call(principal("admin"), "admin", "overview");
+  assert.ok(
+    stats.snapshot("team", overview, []).counters.trace_dropped_total >= 1,
+  );
+  assert.deepEqual(await session("submit", second), receipt);
+  assert.equal((await claim()).turnId, receipt.turnId);
+  await stats.flush();
+});
+test("embedded Worker waits in memory and wakes on commit without an HTTP listener", async (t) => {
+  const { httpHost } = await import("../../runtime/server/dist/server.js");
+  const { rt, submit } = await setup(t);
+  const host = httpHost(rt, { tokens: { internal: principal("worker") } });
+  t.after(() => host.close());
+  const rpc = host.workerTransport("internal");
+  let claims = 0;
+  const call = rt.call.bind(rt);
+  rt.call = (p, g, op, d) => {
+    if (op === "claim") claims++;
+    return call(p, g, op, d);
+  };
+  const pending = rpc.rpc("worker", "claim", {
+    harness: "probe",
+    stateVersion: "1",
+    waitMs: 4000,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.equal(claims, 1);
+  assert.equal(host.listening, false);
+  const id = await submit("wake");
+  assert.equal((await pending).work.turnId, id);
+  assert.equal(claims, 2);
+});
+
+test("windowed snapshot restores old pending work and pages through 1000 completed turns", async (t) => {
+  const { session, submit, claim, commit, rt } = await setup(t, [
+    { route: "callback", approval: true, schema: {}, name: "confirm" },
+  ]);
+  const waiting = await submit("long wait");
+  const w = (await commit(await claim(), { kind: "prepare", checkpoint: {} }))
+    .work;
+  const calls = [
+    { name: "confirm", args: { reason: "owner only" }, callId: "c" },
+  ];
+  await commit(w, {
+    kind: "decision",
+    decision: { text: "", calls },
+    checkpoint: { calls },
+  });
+  await session("share", {
+    subject: "reader",
+    role: "viewer",
+    requestId: "share",
+  });
+  await session("openThread", { threadId: "other", requestId: "parallel" });
+  let last;
+  for (let i = 0; i < 1000; i++) {
+    last = await submit("question " + i, "other");
+    await commit(await claim(), {
+      kind: "complete",
+      text: "reply " + i,
+      checkpoint: {},
+    });
+  }
+  const view = await session("snapshot", {
+    includeMessages: true,
+    windowSize: 5,
+  });
+  assert.equal(view.turns.length, 6);
+  assert.equal(view.interactions.length, 1);
+  assert.equal(view.interactions[0].turnId, waiting);
+  assert.equal(view.interactions[0].args.reason, "owner only");
+  const redacted = await rt.call(
+    principal("user", "reader"),
+    "session",
+    "snapshot",
+    { sessionId: "s", windowSize: 1 },
+  );
+  assert.equal(redacted.interactions[0].canRespond, false);
+  assert.equal(redacted.interactions[0].args, undefined);
+  assert.equal(view.turns[0].turnId, waiting);
+  assert.equal(view.turns.at(-1).turnId, last);
+  assert.equal(view.messages.length, 10);
+  assert.equal(view.messages.at(-1).text, "reply 999");
+  const scoped = await session("snapshot", {
+    threadId: "other",
+    windowSize: 1,
+  });
+  assert.deepEqual(
+    scoped.turns.map((x) => x.turnId),
+    [last],
+  );
+  const full = await session("snapshot", { includeMessages: true });
+  assert.equal(full.turns.length, 1001);
+  assert.equal(view.cursor, full.cursor);
+  const messages = [...view.messages].reverse();
+  let cursor = view.historyCursor;
+  assert.ok(cursor);
+  while (cursor) {
+    const page = await session("history", {
+      cursor,
+      direction: "backward",
+      limit: 200,
+    });
+    messages.push(...page.items);
+    cursor = page.cursor;
+  }
+  assert.deepEqual(messages.reverse(), full.messages);
+  t.diagnostic(
+    `snapshot bytes: ${JSON.stringify(full).length} full, ${JSON.stringify(view).length} windowed`,
+  );
+  await assert.rejects(session("snapshot", { windowSize: 0 }));
 });

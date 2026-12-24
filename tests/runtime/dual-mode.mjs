@@ -51,6 +51,9 @@ export async function checkClients({ mode, endpoint, agentId, token, dir }) {
     }
   }
   assert.ok(observed);
+  const recent = cli(["status", "--window", "1", "--session", sessionId]);
+  assert.equal(recent.windowSize, 1);
+  assert.equal(recent.turns[0].turnId, turnId);
   const { chromium } = createRequire(
     new URL(
       "../../cloud-agents/control-plane/console/package.json",

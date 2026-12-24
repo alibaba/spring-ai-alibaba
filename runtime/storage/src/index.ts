@@ -28,11 +28,12 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS agentrt_deadlines(tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,due BIGINT NOT NULL,PRIMARY KEY(tenant,sid,turn_id))`,
   "CREATE INDEX IF NOT EXISTS agentrt_timers ON agentrt_deadlines(due)",
   `CREATE TABLE IF NOT EXISTS agentrt_outbox(tenant TEXT NOT NULL, sid TEXT NOT NULL, message_id TEXT NOT NULL,
-  available BIGINT NOT NULL, receipt TEXT, body TEXT NOT NULL,PRIMARY KEY(tenant,message_id))`,
+  available BIGINT NOT NULL, receipt TEXT, body TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(tenant,message_id))`,
   "CREATE INDEX IF NOT EXISTS agentrt_hints ON agentrt_outbox(tenant,available)",
   `CREATE TABLE IF NOT EXISTS agentrt_artifacts(
    tenant TEXT NOT NULL, sid TEXT NOT NULL, artifact_id TEXT NOT NULL, created BIGINT NOT NULL,
    metadata TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant,sid,artifact_id))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_session_artifacts ON agentrt_artifacts(tenant,sid,created)",
   "CREATE INDEX IF NOT EXISTS agentrt_pending_objects ON agentrt_artifacts(created) WHERE body NOT LIKE '@%'",
   `CREATE TABLE IF NOT EXISTS agentrt_restrictions(
    tenant TEXT NOT NULL, subject TEXT NOT NULL, disabled INTEGER NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY(tenant,subject))`,
@@ -64,6 +65,7 @@ const schema = [
   "CREATE INDEX IF NOT EXISTS agentrt_route_queue ON agentrt_turns(tenant,harness,version,model_route,due,ordinal) WHERE active=1",
   "CREATE INDEX IF NOT EXISTS agentrt_runs_thread ON agentrt_turns(tenant,sid,tid,ordinal)",
   "CREATE INDEX IF NOT EXISTS agentrt_runs_status ON agentrt_turns(tenant,sid,status,ordinal)",
+  "CREATE INDEX IF NOT EXISTS agentrt_active_session ON agentrt_turns(tenant,sid,ordinal) WHERE active=1",
   "CREATE INDEX IF NOT EXISTS agentrt_fifo ON agentrt_turns(tenant,sid,tid,ordinal) WHERE active=1",
   `CREATE TABLE IF NOT EXISTS agentrt_calls(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,turn_id TEXT NOT NULL,exec_id TEXT NOT NULL,
@@ -80,9 +82,16 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS agentrt_events(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,seq BIGINT NOT NULL,tid TEXT,turn_id TEXT,payload TEXT NOT NULL,
    PRIMARY KEY(tenant,sid,seq))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_scoped_events ON agentrt_events(tenant,sid,tid,seq)",
+  "CREATE INDEX IF NOT EXISTS agentrt_turn_events ON agentrt_events(tenant,sid,turn_id,seq)",
   `CREATE TABLE IF NOT EXISTS agentrt_receipts(
    tenant TEXT NOT NULL,sid TEXT NOT NULL,scope TEXT NOT NULL,rid TEXT NOT NULL,
    subject TEXT NOT NULL,digest TEXT NOT NULL,response TEXT NOT NULL,PRIMARY KEY(tenant,sid,scope,rid))`,
+  `CREATE TABLE IF NOT EXISTS agentrt_workers(
+    tenant TEXT NOT NULL, instance_id TEXT NOT NULL, subject TEXT NOT NULL, role TEXT NOT NULL,
+    profile TEXT NOT NULL, capacity INTEGER NOT NULL, heartbeat BIGINT NOT NULL, expires BIGINT NOT NULL,
+    draining INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tenant,instance_id))`,
+  "CREATE INDEX IF NOT EXISTS agentrt_worker_ttl ON agentrt_workers(tenant,expires)",
   `CREATE TABLE IF NOT EXISTS agentrt_drains(
    tenant TEXT NOT NULL,subject TEXT NOT NULL,PRIMARY KEY(tenant,subject))`,
   `CREATE TABLE IF NOT EXISTS agentrt_wakeups(
@@ -246,7 +255,9 @@ class Sqlite implements Database {
     this.db.close();
   }
 }
-export async function openDatabase(url = ".agentrt/runtime.db"): Promise<Database> {
+export async function openDatabase(
+  url = ".agentrt/runtime.db",
+): Promise<Database> {
   const db = /^postgres(ql)?:/.test(url)
     ? new Postgres(url)
     : new Sqlite(url.replace(/^sqlite:/, ""));
@@ -254,6 +265,30 @@ export async function openDatabase(url = ".agentrt/runtime.db"): Promise<Databas
     await db.transact(async (tx) => {
       if (tx.pg) await tx.exec("SELECT pg_advisory_xact_lock(729350712)");
       for (const ddl of schema) await tx.exec(ddl);
+      for (const table of ["agentrt_turns", "agentrt_calls"]) {
+        const column = await tx.one(
+          tx.pg
+            ? `SELECT 1 FROM pg_attribute WHERE attrelid='${table}'::regclass AND attname='worker_instance' AND NOT attisdropped`
+            : `SELECT 1 FROM pragma_table_info('${table}') WHERE name='worker_instance'`,
+        );
+        if (!column)
+          await tx.exec(`ALTER TABLE ${table} ADD COLUMN worker_instance TEXT`);
+        await tx.exec(
+          `CREATE INDEX IF NOT EXISTS ${table}_workers ON ${table}(tenant,worker_instance,due) WHERE worker_instance IS NOT NULL`,
+        );
+      }
+      const priority = await tx.one(
+        tx.pg
+          ? "SELECT 1 FROM pg_attribute WHERE attrelid='agentrt_outbox'::regclass AND attname='priority' AND NOT attisdropped"
+          : "SELECT 1 FROM pragma_table_info('agentrt_outbox') WHERE name='priority'",
+      );
+      if (!priority)
+        await tx.exec(
+          "ALTER TABLE agentrt_outbox ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+        );
+      await tx.exec(
+        "CREATE INDEX IF NOT EXISTS agentrt_dispatch_due ON agentrt_outbox(tenant,priority,available)",
+      );
       // Older stores keyed routes only by version. Rebuild once from the
       // pinned thread definition, never from the live agent catalogue.
       const agentColumn = await tx.one(

@@ -11,6 +11,8 @@ slug: /
 
 [快速开始](quick-start.md) · [核心架构](runtime/architecture.md) · [接入框架与 Harness](runtime/harnesses.md)
 
+![客户端、会话、执行与 Worker](../assets/runtime-zh.svg)
+
 ## Runtime 如何让任务继续执行
 
 Runtime 受理请求时，会在会话中创建一项任务（Turn），并给调用方返回回执。之后，用户和执行实例分别通过两个接口参与这项任务。
@@ -34,7 +36,7 @@ Harness 负责组织上下文、调用模型和选择工具。接入 Runtime 后
 
 ## 托管 Agent 与跨端协作
 
-![客户端直连自建服务或通过 Cloud Agents 访问 Runtime，Worker 认领任务并提交进度](../assets/architecture-zh.svg)
+![本地运行、自建 Runtime 和 Cloud Agents 的部署边界](../assets/architecture-zh.svg)
 
 **[Cloud Agents](cloud/overview.md)** 在 Runtime 之上提供托管服务。团队可以发布 Agent 版本、分配工作区和工具权限，由平台提供 Pi Worker。需要自己选择和部署执行框架时，也可以[独立部署 Runtime](runtime/deployment.md)。
 

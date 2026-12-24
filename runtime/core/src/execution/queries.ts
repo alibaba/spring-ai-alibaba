@@ -48,7 +48,8 @@ export async function pending(c: Context) {
     )
   ).map((row) => row.turn_id);
   const active = activeTurns.length > 0;
-  const callbacks: Data[] = [], cancellationChecks: Data[] = [];
+  const callbacks: Data[] = [],
+    cancellationChecks: Data[] = [];
   if (active) {
     const runnable = c.permit() === "active";
     for (const row of await tx.rows(
@@ -59,7 +60,10 @@ export async function pending(c: Context) {
       if (runnable) callbacks.push({ ...publicCall(call), args: call.args });
       // A revoked principal must never receive arguments or a callback handle.
       if (call.cancel)
-        cancellationChecks.push({ turnId: call.turnId, executionId: call.executionId });
+        cancellationChecks.push({
+          turnId: call.turnId,
+          executionId: call.executionId,
+        });
     }
   }
   return {
@@ -77,9 +81,12 @@ export async function usage(c: Context, scope?: string, d: Data = {}) {
   let filter = "t.tenant=? AND t.sid=?";
   if (family) {
     const root = d.turnId === undefined ? undefined : id(d.turnId, "turnId");
-    filter = "t.tenant=? AND ((t.sid=?" + (root ? " AND t.turn_id=?" : "") +
+    filter =
+      "t.tenant=? AND ((t.sid=?" +
+      (root ? " AND t.turn_id=?" : "") +
       ") OR EXISTS (SELECT 1 FROM agentrt_task_members m WHERE m.tenant=t.tenant AND m.sid=t.sid AND m.turn_id=t.turn_id AND m.root_sid=?" +
-      (root ? " AND m.root_turn=?" : "") + "))";
+      (root ? " AND m.root_turn=?" : "") +
+      "))";
     if (root) args.push(root);
     args.push(c.sid);
     if (root) args.push(root);
@@ -183,10 +190,31 @@ export async function turnView(
   };
 }
 
-async function listTurns(c: Context, scope?: string) {
+async function listTurns(c: Context, scope?: string, windowSize?: number) {
   const { tx, sk } = c;
   const filter = scope ? " AND tid=?" : "";
   const args = scope ? [...sk, scope] : sk;
+  if (windowSize) {
+    const recent = await tx.rows(
+      "SELECT ordinal,payload FROM agentrt_turns WHERE tenant=? AND sid=?" +
+        filter +
+        " ORDER BY ordinal DESC LIMIT ?",
+      ...args,
+      windowSize,
+    );
+    recent.reverse();
+    const older =
+      recent.length === windowSize
+        ? await tx.rows(
+            "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=? AND active=1" +
+              filter +
+              " AND ordinal<? ORDER BY ordinal",
+            ...args,
+            Number(recent[0].ordinal),
+          )
+        : [];
+    return [...older, ...recent].map((row) => JSON.parse(row.payload) as Turn);
+  }
   const turns: Turn[] = (
     await tx.rows(
       "SELECT payload FROM agentrt_turns WHERE tenant=? AND sid=?" +
@@ -205,15 +233,33 @@ export async function executionView(
   approve: boolean,
   scope?: string,
   includeMessages = false,
+  windowSize?: number,
 ) {
   const { tx, sk } = c;
-  const turns = await listTurns(c, scope);
+  const turns = await listTurns(c, scope, windowSize);
   const tools: Data[] = [],
     interactions: Data[] = [];
-  for (const row of await tx.rows(
-    "SELECT payload FROM agentrt_calls WHERE tenant=? AND sid=?",
-    ...sk,
-  )) {
+  // Load tool state for exactly the returned turns, including old outstanding
+  // approvals. Chunk IDs to stay within SQLite and PostgreSQL parameter limits.
+  const selected = windowSize || scope ? turns.map((t) => t.turnId) : undefined;
+  const rows: { payload: string }[] = selected
+    ? []
+    : await tx.rows(
+        "SELECT payload FROM agentrt_calls WHERE tenant=? AND sid=?",
+        ...sk,
+      );
+  if (selected)
+    for (let i = 0; i < selected.length; i += 300) {
+      const ids = selected.slice(i, i + 300);
+      rows.push(
+        ...(await tx.rows(
+          `SELECT payload FROM agentrt_calls WHERE tenant=? AND sid=? AND turn_id IN (${ids.map(() => "?").join(",")})`,
+          ...sk,
+          ...ids,
+        )),
+      );
+    }
+  for (const row of rows) {
     const x: Call = JSON.parse(row.payload);
     if (scope && x.threadId !== scope) continue;
     tools.push(publicCall(x));
@@ -232,11 +278,11 @@ export async function executionView(
       ? turns.flatMap((t) =>
           ["queued", "running", "waiting", "paused"].includes(t.status)
             ? t.controls
-                .filter((ctrl) => ["steer","inject"].includes(ctrl.action))
+                .filter((ctrl) => ["steer", "inject"].includes(ctrl.action))
                 .map(({ subject, input, requestId, action, sourceTurnId }) => ({
                   turnId: t.turnId,
                   action,
-                  ...(sourceTurnId && {sourceTurnId}),
+                  ...(sourceTurnId && { sourceTurnId }),
                   subject,
                   input,
                   requestId,

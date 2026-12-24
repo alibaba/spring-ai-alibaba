@@ -352,13 +352,18 @@ public final class ManagedSessions {
     }
 
     public Object list(HttpHeaders headers, String after, int limit) {
+        return list(headers, after, limit, false);
+    }
+
+    Object list(HttpHeaders headers, String after, int limit, boolean summary) {
         if (limit < 1 || limit > 100)
             throw new IllegalArgumentException("Page limit must be 1..100");
         var keys = profiles.sessions(after == null ? "" : after, limit);
         var rows = new ArrayList<Object>();
         for (var key : keys) {
             try {
-                if (!key.sessionId().startsWith("child-")) rows.add(authorizedView(key, headers));
+                if (!key.sessionId().startsWith("child-"))
+                    rows.add(summary ? summary(key, headers) : authorizedView(key, headers));
             } catch (SecurityException denied) {
                 /* Per-Session visibility applies to each row. */
             } catch (DurableException missing) {
@@ -644,13 +649,23 @@ public final class ManagedSessions {
         return authorizedView(profiles.key(id), headers);
     }
 
+    Object authorizedView(String id, HttpHeaders headers, int windowSize) {
+        if (windowSize < 1 || windowSize > 250)
+            throw new IllegalArgumentException("windowSize must be 1..250");
+        return authorizedView(profiles.key(id), headers, windowSize);
+    }
+
     private Object authorizedView(SessionKey key, HttpHeaders headers) {
+        return authorizedView(key, headers, null);
+    }
+
+    private Object authorizedView(SessionKey key, HttpHeaders headers, Integer windowSize) {
         var profile = profiles.get(key);
         var caller = actor(profile, headers);
         authorize(profile, caller, "read");
         if (!profile.collaborative())
-            return visibleApprovals(profile, caller, "session", view(key));
-        var data = (ObjectNode) DurableJson.value(view(key));
+            return visibleApprovals(profile, caller, "session", view(key, windowSize));
+        var data = (ObjectNode) DurableJson.value(view(key, windowSize));
         records.snapshot(
                 SessionSharing.scope(profile),
                 tx -> {
@@ -681,8 +696,26 @@ public final class ManagedSessions {
     }
 
     public Object view(SessionKey key) {
+        return view(key, null);
+    }
+
+    // Listing chats must not fetch a complete Runtime snapshot per row.
+    private Object summary(SessionKey key, HttpHeaders headers) {
         var profile = profiles.get(key);
-        var snapshot = runtime.request(key, "snapshot", DurableJson.value(Map.of()), "read");
+        var caller = actor(profile, headers);
+        authorize(profile, caller, "read");
+        var data = details(key, profile);
+        if (profile.collaborative()) {
+            String role =
+                    records.snapshot(
+                            SessionSharing.scope(profile),
+                            tx -> SessionSharing.role(tx, profile, caller, "read"));
+            data.put("role", role);
+        }
+        return data;
+    }
+
+    private Map<String, Object> details(SessionKey key, ManagedProfile profile) {
         var details =
                 records.snapshot(
                         key.storageKey(),
@@ -725,11 +758,24 @@ public final class ManagedSessions {
         if (profile.resolved().hasNonNull("personalDeviceId"))
             details.put("deviceId", profile.resolved().required("personalDeviceId").asText());
         details.put("definitionVersion", profile.binding().definitionVersion());
+        details.put("agentId", profile.resolved().path("session").path("agentId").asText());
+        return details;
+    }
+
+    private Object view(SessionKey key, Integer windowSize) {
+        var profile = profiles.get(key);
+        var snapshot =
+                runtime.request(
+                        key,
+                        "snapshot",
+                        DurableJson.value(
+                                windowSize == null ? Map.of() : Map.of("windowSize", windowSize)),
+                        "read");
+        var details = details(key, profile);
         details.put("snapshot", snapshot);
         details.put("executionEngine", "agentrt.v1");
         details.put("executionResources", runtime.resources(profile));
         String agentId = profile.resolved().path("session").path("agentId").asText();
-        details.put("agentId", agentId);
         var release = control.release(profile.owner(), agentId);
         if (release != null) details.put("latestAgentVersion", release.path("version").asInt());
         details.put(

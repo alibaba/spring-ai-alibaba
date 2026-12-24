@@ -45,6 +45,17 @@ curl --fail-with-body "$SESSION_URL" "${headers[@]}"
 | `respond` | `runId`, `interactionId`, `response` | 审批传布尔值，手动工具按约定传 JSON |
 | `cancel` | `runId` | 请求取消，随后确认最终状态 |
 
+## 加载列表和会话首屏
+
+复用前面的地址和认证头。列表页只取摘要，打开某个会话时再读取窗口快照。
+
+```bash
+curl --fail-with-body "$BASE_URL/v1/sessions?summary=true&limit=100" "${headers[@]}"
+curl --fail-with-body "$SESSION_URL?windowSize=40" "${headers[@]}"
+```
+
+列表按 `nextCursor` 继续请求 `after`。权限过滤可能让一页少于 100 条，判断是否结束要看游标。快照中的 `cursor` 用于下面的事件订阅。
+
 ## 订阅与续读
 
 从快照读取 `snapshot.cursor` 赋给 `CURSOR`，或使用上次成功处理的 SSE 事件 ID。首次从头订阅可省略 `Last-Event-ID`。

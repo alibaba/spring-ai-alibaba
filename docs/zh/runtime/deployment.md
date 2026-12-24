@@ -13,6 +13,10 @@ description: "从单机 SQLite 迁移到共享执行架构，配置 PostgreSQL�
 | 共享 Runtime | PostgreSQL，多副本服务与独立 Worker | 兼容实例认领未完成工作，数据库和工作区需要可用 |
 | Cloud Agents | 平台在共享 Runtime 之上管理资源、授权与版本 | 还需考虑控制面依赖和授权有效期 |
 
+![进程内、独立部署和托管平台](../../assets/architecture-zh.svg)
+
+先确定谁来提供 Worker，再规划副本数。自建服务需要自己部署与 Agent 匹配的 Worker。Cloud Agents 提供托管 Pi 和工具执行环境。同一套客户端可以切换服务地址，已有会话继续保存在原服务。
+
 ## 用 Compose 验证共享模式
 
 在全新源码目录中准备 Docker Compose v2。生成器会独占创建 `.agentrt/config.json` 和 `.agentrt/local.env`，已有演示目录时请另外准备干净的工作目录。以下测试栈使用模拟模型、PostgreSQL 和独立的 Spring AI Worker，占用本机 8100 端口。

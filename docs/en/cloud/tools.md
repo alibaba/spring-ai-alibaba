@@ -7,6 +7,10 @@ description: "Configure hosted Pi with model routes, workspace tools, sandboxes 
 
 Publishers describe capabilities in an agent version. The platform binds that version to accessible resources. When a session opens, it resolves the release and environment. Inference and tools can run in different places.
 
+![Tool execution locations and result delivery](../../assets/tools.svg)
+
+The platform Tool Worker implements the Hands protocol. Use a managed executor or [pair a device](devices.md) to access a local environment. Tool placement determines which files are accessible. The session remains on the platform.
+
 ## Check three layers before publishing
 
 | Layer | Check | Verify |

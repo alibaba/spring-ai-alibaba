@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 import time
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -70,7 +71,10 @@ class Model(BaseHTTPRequestHandler):
         finish = "stop"
         prompt = str(recent[-1]["content"])
         if prompt.startswith("outage-inference-"):
-            print("inference-start", prompt, flush=True)
+            # Both Pi replicas can enter here together. Emit the marker in one
+            # write so unbuffered stdout cannot interleave two prompt IDs.
+            sys.stdout.write(f"inference-start {prompt}\n")
+            sys.stdout.flush()
             time.sleep(18)
             answer["content"] = "Inference completed"
         if prompt.startswith("team-retry-"):

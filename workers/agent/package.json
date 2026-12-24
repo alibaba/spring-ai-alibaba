@@ -14,6 +14,7 @@
     }
   },
   "dependencies": {
+    "@agentrt/rocketmq": "workspace:*",
     "@agentrt/protocol": "workspace:*",
     "@agentrt/adapter-sdk": "workspace:*",
     "@agentrt/ts-worker": "workspace:*",

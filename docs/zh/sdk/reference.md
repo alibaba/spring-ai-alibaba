@@ -32,6 +32,8 @@ description: "按操作查找 TypeScript、Java 和 CLI 接口，辨别本地和
 | 审批 | `approve(turn, item, true)` | `approve(req, turn, item, true)` | `approve` |
 | 取消 | `cancel(turn)` | `cancel(req, turn)` | `cancel` |
 
+[长会话与断线续读](events.md)说明如何一起保存视图和游标。TypeScript 使用 `watch({ fromSnapshot: true, windowSize: 40, includeMessages: true })` 打开近期会话，CLI 使用 `agentrt status --window 40`。
+
 ## 选择扩展能力
 
 本地 TypeScript 客户端可以传入 `threadId`，按指定 Thread 读写。托管会话的通用接口只接受主线程 `main`，子任务由平台的 [任务接口](../cloud/tasks.md) 管理。团队会话与设备绑定需要 Cloud Agents。

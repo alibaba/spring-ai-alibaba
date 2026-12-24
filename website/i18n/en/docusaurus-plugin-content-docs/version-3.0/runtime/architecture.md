@@ -20,6 +20,8 @@ Runtime separates accepting a request from executing it. A client submits input 
 
 Both use the same persistent store. App Server combines them in one process. A shared installation can scale them separately while keeping them on the same database.
 
+[Subscriptions and long sessions](subscriptions.md) · [Dispatch and claims](dispatch.md)
+
 ## Who runs the agent
 
 1. The app receives user input. A direct SDK calls the Session API. In a hosted deployment the Gateway sends it to Agent Service for authorization, binding resolution and submission.

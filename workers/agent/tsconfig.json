@@ -10,6 +10,9 @@
   ],
   "references": [
     {
+      "path": "../../runtime/rocketmq"
+    },
+    {
       "path": "../../runtime/protocol"
     },
     {

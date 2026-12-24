@@ -4,20 +4,11 @@
 
 所有会话都由独立 Runtime 调度。客户端使用平台 API，Agent Service 负责平台授权和会话目录。Agent Worker 运行受管 Pi，可独立于会话服务扩缩容。每个副本都从冻结版本恢复当前任务的模型路由、工具权限和工作区，审批与工具执行仍由平台管控。
 
-```mermaid
-flowchart LR
-  Clients --> Gateway
-  Gateway -->|Management| CP[Control Plane]
-  Gateway -->|Sessions · SSE| AS[Agent Service]
-  CP -.->|RocketMQ| AS
-  AS -->|agentrt.v1| RT[Durable Runtime]
-  AW[Pi Worker × N] -->|Claim · commit| RT
-  AW --> Model
-  TW[Tool Worker] -->|Claim · result| RT
-  TW -->|Authorize| AS
-  TW --> Tools[Sandbox · MCP]
-  RT --> DB[(Execution store)]
-```
+![Cloud Agents](../../docs/assets/cloud-zh.svg)
+
+工具执行前，Hands 回到 Agent Service 核验授权。平台资源变更与执行通知使用不同的 Topic。
+
+受管 Worker 直连 [RocketMQ](cloud-rocketmq.md)。空闲 Pi 从共享 Topic 接收 Turn。LiteTopic 按实例传递控制信号，按工具执行 ID 投递命令和回执。Worker 收到任务后向 Runtime 定向认领。外部 Worker 继续使用 HTTP 长轮询，本地内嵌 Worker 通过 App Server 进程内调度。
 
 `platform/RemoteSessions` 实现 `AgentExecution` 和 `TurnAdmissions`。`execution/remote` 负责签名请求和协议转换。平台 API 的 `runId` 对应 Runtime 的 Turn，同一 Turn 可以由不同的 Worker 接管。详见[架构与执行契约](../../docs/runtime/architecture.md)。
 

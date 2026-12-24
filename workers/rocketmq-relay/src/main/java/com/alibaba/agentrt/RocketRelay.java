@@ -1,7 +1,7 @@
 package com.alibaba.agentrt;
 
-import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
+import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.StaticSessionCredentialsProvider;
 import org.apache.rocketmq.client.apis.consumer.FilterExpression;
@@ -12,17 +12,17 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 
-/**
- * An outbox relay, never a second queue of executable work. No arguments, model outputs or
- * credentials appear in the message. Loss delays polling by one tick.
- */
+/** Optional HTTP wake hints for the legacy DurableHints topic. */
 public final class RocketRelay {
     public static void main(String[] args) throws Exception {
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 relay(args);
                 return;
-            } catch (ClientException | IOException | IllegalStateException | StatusRuntimeException unavailable) {
+            } catch (ClientException
+                    | IOException
+                    | IllegalStateException
+                    | StatusRuntimeException unavailable) {
                 if (unavailable instanceof StatusRuntimeException rpc) {
                     switch (rpc.getStatus().getCode()) {
                         case UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, CANCELLED -> {}
@@ -33,8 +33,10 @@ public final class RocketRelay {
                 if (unavailable instanceof IllegalStateException && unavailable.getCause() == null)
                     throw unavailable;
                 if (unavailable instanceof AgentClient.ApiException api
-                        && api.status < 500 && api.status != 429) throw api;
-                System.err.println("Retrying relay after " + unavailable.getClass().getSimpleName());
+                        && api.status < 500
+                        && api.status != 429) throw api;
+                System.err.println(
+                        "Retrying relay after " + unavailable.getClass().getSimpleName());
                 Thread.sleep(1000);
             }
         }
@@ -52,8 +54,9 @@ public final class RocketRelay {
                 ClientConfiguration.newBuilder()
                         .setEndpoints(env.getOrDefault("AGENTRT_ROCKETMQ", "127.0.0.1:8081"))
                         .enableSsl(
-                                Boolean.parseBoolean(env.getOrDefault("AGENTRT_ROCKETMQ_TLS", "true")));
-        if (env.containsKey("AGENTRT_MQ_ACCESS_KEY"))
+                                Boolean.parseBoolean(
+                                        env.getOrDefault("AGENTRT_ROCKETMQ_TLS", "true")));
+        if (!env.getOrDefault("AGENTRT_MQ_ACCESS_KEY", "").isBlank())
             builder.setCredentialProvider(
                     new StaticSessionCredentialsProvider(
                             env.get("AGENTRT_MQ_ACCESS_KEY"), env.get("AGENTRT_MQ_SECRET_KEY")));
@@ -76,10 +79,13 @@ public final class RocketRelay {
                                                 .decode(message.getBody())
                                                 .toString());
                         var key = data.required("messageId").asText();
-                        agent.invoke("admin/wake", Wire.object().put("messageId", key)
-                                .put("sessionId", data.required("sessionId").asText())
-                                .put("turnId", data.required("turnId").asText())
-                                .put("generation", data.required("generation").asLong()));
+                        agent.invoke(
+                                "admin/wake",
+                                Wire.object()
+                                        .put("messageId", key)
+                                        .put("sessionId", data.required("sessionId").asText())
+                                        .put("turnId", data.required("turnId").asText())
+                                        .put("generation", data.required("generation").asLong()));
                         consumer.ack(message);
                         System.out.println("Wake confirmed " + key);
                     }

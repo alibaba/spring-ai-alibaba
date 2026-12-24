@@ -2124,7 +2124,12 @@
                       "sourceTurnId": {
                         "$ref": "#/components/schemas/Identifier"
                       },
-                      "expectedInputRevision": {}
+                      "expectedInputRevision": {},
+                      "windowSize": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 250
+                      }
                     },
                     "required": [
                       "sessionId"
@@ -6000,6 +6005,356 @@
         }
       }
     },
+    "/v1/worker/presence": {
+      "post": {
+        "operationId": "worker_presence",
+        "tags": [
+          "worker"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "harness": {},
+                      "stateVersion": {},
+                      "version": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "capacity": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1024
+                      },
+                      "waitMs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 25000
+                      },
+                      "definitionVersion": {},
+                      "commitId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "resultIds": {},
+                      "checkpoint": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "appState": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "consumed": {},
+                      "decision": {},
+                      "kind": {},
+                      "text": {},
+                      "usage": {},
+                      "results": {},
+                      "reason": {},
+                      "retry": {},
+                      "rawResponse": {},
+                      "modelInput": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "purpose": {},
+                      "operation": {
+                        "type": "object",
+                        "properties": {
+                          "operationId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "stepId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "attemptId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          }
+                        },
+                        "required": [
+                          "operationId",
+                          "stepId"
+                        ]
+                      },
+                      "calls": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "$ref": "#/components/schemas/Identifier"
+                            },
+                            "callId": {
+                              "$ref": "#/components/schemas/Identifier"
+                            },
+                            "args": {
+                              "type": "object",
+                              "properties": {},
+                              "required": []
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "callId",
+                            "args"
+                          ]
+                        }
+                      },
+                      "continueAfterModel": {
+                        "type": "boolean"
+                      },
+                      "stateChange": {},
+                      "materials": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {},
+                          "required": []
+                        }
+                      },
+                      "key": {},
+                      "wakeAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "offline": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "instanceId",
+                      "harness",
+                      "stateVersion",
+                      "version",
+                      "capacity"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/worker/confirmSignal": {
+      "post": {
+        "operationId": "worker_confirmSignal",
+        "tags": [
+          "worker"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "runId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "epoch": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "dispatchId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "waitMs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 25000
+                      },
+                      "harness": {},
+                      "stateVersion": {},
+                      "definitionVersion": {},
+                      "commitId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "resultIds": {},
+                      "checkpoint": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "appState": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "consumed": {},
+                      "decision": {},
+                      "kind": {},
+                      "text": {},
+                      "usage": {},
+                      "results": {},
+                      "reason": {},
+                      "retry": {},
+                      "rawResponse": {},
+                      "modelInput": {
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                      },
+                      "purpose": {},
+                      "operation": {
+                        "type": "object",
+                        "properties": {
+                          "operationId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "stepId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          },
+                          "attemptId": {
+                            "$ref": "#/components/schemas/Identifier"
+                          }
+                        },
+                        "required": [
+                          "operationId",
+                          "stepId"
+                        ]
+                      },
+                      "calls": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "$ref": "#/components/schemas/Identifier"
+                            },
+                            "callId": {
+                              "$ref": "#/components/schemas/Identifier"
+                            },
+                            "args": {
+                              "type": "object",
+                              "properties": {},
+                              "required": []
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "callId",
+                            "args"
+                          ]
+                        }
+                      },
+                      "continueAfterModel": {
+                        "type": "boolean"
+                      },
+                      "stateChange": {},
+                      "materials": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {},
+                          "required": []
+                        }
+                      },
+                      "key": {},
+                      "wakeAt": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "instanceId",
+                      "turnId",
+                      "runId",
+                      "epoch",
+                      "dispatchId"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/worker/claim": {
       "post": {
         "operationId": "worker_claim",
@@ -6120,12 +6475,38 @@
                       },
                       "instanceId": {
                         "$ref": "#/components/schemas/Identifier"
+                      },
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "dispatchId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
                       }
                     },
                     "required": [
                       "harness",
                       "stateVersion"
-                    ]
+                    ],
+                    "if": {
+                      "required": [
+                        "dispatchId"
+                      ]
+                    },
+                    "then": {
+                      "required": [
+                        "sessionId",
+                        "turnId",
+                        "instanceId"
+                      ],
+                      "properties": {
+                        "waitMs": {
+                          "const": 0
+                        }
+                      }
+                    }
                   }
                 },
                 "required": [
@@ -7247,6 +7628,102 @@
         }
       }
     },
+    "/v1/execution/presence": {
+      "post": {
+        "operationId": "execution_presence",
+        "tags": [
+          "execution"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "version": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "capacity": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1024
+                      },
+                      "executionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "receiptId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "operationId": {},
+                      "input": {
+                        "type": "string"
+                      },
+                      "offset": {},
+                      "iteration": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "retryAfter": {},
+                      "status": {},
+                      "result": {},
+                      "handle": {},
+                      "tools": {},
+                      "workspace": {},
+                      "usage": {},
+                      "offline": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "instanceId",
+                      "version",
+                      "capacity"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/execution/complete": {
       "post": {
         "operationId": "execution_complete",
@@ -7468,9 +7945,39 @@
                       "handle": {},
                       "tools": {},
                       "workspace": {},
-                      "usage": {}
+                      "usage": {},
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "dispatchId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "waitMs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 25000
+                      },
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      }
                     },
-                    "required": []
+                    "required": [],
+                    "if": {
+                      "required": [
+                        "dispatchId"
+                      ]
+                    },
+                    "then": {
+                      "required": [
+                        "sessionId",
+                        "executionId"
+                      ],
+                      "properties": {
+                        "waitMs": {
+                          "const": 0
+                        }
+                      }
+                    }
                   }
                 },
                 "required": [
@@ -8279,6 +8786,140 @@
         }
       }
     },
+    "/v1/admin/diagnostics": {
+      "post": {
+        "operationId": "admin_diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "turnId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "executionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "status": {},
+                      "evidence": {},
+                      "result": {},
+                      "after": {}
+                    },
+                    "required": [
+                      "sessionId",
+                      "turnId"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/workers": {
+      "post": {
+        "operationId": "admin_workers",
+        "tags": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "agentrt.v1"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "executionId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      "status": {},
+                      "evidence": {},
+                      "result": {}
+                    },
+                    "required": []
+                  }
+                },
+                "required": [
+                  "version",
+                  "data"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or transport failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/drain": {
       "post": {
         "operationId": "admin_drain",
@@ -8307,7 +8948,10 @@
                       },
                       "status": {},
                       "evidence": {},
-                      "result": {}
+                      "result": {},
+                      "instanceId": {
+                        "$ref": "#/components/schemas/Identifier"
+                      }
                     },
                     "required": [
                       "subject",
@@ -8584,7 +9228,12 @@
                       },
                       "status": {},
                       "evidence": {},
-                      "result": {}
+                      "result": {},
+                      "waitMs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 25000
+                      }
                     },
                     "required": []
                   }
@@ -8776,6 +9425,14 @@
         "operationId": "session_watch",
         "parameters": [
           {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "description": "Resume after this committed event. Takes precedence over cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "sessionId",
             "in": "query",
             "required": true,
@@ -8818,6 +9475,9 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "Expired cursor. Reload the snapshot before resuming."
           },
           "default": {
             "description": "Rejected or transport failed",

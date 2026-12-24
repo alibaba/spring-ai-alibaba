@@ -1,4 +1,12 @@
-import { check, id, type Data, type Principal, type Work } from "@agentrt/protocol";
+import { presence } from "./instances.js";
+import { confirmSignal } from "./dispatch.js";
+import {
+  check,
+  id,
+  type Data,
+  type Principal,
+  type Work,
+} from "@agentrt/protocol";
 import { Context, type RuntimeTransaction } from "../shared/context.js";
 import { NEVER, conflict, allow } from "../shared/records.js";
 import { visible } from "./records.js";
@@ -22,6 +30,7 @@ export async function worker(
   },
 ) {
   allow(p.kind === "worker");
+  if (op === "presence") return presence(tx, p, d);
   if (
     op === "claim" &&
     (await tx.one(
@@ -43,6 +52,10 @@ export async function worker(
   const t = await readTurn(c, d.turnId);
   const thread = await c.thread(t.threadId);
   authorizeDefinition(p, thread);
+  if (op === "confirmSignal") {
+    allow(!device && p.dispatch === "rocketmq");
+    return confirmSignal(c, t, d);
+  }
   const model = p.workerRole === "model";
   if (model)
     allow(

@@ -12,11 +12,12 @@ export function previewChannel(
   url: string | undefined,
   secret: string | undefined,
   receive: (payload: string) => void,
+  wake?: (hint: string) => void,
 ) {
-  if (!url?.startsWith("postgres") || !secret) return;
-  if (secret.length < 32)
+  if (!url?.startsWith("postgres") || (!secret && !wake)) return;
+  if (secret && secret.length < 32)
     throw Error("Preview key must contain at least 32 characters");
-  const key = createHash("sha256").update(secret).digest();
+  const key = secret ? createHash("sha256").update(secret).digest() : undefined;
   const stop = new AbortController();
   let active: pg.Client | undefined;
   const listen = async () => {
@@ -33,6 +34,11 @@ export function previewChannel(
       client.on("end", () => closed());
       client.on("notification", (notification) => {
         try {
+          if (notification.channel === "agentrt_wake") {
+            if (notification.payload) wake?.(notification.payload);
+            return;
+          }
+          if (!key) return;
           const data = Buffer.from(notification.payload ?? "", "base64");
           const cipher = createDecipheriv(
             "aes-256-gcm",
@@ -52,7 +58,8 @@ export function previewChannel(
       });
       try {
         await client.connect();
-        await client.query("LISTEN agentrt_preview");
+        if (key) await client.query("LISTEN agentrt_preview");
+        if (wake) await client.query("LISTEN agentrt_wake");
         active = client;
         if (!stop.signal.aborted) await end;
       } catch {
@@ -64,10 +71,52 @@ export function previewChannel(
       await sleep(1000, null, { signal: stop.signal }).catch(() => {});
     }
   };
+  // At most one in-flight NOTIFY. Coalesce repeated wakes and shed previews
+  // before database pressure turns a best-effort hint into an unbounded queue.
+  const wakes = new Set<string>();
+  const previews: string[] = [];
+  let sending = false;
+  const send = async () => {
+    if (sending) return;
+    sending = true;
+    try {
+      while (
+        active &&
+        !stop.signal.aborted &&
+        (wakes.size || previews.length)
+      ) {
+        const entry = wakes.values().next().value;
+        if (entry) wakes.delete(entry);
+        await active.query("SELECT pg_notify($1,$2)", [
+          entry ? "agentrt_wake" : "agentrt_preview",
+          entry ?? previews.shift(),
+        ]);
+      }
+    } catch {
+      wakes.clear();
+      previews.length = 0;
+    } finally {
+      sending = false;
+    }
+  };
   void listen();
   return {
+    get connected() {
+      return !!active;
+    },
+    publishWake(hint: string) {
+      if (!active || wakes.size >= 1024) return;
+      wakes.add(hint);
+      void send();
+    },
     publish(raw: string) {
-      if (!active || Buffer.byteLength(raw) > 5500) return;
+      if (
+        !key ||
+        !active ||
+        previews.length >= 128 ||
+        Buffer.byteLength(raw) > 5500
+      )
+        return;
       const nonce = randomBytes(12),
         cipher = createCipheriv("aes-256-gcm", key, nonce);
       const data = Buffer.concat([cipher.update(raw), cipher.final()]);
@@ -76,9 +125,8 @@ export function previewChannel(
         cipher.getAuthTag(),
         data,
       ]).toString("base64");
-      void active
-        .query("SELECT pg_notify('agentrt_preview',$1)", [payload])
-        .catch(() => {});
+      previews.push(payload);
+      void send();
     },
     close() {
       stop.abort();

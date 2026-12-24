@@ -1,3 +1,5 @@
+import { instanceSlot } from "./instances.js";
+import { currentDispatch, directed } from "./dispatch.js";
 import { reserveAttempt } from "./task-budget.js";
 import { programHistory, timerOnly } from "./program.js";
 import { observable } from "../shared/observable.js";
@@ -127,6 +129,13 @@ export async function claim(
     args.push(...values.map((v) => id(v)));
     return values.map(() => "?").join(",");
   };
+  const targeted = directed(d, p.dispatch === "rocketmq", "turnId");
+  const slot = await instanceSlot(tx, p, d);
+  if (!slot) return { unavailable: true };
+  if (targeted) {
+    filters.push("t.sid=? AND t.turn_id=?");
+    args.push(d.sessionId, d.turnId);
+  }
   if (device) {
     allow(role === "model");
     filters.push("t.sid=? AND t.tid='main'");
@@ -167,7 +176,7 @@ export async function claim(
     AND NOT EXISTS(SELECT 1 FROM agentrt_turns other WHERE other.tenant=t.tenant AND other.sid=t.sid
        AND other.tid=t.tid AND other.active=1 AND other.ordinal<t.ordinal)
     ORDER BY t.due,t.ordinal LIMIT 1` +
-      (tx.pg ? " FOR UPDATE OF s SKIP LOCKED" : ""),
+      (tx.pg ? " FOR UPDATE OF s" + (targeted ? "" : " SKIP LOCKED") : ""),
     p.tenant,
     harness,
     version,
@@ -178,9 +187,16 @@ export async function claim(
   );
   if (!row) return {};
   const c = await Context.open(tx, p, row.sid);
+  if (!(await currentDispatch(c, "turn-ready", row.turn_id, d))) return {};
   const t = await readTurn(c, row.turn_id),
     th = await c.thread(t.threadId);
   authorizeDefinition(p, th);
+  if (
+    p.dispatch === "rocketmq" &&
+    th.definition.metadata?.harnessVersion &&
+    th.definition.metadata.harnessVersion !== slot.version
+  )
+    return { incompatible: true };
   allow(agentId === undefined || th.definition.id === agentId);
   allow(role === (t.modelWorker && t.phase === "model" ? "model" : "agent"));
   if (role === "model") allow(t.placement?.harnessDevice === device?.deviceId);
@@ -266,9 +282,12 @@ export async function claim(
     delete t.wakeAt;
     t.phase = "ready";
   }
+  const firstClaim = t.epoch === 0;
   t.epoch = ++th.epoch;
   t.status = "running";
   t.worker = p.subject;
+  if (targeted) t.instanceId = id(d.instanceId, "instanceId");
+  else delete t.instanceId;
   t.runId = uuid();
   if (t.phase === "model") await startModel(c, th, t);
   t.deadline = c.now + lease;
@@ -277,7 +296,12 @@ export async function claim(
   await c.saveThread(th);
   await c.event(
     "turn.claimed",
-    { runId: t.runId, epoch: t.epoch, phase: t.phase },
+    {
+      runId: t.runId,
+      epoch: t.epoch,
+      phase: t.phase,
+      ...(firstClaim && { queueMs: Math.max(0, c.now - t.createdAt) }),
+    },
     t,
   );
   await appendStep(c, t, th, "claim", {
@@ -377,6 +401,7 @@ export async function workView(c: Context, th: Thread, t: Turn) {
     sessionId: c.sid,
     program,
     turnId: t.turnId,
+    ...(t.traceparent && { traceparent: t.traceparent }),
     threadId: t.threadId,
     runId: t.runId!,
     revision: t.revision,

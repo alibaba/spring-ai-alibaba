@@ -8,6 +8,8 @@ description: "Choose in-process or external workers and check credentials, state
 
 During development the session endpoint and worker can run on one machine. For production, consider how often the application ships and which network each tool must reach.
 
+Validate [task takeover](dispatch.md) and [client reconnection](subscriptions.md) separately before rollout. Stop a Worker and verify that a compatible instance can take over. Then disconnect a client and resume progress through another session replica. Both checks should preserve the original `turnId`.
+
 ## Choose who starts the worker
 
 | Deployment | Process owner | Connection |

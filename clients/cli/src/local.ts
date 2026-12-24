@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AgentSession } from "@agentrt/agent-sdk";
-import { runSession } from "./session.js";
+import { runSession, windowSize } from "./session.js";
 import {
   existsSync,
   mkdirSync,
@@ -37,6 +37,7 @@ export async function localCli(endpoint?: string) {
       json: { type: "boolean" },
       follow: { type: "boolean", short: "f" },
       cursor: { type: "string" },
+      window: { type: "string" },
       title: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -49,9 +50,9 @@ export async function localCli(endpoint?: string) {
   serve                 Local demo with an in-process model and job fixture
   login                 Read a bearer token from stdin (or AGENTRT_TOKEN)
   new [title] [--private]           Start a session, remembered by endpoint and working directory
-  reference | follow SUBSCRIPTION\n  list | open <id> | status | history | events | usage
+  reference | follow SUBSCRIPTION\n  list | open <id> | status [--window N] | history | events | usage
   send <text> [-f] [--request <id>]     Submit once and optionally follow
-  chat | watch [--cursor <id>] | turn <id> | graph <id>
+  chat | watch [--cursor <id>] [--window N] | turn <id> | graph <id>
   steer <turn> <text> | pause <turn> | resume <turn> | cancel <turn>
   approve <turn> <interaction> | deny <turn> <interaction>
   respond <turn> <interaction> <JSON> | signal <turn> <key> <JSON>
@@ -178,7 +179,12 @@ Set AGENTRT_URL, AGENTRT_TOKEN or AGENTRT_HOME to override local settings.`;
               title: v.title || args.join(" ") || "New session",
               sessionId: v.session,
             });
-      const snapshot = await session.snapshot();
+      const snapshot = await session.snapshot(
+        undefined,
+        undefined,
+        v.window !== undefined,
+        windowSize(v.window),
+      );
       remember(session.sessionId);
       return display(snapshot);
     }
@@ -204,7 +210,15 @@ Set AGENTRT_URL, AGENTRT_TOKEN or AGENTRT_HOME to override local settings.`;
         args,
         v,
         print,
-        async () => display(await session.snapshot(v.thread)),
+        async () =>
+          display(
+            await session.snapshot(
+              v.thread,
+              undefined,
+              v.window !== undefined,
+              windowSize(v.window),
+            ),
+          ),
       )
     )
       return;

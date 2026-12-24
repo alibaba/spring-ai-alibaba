@@ -574,6 +574,16 @@ final class RemoteSessions implements AgentExecution, TurnAdmissions {
                 return DurableJson.value(interactions(key, payload.required("runId").asText()));
             }
             case "snapshot" -> {
+                if (payload.hasNonNull("windowSize"))
+                    return RuntimeProjection.snapshot(
+                            client.call(
+                                    p,
+                                    "snapshot",
+                                    Map.of(
+                                            "includeMessages",
+                                            true,
+                                            "windowSize",
+                                            payload.required("windowSize").asInt())));
                 return snapshot(p);
             }
             case "run" -> {

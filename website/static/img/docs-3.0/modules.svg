@@ -1,36 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 916 354" role="img" aria-labelledby="title desc">
-  <title id="title">One runtime, two ways to connect</title>
-  <desc id="desc">Applications, CLI, Web Chat and ACP use a shared client API. Local and managed deployments each use their own Durable Runtime.</desc>
-  <defs>
-    <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse">
-      <path d="M0 0 9 5 0 10 2 5Z" fill="#40728a"/>
-    </marker>
-  </defs>
-  <rect width="916" height="354" fill="#f6f9fc" rx="18"/>
-  <g font-family="Inter, system-ui, sans-serif" text-anchor="middle">
-    <rect x="24" y="25" width="244" height="304" rx="12" fill="#e5efff" stroke="#a2bdeb" stroke-width="1.5"/>
-    <text x="146" y="62" font-size="22" fill="#214c89" font-weight="650">Agent SDK</text>
-    <rect x="44" y="83" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="146" y="112" font-size="20" fill="#1e4159" font-weight="650">Applications</text>
-    <rect x="44" y="141" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="146" y="170" font-size="20" fill="#1e4159" font-weight="650">CLI</text>
-    <rect x="44" y="199" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="146" y="228" font-size="20" fill="#1e4159" font-weight="650">Web Chat</text>
-    <rect x="44" y="257" width="204" height="45" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="146" y="286" font-size="20" fill="#1e4159" font-weight="650">ACP · Editors</text>
-    <rect x="400" y="25" width="492" height="139" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
-    <rect x="400" y="190" width="492" height="139" rx="12" fill="#eef6f6" stroke="#97beba" stroke-width="1.5"/>
-    <path d="M268 94 H398" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
-    <text x="333" y="81" font-size="15" fill="#3b6880" font-weight="500">Local</text>
-    <rect x="420" y="43" width="452" height="48" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="646" y="74" font-size="20" fill="#1e4159" font-weight="650">App Server</text>
-    <rect x="420" y="101" width="452" height="45" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
-    <text x="646" y="130" font-size="20" fill="#fff" font-weight="650">Durable Runtime</text>
-    <path d="M268 259 H398" stroke="#40728a" stroke-width="2" stroke-linejoin="round" fill="none" marker-end="url(#tip)"/>
-    <text x="333" y="246" font-size="15" fill="#3b6880" font-weight="500">Cloud</text>
-    <rect x="420" y="208" width="452" height="48" rx="12" fill="#fff" stroke="#b4c8d7" stroke-width="1.5"/>
-    <text x="646" y="239" font-size="20" fill="#1e4159" font-weight="650">Cloud Agents</text>
-    <rect x="420" y="266" width="452" height="45" rx="12" fill="#10695d" stroke="#10695d" stroke-width="1.5"/>
-    <text x="646" y="295" font-size="20" fill="#fff" font-weight="650">Durable Runtime</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 537" width="1200" height="537" role="img" aria-labelledby="title">
+<title id="title">Shared SDK for applications and clients with explicit endpoint selection</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="537" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="26" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="138.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">CLI</text>
+<rect x="334" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="446.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Web Chat</text>
+<rect x="641" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="753.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">ACP</text>
+<rect x="949" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1061.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Application</text>
+<rect x="205" y="205" width="790" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="600" y="250" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Agent SDK  ·  TypeScript / Java</text>
+<path d="M138 122V157H265V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M446 122V157H446V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M753 122V157H753V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M1061 122V157H935V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<rect x="128" y="385" width="358" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="307" y="430" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">App Server / Runtime</text>
+<rect x="715" y="385" width="358" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="894" y="430" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Cloud Agents · Gateway</text>
+<path d="M307 279V382" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="307" y="338" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">local</text>
+<path d="M894 279V382" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="894" y="338" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">cloud</text>
+<text x="600" y="504" text-anchor="middle" fill="#395e87" font-size="19" font-weight="600">Separate session stores</text>
+</g>
 </svg>

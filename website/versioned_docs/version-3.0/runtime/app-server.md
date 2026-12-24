@@ -7,6 +7,10 @@ description: "配置真实模型、工作区、进程边界和本地数据目录
 
 App Server 在本机提供会话 API、事件流和 Web Chat。默认使用 SQLite，TypeScript 和 Pi 可以直接在 Node.js 进程中运行。先完成[源码构建](../quick-start.md)，再从仓库根目录执行下面的命令。
 
+![App Server、内嵌执行与独立进程](/img/docs-3.0/app-server-zh.svg)
+
+内嵌模式适合在一台机器上验证完整链路。切换到外部执行器时，客户端继续使用同一个会话入口。执行器通过独立凭据接入，服务地址和凭据的用途见[协议参考](protocol.md)。
+
 ## 服务数据与客户端配置
 
 | 进程 | 默认目录 | 自定义目录 | 保存的内容 |

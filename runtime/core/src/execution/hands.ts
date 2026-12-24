@@ -1,3 +1,5 @@
+import { presence, instanceSlot } from "./instances.js";
+import { currentDispatch, directed } from "./dispatch.js";
 import { meter, stage } from "./operations.js";
 import {
   check,
@@ -20,23 +22,38 @@ async function next(
   route: string,
   target: string,
   lease: number,
+  d: Data,
 ) {
+  const targeted = directed(d, p.dispatch === "rocketmq", "executionId");
+  if (!(await instanceSlot(tx, p, d))) return { unavailable: true };
   const row = await tx.one(
     `SELECT a.sid,a.exec_id FROM agentrt_calls a
    JOIN agentrt_sessions s ON a.tenant=s.tenant AND a.sid=s.sid
    JOIN agentrt_turns t ON a.tenant=t.tenant AND a.sid=t.sid AND a.turn_id=t.turn_id
    WHERE a.tenant=? AND a.route=? AND a.target=? AND a.due<=? AND t.active=1
      AND (t.status NOT IN ('paused','interrupted') OR a.status='running')
-   ORDER BY a.due LIMIT 1` + (tx.pg ? " FOR UPDATE OF s SKIP LOCKED" : ""),
+   ${targeted ? "AND a.sid=? AND a.exec_id=?" : ""}
+   ORDER BY a.due LIMIT 1` +
+      (tx.pg ? " FOR UPDATE OF s" + (targeted ? "" : " SKIP LOCKED") : ""),
     p.tenant,
     route,
     target,
     tx.now,
+    ...(targeted ? [d.sessionId, d.executionId] : []),
   );
   if (!row) return {};
   const c = await Context.open(tx, p, row.sid);
   const call = await readCall(c, row.exec_id);
   if (call.due > c.now || call.outcome) return {};
+  if (
+    !(await currentDispatch(
+      c,
+      call.cancel ? "hands-controls" : "hands-commands",
+      row.exec_id,
+      d,
+    ))
+  )
+    return {};
   const t = await readTurn(c, call.turnId);
   if (t.expiresAt && t.expiresAt <= c.now && t.status !== "canceling") {
     await c.event("turn.expired", { expiresAt: t.expiresAt }, t);
@@ -107,6 +124,8 @@ async function next(
       : "start";
   call.status = "running";
   call.owner = p.subject;
+  if (p.dispatch === "rocketmq") call.instanceId = id(d.instanceId);
+  else delete call.instanceId;
   call.leaseAction = action;
   call.iteration++;
   delete call.usage;
@@ -200,11 +219,14 @@ export async function observe(c: Context, call: Call, d: Data) {
 // A provider owns the accepted external job, never the agent or tool lease.
 // Polling, reconciliation and push delivery use the same session lock and result.
 async function completeJob(tx: RuntimeTransaction, p: Principal, d: Data) {
-  allow(p.kind === "completion");
+  const managed = p.kind === "hands" && p.dispatch === "rocketmq";
+  allow(managed || p.kind === "completion");
   const c = await Context.open(tx, p, id(d.sessionId));
   const call = await readCall(c, d.executionId);
   allow(
-    call.binding.completionSubject === p.subject &&
+    (managed
+      ? call.binding.route === "hands" && call.completionWorker === p.subject
+      : call.binding.completionSubject === p.subject) &&
       call.binding.target === id(p.target, "target") &&
       (p.owner === undefined || p.owner === call.subject),
   );
@@ -214,7 +236,9 @@ async function completeJob(tx: RuntimeTransaction, p: Principal, d: Data) {
   );
   const handle = content(d.handle, "handle", 2048);
   conflict(
-    call.handle && call.handle === handle,
+    managed
+      ? handle === call.executionId && (!call.handle || call.handle === handle)
+      : call.handle && call.handle === handle,
     "external handle not confirmed",
   );
   return c.once("completion:" + call.executionId, d.receiptId, d, async () => {
@@ -239,7 +263,7 @@ async function completeJob(tx: RuntimeTransaction, p: Principal, d: Data) {
         call.stages?.every((s) => s.done) ?? true,
         "unfinished tool stage",
       );
-    return observe(c, call, { status: d.status, result: d.result });
+    return observe(c, call, { status: d.status, result: d.result, handle });
   });
 }
 
@@ -255,6 +279,7 @@ export async function hands(
   allow(p.kind === "hands" || p.kind === "connector");
   const target = id(p.target, "target");
   allow(target.startsWith("personal:") === personal);
+  if (op === "presence") return presence(tx, p, d);
   if (op === "heartbeat") {
     await tx.exec(
       `INSERT INTO agentrt_devices(tenant,target,subject,expires,payload) VALUES(?,?,?,?,?)
@@ -281,7 +306,7 @@ export async function hands(
     ))
   )
     return { draining: true };
-  if (op === "claim") return next(tx, p, p.kind, target, lease);
+  if (op === "claim") return next(tx, p, p.kind, target, lease, d);
   const c = await Context.open(tx, p, id(d.sessionId));
   const call = await readCall(c, d.executionId);
   allow(call.binding.route === p.kind && call.binding.target === target);
@@ -319,6 +344,17 @@ export async function hands(
       c.permit() === "expired" ||
       t.status === "paused" ||
       t.status === "interrupted";
+    // An immutable ledger completion can overtake the initial running receipt.
+    // Bind it only after successful start admission, independent of query leases.
+    if (
+      p.kind === "hands" &&
+      p.dispatch === "rocketmq" &&
+      !denied &&
+      !deferred
+    ) {
+      call.completionWorker = p.subject;
+      await saveCall(c, call);
+    }
     if (personal && !denied && !deferred && call.deviceAdmitted === false) {
       call.deviceAdmitted = true;
       await saveCall(c, call);

@@ -24,10 +24,12 @@ import io.agentscope.durable.DurableTypes.ExecutionState;
 import io.agentscope.durable.DurableTypes.SessionKey;
 import io.agentscope.durable.DurableTypes.ThreadKey;
 import io.agentscope.durable.DurableTypes.ToolCall;
+import io.agentscope.durable.ExecutionMessages.Event;
 import io.agentscope.durable.Executor;
 import io.agentscope.durable.store.RecordStore;
 import io.agentscope.durable.worker.TransactionalExecutionStore;
 import io.agentscope.durable.worker.WorkerRuntime;
+import io.ma.managed.server.durable.ManagedMq;
 import io.ma.managed.server.durable.ManagedRuntimeClient;
 import java.io.IOException;
 import java.net.URI;
@@ -42,6 +44,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Runtime tool transport. The local execution store fences provider starts across restarts. */
 final class RuntimeHands implements AutoCloseable {
@@ -56,7 +59,19 @@ final class RuntimeHands implements AutoCloseable {
                         thread.setDaemon(true);
                         return thread;
                     });
+    private final AtomicBoolean publishing = new AtomicBoolean();
+    private final TransactionalExecutionStore ledger;
+    private final String instance = UUID.randomUUID().toString();
+    private final ScheduledExecutorService heartbeat =
+            Executors.newSingleThreadScheduledExecutor(
+                    r -> {
+                        var thread = new Thread(r, "hands-presence");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+    private static final int CAPACITY = 4;
     private final WorkerRuntime worker;
+    private final HandsMq broker;
     private volatile boolean running;
 
     RuntimeHands(
@@ -64,17 +79,27 @@ final class RuntimeHands implements AutoCloseable {
             String token,
             RecordStore records,
             ManagedRuntimeClient platform,
-            ManagedHandsExecutors hands) {
+            ManagedHandsExecutors hands,
+            ManagedMq mq,
+            String target) {
+        broker = mq == null ? null : new HandsMq(mq, token, this, target);
         base = URI.create(url);
         this.token = token;
         if (base.getHost() == null
                 || base.getUserInfo() != null
                 || !("http".equals(base.getScheme()) || "https".equals(base.getScheme())))
             throw new IllegalArgumentException("Invalid Runtime origin");
+        ledger =
+                new TransactionalExecutionStore(
+                        records,
+                        "platform-runtime-hands",
+                        key -> {
+                            if (broker != null) wakePublisher();
+                        });
         worker =
                 WorkerRuntime.builder()
-                        .executionStore(
-                                new TransactionalExecutionStore(records, "platform-runtime-hands"))
+                        .parallelism(CAPACITY)
+                        .executionStore(ledger)
                         .authorizeStart(
                                 request -> {
                                     try {
@@ -179,6 +204,13 @@ final class RuntimeHands implements AutoCloseable {
                 if ("allowed".equals(permission)) decision = engine.startExecution(execution);
             }
         }
+        return outcome(execution, decision)
+                .put("iteration", job.required("iteration").asLong())
+                .put("receiptId", UUID.randomUUID().toString());
+    }
+
+    private static ObjectNode outcome(ExecutionRequest execution, ExecutionResult decision) {
+        String id = execution.executionId();
         var result =
                 (ObjectNode)
                         DurableJson.value(
@@ -186,11 +218,7 @@ final class RuntimeHands implements AutoCloseable {
                                         "sessionId",
                                         execution.session().sessionId(),
                                         "executionId",
-                                        id,
-                                        "iteration",
-                                        job.required("iteration"),
-                                        "receiptId",
-                                        UUID.randomUUID().toString()));
+                                        id));
         return switch (decision.state()) {
             case RUNNING, PENDING ->
                     result.put("status", "running").put("handle", id).put("retryAfter", 350);
@@ -204,14 +232,67 @@ final class RuntimeHands implements AutoCloseable {
         };
     }
 
+    JsonNode claim(JsonNode payload) throws IOException, InterruptedException {
+        if (broker != null) ((ObjectNode) payload).put("instanceId", instance);
+        var job = rpc("claim", payload).get("job");
+        if (job == null || job.isNull() || !running) return null;
+        var update = observe(worker.localExecutor(), job, () -> admission(job));
+        if (broker != null && "running".equals(update.path("status").asText())) {
+            // Only an insurance check. The transactional ledger pushes the terminal result.
+            update.put("retryAfter", 30_000);
+        }
+        return update;
+    }
+
+    void report(JsonNode result) throws IOException, InterruptedException {
+        rpc(result.path("completion").asBoolean() ? "complete" : "observe", result);
+    }
+
+    static ObjectNode completion(Event event) {
+        return outcome(event.request(), event.result())
+                .put("handle", event.request().executionId())
+                .put("receiptId", event.eventId())
+                .put("completion", true);
+    }
+
+    // Coalesce post-commit hints. The periodic scan also picks up publications
+    // abandoned by another process, including a crash after send but before ACK.
+    private void wakePublisher() {
+        if (!running || !publishing.compareAndSet(false, true)) return;
+        poller.execute(
+                () -> {
+                    boolean more = false;
+                    try {
+                        for (int i = 0; running && i < 32; i++) {
+                            var pages = ledger.claimPublications(1, 1, Duration.ofSeconds(30));
+                            if (pages.isEmpty()) return;
+                            var page = pages.get(0).publication();
+                            var event = page.events().get(0);
+                            if (event.result().state().terminal()) broker.send(completion(event));
+                            ledger.finishPublication(page, true);
+                        }
+                        more = true;
+                    } catch (Exception failure) {
+                        if (failure instanceof InterruptedException)
+                            Thread.currentThread().interrupt();
+                        if (running)
+                            System.getLogger(RuntimeHands.class.getName())
+                                    .log(
+                                            System.Logger.Level.WARNING,
+                                            "Hands publication deferred: "
+                                                    + failure.getClass().getSimpleName());
+                    } finally {
+                        publishing.set(false);
+                        if (more) wakePublisher();
+                    }
+                });
+    }
+
     private void poll() {
         if (!running) return;
         try {
-            var response = rpc("claim", DurableJson.value(Map.of("waitMs", 1500)));
-            if (response.hasNonNull("job") && running) {
-                var job = response.get("job");
-                rpc("observe", observe(worker.localExecutor(), job, () -> admission(job)));
-            }
+            var result = claim(DurableJson.value(Map.of("waitMs", 10000)));
+            if (result != null) report(result);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException failure) {
@@ -227,10 +308,31 @@ final class RuntimeHands implements AutoCloseable {
         if (running) poller.execute(this::poll);
     }
 
+    private void register() {
+        if (!running) return;
+        try {
+            rpc(
+                    "presence",
+                    DurableJson.value(
+                            Map.of("instanceId", instance, "capacity", CAPACITY, "version", "1")));
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException error) {
+            System.getLogger(RuntimeHands.class.getName())
+                    .log(System.Logger.Level.WARNING, "Hands registration deferred");
+        }
+    }
+
     public void start() {
         worker.start();
         running = true;
-        poller.execute(this::poll);
+        if (broker == null) poller.execute(this::poll);
+        else {
+            register();
+            heartbeat.scheduleWithFixedDelay(this::register, 5, 5, TimeUnit.SECONDS);
+            broker.start();
+            poller.scheduleWithFixedDelay(this::wakePublisher, 0, 2, TimeUnit.SECONDS);
+        }
     }
 
     public boolean isRunning() {
@@ -239,14 +341,18 @@ final class RuntimeHands implements AutoCloseable {
 
     public boolean drain(Duration timeout) throws InterruptedException {
         running = false;
+        heartbeat.shutdownNow();
         poller.shutdownNow();
+        if (broker != null) broker.close();
         return worker.drain(timeout);
     }
 
     @Override
     public void close() {
         running = false;
+        heartbeat.shutdownNow();
         poller.shutdownNow();
+        if (broker != null) broker.close();
         worker.close();
     }
 }

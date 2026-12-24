@@ -1,0 +1,28 @@
+--- a/dist/consumer/LiteConsumerSupport.js
++++ b/dist/consumer/LiteConsumerSupport.js
+@@ -23,7 +23,7 @@
+ class LiteConsumerSupport extends LiteSubscriptionManager_1.LiteSubscriptionManager {
+     async startConsumer(startParent) {
+         await startParent();
+-        this.startUp();
++        await this.startUp();
+     }
+     async shutdownConsumer(shutdownParent) {
+         this.shutdown();
+--- a/dist/consumer/LiteSubscriptionManager.js
++++ b/dist/consumer/LiteSubscriptionManager.js
+@@ -49,12 +49,12 @@
+     /**
+      * Start periodic sync of lite subscriptions.
+      */
+-    startUp() {
++    async startUp() {
+         if (this.syncTimer) {
+             return;
+         }
+         // syncAll after startup for subscribeLite("*")
+-        this.syncAllLiteSubscription();
++        await this.syncAllLiteSubscription();
+         this.syncTimer = setInterval(() => this.syncAllLiteSubscription(), SYNC_LITE_SUBSCRIPTION_INTERVAL);
+     }
+     /**

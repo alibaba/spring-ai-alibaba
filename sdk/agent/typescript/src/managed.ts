@@ -108,6 +108,7 @@ export interface ManagedRun {
   status: string;
   revision: number;
   inputMessageId: string;
+  inputText?: string;
   inputRevision: number;
   waiting?: Data;
   output?: { content?: Data[] };
@@ -198,6 +199,8 @@ export interface ManagedView {
   resource: { agentVersion: number };
   metadata: { title?: string; metadata?: Record<string, string> };
   snapshot: {
+    windowSize?: number;
+    historyCursor?: string | null;
     placement?: ExecutionPlacement;
     origin?: import("@agentrt/runtime-sdk").SessionTransfer["source"];
     session: { sessionId: string };
@@ -234,6 +237,7 @@ export interface ManagedReceipt {
   requestId: string;
 }
 export interface ManagedStreamOptions {
+  windowSize?: number;
   cursor?: string;
   sequence?: string;
   fromSnapshot?: boolean;
@@ -300,7 +304,9 @@ function projectSession(view: ManagedView) {
       ...(r.placement && { placement: r.placement }),
       author: view.authors?.[r.runId],
       threadId: r.thread.threadId,
-      input: String(input?.text ?? messageText(input?.message) ?? ""),
+      input: String(
+        input?.text ?? messageText(input?.message) ?? r.inputText ?? "",
+      ),
       status,
       output: messageText(r.output),
       error: r.error,
@@ -320,6 +326,10 @@ function projectSession(view: ManagedView) {
     }));
   return {
     sessionId: view.id,
+    ...(view.snapshot.windowSize && {
+      windowSize: view.snapshot.windowSize,
+      historyCursor: view.snapshot.historyCursor,
+    }),
     ...(view.snapshot.origin && { origin: view.snapshot.origin }),
     ...(view.snapshot.placement && { placement: view.snapshot.placement }),
     ...(view.executionEngine ? { executionEngine: view.executionEngine } : {}),
@@ -941,6 +951,7 @@ export class ManagedAgentClient {
   async list(after?: string, lifecycle: LifecycleFilter = "active") {
     const query = new URLSearchParams({
       limit: "100",
+      summary: "true",
       ...(after ? { after } : {}),
     });
     const page = await this.call<{
@@ -1092,16 +1103,21 @@ export class ManagedSession {
   ) {
     this.path = "/v1/sessions/" + segment(sessionId);
   }
-  view(signal?: AbortSignal) {
+  view(signal?: AbortSignal, windowSize?: number) {
+    if (
+      windowSize !== undefined &&
+      (!Number.isInteger(windowSize) || windowSize < 1 || windowSize > 250)
+    )
+      throw Error("windowSize must be 1..250");
     return this.client.call<ManagedView>(
-      this.path,
+      this.path + (windowSize ? "?windowSize=" + windowSize : ""),
       undefined,
       undefined,
       signal,
     );
   }
-  async snapshot(signal?: AbortSignal) {
-    const view = await this.view(signal);
+  async snapshot(signal?: AbortSignal, windowSize?: number) {
+    const view = await this.view(signal, windowSize);
     if (
       view.id !== this.sessionId ||
       (view.namespace !== this.client.space.name &&
@@ -1637,7 +1653,7 @@ export class ManagedSession {
     while (!signal?.aborted) {
       try {
         if (fromSnapshot) {
-          const snapshot = await this.snapshot(signal);
+          const snapshot = await this.snapshot(signal, options.windowSize);
           cursor = snapshot.cursor;
           sequence = BigInt(snapshot.sequence);
           fromSnapshot = false;
@@ -1727,7 +1743,8 @@ export class ManagedSession {
       }
       onConnection?.("reconnecting");
       await delay(
-        Math.min(8000, 250 * 2 ** Math.min(5, retries++)),
+        Math.min(8000, 250 * 2 ** Math.min(5, retries++)) *
+          (0.75 + Math.random() * 0.25),
         signal,
       ).catch(() => {});
     }

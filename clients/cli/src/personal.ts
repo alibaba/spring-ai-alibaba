@@ -1,5 +1,5 @@
 import { AgentSession } from "@agentrt/agent-sdk";
-import { runSession } from "./session.js";
+import { runSession, windowSize } from "./session.js";
 import { placement } from "./placement.js";
 import { resources, resourceCommands, integer } from "./managed-resources.js";
 import {
@@ -51,7 +51,7 @@ const help = `agentrt [--url URL] [--tenant TENANT] [--namespace NAME] [--json]
   inject TURN TEXT | resume TURN REVISION | respond TURN INTERACTION JSON
   checkpoints [AFTER] | fork POSITION | restore POSITION CURRENT_POSITION --yes
   budget [LIMIT REVISION] | file ID | artifact ID | unpublish ID --yes
-  state [THREAD] [-f] | status | send TEXT [-f] [--request ID] | chat | watch [--cursor CURSOR]
+  state [THREAD] [-f] | status [--window N] | send TEXT [-f] [--request ID] | chat | watch [--cursor CURSOR] [--window N]
   history [forward|backward] [--cursor CURSOR] | turn TURN | usage [TURN] | evaluation TURN
   edit-queued TURN REVISION TEXT | withdraw-queued TURN REVISION | cancel-batch TURN...
   jobs [PARENT] [--cursor CURSOR] | job-control JOB THREAD steer|cancel|pause|resume [TEXT|REVISION]
@@ -113,6 +113,7 @@ export async function personalCli(endpoint?: string) {
       json: { type: "boolean" },
       follow: { type: "boolean", short: "f" },
       cursor: { type: "string" },
+      window: { type: "string" },
       request: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -353,7 +354,7 @@ export async function personalCli(endpoint?: string) {
       cmd === "new"
         ? await create(v.title || args.join(" ") || "New session")
         : client.open(required(args[0], "session ID"));
-    const snapshot = await s.snapshot();
+    const snapshot = await s.snapshot(undefined, windowSize(v.window));
     remember(s.sessionId);
     return display(snapshot);
   }
@@ -503,7 +504,7 @@ export async function personalCli(endpoint?: string) {
   }
   if (
     await runSession(new AgentSession(s), cmd, args, v, print, async () =>
-      display(await s.snapshot()),
+      display(await s.snapshot(undefined, windowSize(v.window))),
     )
   )
     return;

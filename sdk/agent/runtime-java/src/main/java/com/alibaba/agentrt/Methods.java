@@ -39,6 +39,8 @@ public final class Methods {
     public static final String SESSION_PLACEMENT = "session/placement";
     public static final String SESSION_CONFIGURE_PLACEMENT = "session/configurePlacement";
     public static final String SESSION_DEVICE = "session/device";
+    public static final String WORKER_PRESENCE = "worker/presence";
+    public static final String WORKER_CONFIRM_SIGNAL = "worker/confirmSignal";
     public static final String WORKER_CLAIM = "worker/claim";
     public static final String WORKER_RENEW = "worker/renew";
     public static final String WORKER_COMMIT = "worker/commit";
@@ -46,6 +48,7 @@ public final class Methods {
     public static final String WORKER_CAPABILITIES = "worker/capabilities";
     public static final String WORKER_ARTIFACT = "worker/artifact";
     public static final String WORKER_CONTEXT = "worker/context";
+    public static final String EXECUTION_PRESENCE = "execution/presence";
     public static final String EXECUTION_COMPLETE = "execution/complete";
     public static final String EXECUTION_STAGE = "execution/stage";
     public static final String EXECUTION_CLAIM = "execution/claim";
@@ -59,6 +62,8 @@ public final class Methods {
     public static final String ADMIN_INSPECT = "admin/inspect";
     public static final String ADMIN_EXPIRE = "admin/expire";
     public static final String ADMIN_OVERVIEW = "admin/overview";
+    public static final String ADMIN_DIAGNOSTICS = "admin/diagnostics";
+    public static final String ADMIN_WORKERS = "admin/workers";
     public static final String ADMIN_DRAIN = "admin/drain";
     public static final String ADMIN_COMPACT = "admin/compact";
     public static final String ADMIN_PURGE = "admin/purge";

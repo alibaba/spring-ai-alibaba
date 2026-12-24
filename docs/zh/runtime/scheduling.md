@@ -7,6 +7,8 @@ description: "从执行权和检查点理解 Turn 的排队、认领、续租、
 
 Runtime 持久保存一项任务及其下一步，Worker 负责执行这一步。一次 Turn 可以经历多次认领。Worker 退出后，任务身份、已提交进度和等待条件继续保留。
 
+进程内唤醒、HTTP 长轮询和 RocketMQ 都可以通知 Worker。一个空闲实例能否接手任务，取决于匹配条件和当前租约。详见[任务派发与 Worker 认领](dispatch.md)。
+
 ## 谁能推进这个 Turn？
 
 | 时机 | Runtime 如何处理 | Worker 如何处理 |

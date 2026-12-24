@@ -11,21 +11,40 @@ export async function events(c: Context, d: Data, scope?: string) {
     : 0;
   check(after >= c.floor, "read a new snapshot", "RESET_REQUIRED", 410);
   check(after <= c.seq, "future cursor");
+  if (after === c.seq)
+    return {
+      events: [],
+      cursor: cursor(p.tenant, sid, c.seq, scope),
+      highWatermark: String(c.seq),
+      hasMore: false,
+    };
+  // Bound transfer from storage as well as the SSE page. Keep the first event
+  // whole even when it exceeds the budget. Null rows signal an unsent suffix.
   const rows = await tx.rows(
-    "SELECT payload FROM agentrt_events WHERE tenant=? AND sid=? AND seq>?" +
-      (scope ? " AND (tid=? OR tid IS NULL)" : "") +
-      " ORDER BY seq LIMIT ?",
+    `WITH page AS (
+       SELECT seq,payload FROM agentrt_events WHERE tenant=? AND sid=? AND seq>?
+       ${scope ? " AND (tid=? OR tid IS NULL)" : ""}
+       ORDER BY seq LIMIT ?
+     )
+     SELECT CASE WHEN row_number() OVER (ORDER BY seq)=1 OR
+         sum(octet_length(payload)) OVER (ORDER BY seq)<=524288
+       THEN payload END AS payload FROM page ORDER BY seq`,
     ...sk,
     after,
     ...(scope ? [scope] : []),
     max,
   );
-  const events = rows.map((row) => {
-    const e = JSON.parse(row.payload);
-    e.cursor = cursor(p.tenant, sid, Number(e.seq), scope);
-    return e;
-  });
-  const end = events.length === max ? Number(events.at(-1).seq) : c.seq;
+  const events = rows
+    .filter((row) => row.payload !== null)
+    .map((row) => {
+      const e = JSON.parse(row.payload);
+      e.cursor = cursor(p.tenant, sid, Number(e.seq), scope);
+      return e;
+    });
+  const end =
+    events.length < rows.length || events.length === max
+      ? Number(events.at(-1).seq)
+      : c.seq;
   return {
     events,
     cursor: cursor(p.tenant, sid, end, scope),

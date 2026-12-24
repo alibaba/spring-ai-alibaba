@@ -2,6 +2,8 @@
 
 Deploy Gateway, Control Plane (including Console), Agent Service, Durable Runtime, Agent Worker and Tool Worker separately. The local profile includes PostgreSQL 17, RocketMQ 5, schema jobs and a fixture model. Only Gateway exposes the platform API.
 
+![Cloud services and deployment boundaries](../../docs/assets/cloud.svg)
+
 ## Using a standalone Durable Runtime
 
 For local development, `init` generates the platform signing key, both Worker tokens and the fixture model route in `local/.env.runtime`. The `build` command builds the platform and Runtime images together. The `up` command loads `runtime.yaml` under the `agentrt-independent` project by default. Keep the generated credentials private to this deployment.
@@ -12,6 +14,19 @@ For separate deployments, provision execution storage and Worker identities usin
 2. Supply only model connection metadata through `MANAGED_DURABLE_MODEL_BINDINGS`. Use `tools/runtime/model-routes.mjs` to calculate route IDs. Agent Worker connects to the execution API via `AGENTRT_URL`. Scope the token to the tenant, Harness and model routes. Only Agent Worker needs model credentials. The managed Harness is `pi`.
 3. Point Tool Worker `MANAGED_AGENTS_RUNTIME_URL` at the execution API. Bind `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN` to a `hands` identity with the target specified by `MANAGED_AGENTS_RUNTIME_HANDS`, default `managed-tools`. The pre-execution authorization check uses a separate `MANAGED_AGENTS_HANDS_TOKEN`.
 4. A single Runtime can serve both APIs. When splitting the service, direct Agent Service to `AGENTRT_MODE=session` and Workers to `AGENTRT_MODE=worker`. Both deployments share one execution database. The base `compose.yaml` expects an external Runtime and configured Agent Worker.
+
+### Cloud dispatch
+
+Set `AGENTRT_DISPATCH_CONCURRENCY` to cap in-flight publishes per replica. For optional `AGENTRT_ADMIN_TOKEN` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` settings, see [runtime operations](../../docs/en/cloud/operations.md).
+
+`runtime.yaml` enables dispatch inside the Runtime. The Runtime publishes transactional outbox entries and consumes Hands observations. The Runtime and Pi connect directly through the RocketMQ Node.js SDK. Hands uses the Java SDK. Claims, renewals, authorization and commits still use the execution API. See [RocketMQ routing and recovery](../docs/cloud-rocketmq.en.md).
+
+For an external Runtime, set `AGENTRT_DISPATCH=rocketmq` on every replica that writes state. Add `"dispatch":"rocketmq"` to both managed `worker` and `hands` identities. Leave the dispatch field unset on separate external HTTP credentials. Use one MQ namespace per deployment.
+
+- **Pi** uses the `node-worker` image containing the broker client. Supply `AGENTRT_ROCKETMQ`, `AGENTRT_URL`, `AGENTRT_TOKEN` and the model connection in its own Secret.
+- **Hands** uses `MANAGED_DURABLE_MQ_ENDPOINT`, `MANAGED_AGENTS_RUNTIME_URL` and `MANAGED_AGENTS_RUNTIME_HANDS_TOKEN`. If you change the default `managed-tools` target, also set `AGENTRT_HANDS_TARGET` on the Runtime.
+- **Runtime** dispatches in `all` and `worker` modes. Session-only replicas write outbox entries. Match `AGENTRT_ROCKETMQ`, `AGENTRT_MQ_NAMESPACE` and `AGENTRT_ROCKETMQ_TLS` with Pi. Bind one tenant and Harness per namespace. The Runtime decrypts updates with the managed Hands token for the target. Drain in-flight observations before rotating it.
+- **Helm** expects an external Runtime with dispatch enabled. Configure the prefix and TLS with `durable.mqNamespace` and `durable.mqTls`. Use `AGENTRT_MQ_ACCESS_KEY` and `AGENTRT_MQ_SECRET_KEY` for Pi and the Runtime, and `MANAGED_DURABLE_MQ_ACCESS_KEY` and `MANAGED_DURABLE_MQ_SECRET_KEY` for Hands.
 
 ### Managed Pi and scaling
 
@@ -90,7 +105,7 @@ tools/managed-native.sh test
 
 **The test creates resources and forcibly replaces the local Agent container. Run it on a dedicated stack.** Two browser contexts submit and approve a request. The test stops the Agent while Hands executes a tool, checks that the replacement resumes the same task with one tool write, then verifies Skill loading, MCP execution and artifact retrieval.
 
-The [console](http://127.0.0.1:18080/) and [Personal Agent](http://127.0.0.1:18080/personal) share one frontend, deployment and sign-in. Existing `/personal.html` links still work. Run `tools/managed-native.sh cli --help` to see CLI options. Launch `tools/managed-native.sh acp` from an editor. Run `tools/managed-native.sh test-clients` to verify cross-client sessions in the personal namespace. This creates local test resources and conversations.
+The [console](http://127.0.0.1:18080/) and [personal workspace](http://127.0.0.1:18080/personal) share one frontend, deployment and sign-in. Existing `/personal.html` links still work. Run `tools/managed-native.sh cli --help` to see CLI options. Launch `tools/managed-native.sh acp` from an editor. Run `tools/managed-native.sh test-clients` to verify cross-client sessions in the personal namespace. This creates local test resources and conversations.
 
 The `sdk` command records the source revision and SHA-256 of the selected AgentScope artifacts. With that manifest present, `build` checks the packaged jars before creating images. `sdk-info` verifies the running Agent Service and Tool Worker. Rebuild both services after updating the SDK.
 

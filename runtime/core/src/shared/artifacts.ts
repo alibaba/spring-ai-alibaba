@@ -1,19 +1,33 @@
 import { createHash } from "node:crypto";
-import { id, check, content, type Artifact, type Data } from "@agentrt/protocol";
+import {
+  id,
+  check,
+  content,
+  type Artifact,
+  type Data,
+} from "@agentrt/protocol";
 import { Context } from "./context.js";
 import { found, uuid } from "./records.js";
 
 export async function artifactList(
   c: Context,
   threadId?: string,
+  limit?: number,
 ): Promise<Artifact[]> {
+  const thread = c.tx.pg
+    ? "metadata::json->>'threadId'"
+    : "json_extract(metadata,'$.threadId')";
+  const scope = threadId ? ` AND (${thread} IS NULL OR ${thread}=?)` : "";
   const rows = await c.tx.rows(
-    "SELECT metadata FROM agentrt_artifacts WHERE tenant=? AND sid=? ORDER BY created DESC",
+    "SELECT metadata FROM agentrt_artifacts WHERE tenant=? AND sid=?" +
+      scope +
+      " ORDER BY created DESC,artifact_id DESC" +
+      (limit ? " LIMIT ?" : ""),
     ...c.sk,
+    ...(threadId ? [threadId] : []),
+    ...(limit ? [limit] : []),
   );
-  return rows
-    .map((x) => JSON.parse(x.metadata))
-    .filter((x) => !threadId || !x.threadId || x.threadId === threadId);
+  return rows.map((row) => JSON.parse(row.metadata));
 }
 
 export async function upload(

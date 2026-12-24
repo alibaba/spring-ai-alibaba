@@ -9,8 +9,8 @@ Agent Service creates and owns the Session. Use `{"agent":"AGENT_ID"}` for the c
 | HTTP | Contract |
 | --- | --- |
 | `POST /v1/sessions` | `{ "agent":"AGENT_ID", "environmentId":"ENV_ID", "title":"...", "metadata":{} }` |
-| `GET /v1/sessions?after=...&limit=100` | Authorized Session page |
-| `GET /v1/sessions/{id}` | Resource metadata + Durable snapshot |
+| `GET /v1/sessions?after=...&limit=100` | Use `summary=true` for authorized summaries only |
+| `GET /v1/sessions/{id}` | Metadata and snapshot. Optional `windowSize` from 1 to 250 keeps older unfinished turns visible |
 | `POST /v1/sessions/{id}/requests` | `{ "operation":"submit", "payload":{ "input":"Hello" } }` |
 | `GET /v1/sessions/{id}/events?cursor=...&limit=100` | `{events,cursor,highWatermark}` |
 | `GET /v1/sessions/{id}/events/stream` | SSE; `Last-Event-ID` or `cursor` resumes committed events |

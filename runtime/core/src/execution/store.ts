@@ -1,6 +1,7 @@
+import { schedule } from "./dispatch.js";
 import { syncCall } from "./operations.js";
 import { id } from "@agentrt/protocol";
-import { found } from "../shared/records.js";
+import { found, NEVER } from "../shared/records.js";
 import { Context } from "../shared/context.js";
 import { conflict, type Thread } from "../shared/records.js";
 import { terminal, type Turn, type Call } from "./records.js";
@@ -57,11 +58,44 @@ export async function saveTurn(ctx: Context, t: Turn, create?: Thread) {
         t.turnId,
       );
     await ctx.tx.exec(
-      "UPDATE agentrt_turns SET status=?,active=?,due=?,payload=? WHERE tenant=? AND sid=? AND turn_id=?",
+      "UPDATE agentrt_turns SET status=?,active=?,due=?,payload=?,worker_instance=? WHERE tenant=? AND sid=? AND turn_id=?",
       ...attrs,
+      t.status === "running" ? (t.instanceId ?? null) : null,
       ...ctx.sk,
       t.turnId,
     );
+  }
+  if (ctx.tx.dispatch) {
+    const harness =
+      create?.definition.harness ??
+      (await ctx.thread(t.threadId)).definition.harness;
+    if (harness === ctx.tx.dispatch.harness) {
+      // Only the thread head can be leased. Promote its successor transactionally.
+      const head = await ctx.tx.one(
+        `SELECT t.turn_id,t.due,r.worker_role FROM agentrt_turns t
+        JOIN agentrt_turn_routes r USING(tenant,sid,turn_id)
+        WHERE t.tenant=? AND t.sid=? AND t.tid=? AND t.active=1 ORDER BY t.ordinal LIMIT 1`,
+        ...ctx.sk,
+        t.threadId,
+      );
+      if (terminal(t)) await schedule(ctx, "turn-ready", t.turnId, NEVER, {});
+      if (head && (terminal(t) || head.turn_id === t.turnId))
+        await schedule(
+          ctx,
+          "turn-ready",
+          head.turn_id,
+          head.worker_role === "agent" ? Number(head.due) : NEVER,
+          {
+            turnId: head.turn_id,
+            harness,
+            threadId: t.threadId,
+            traceparent:
+              head.turn_id === t.turnId
+                ? t.traceparent
+                : (await readTurn(ctx, head.turn_id)).traceparent,
+          },
+        );
+    }
   }
 }
 export async function saveCall(ctx: Context, c: Call, create = false) {
@@ -87,12 +121,30 @@ export async function saveCall(ctx: Context, c: Call, create = false) {
     );
   else
     await ctx.tx.exec(
-      "UPDATE agentrt_calls SET status=?,due=?,payload=? WHERE tenant=? AND sid=? AND exec_id=?",
+      "UPDATE agentrt_calls SET status=?,due=?,payload=?,worker_instance=? WHERE tenant=? AND sid=? AND exec_id=?",
       c.status,
       c.due,
       raw,
+      c.status === "running" && c.owner ? (c.instanceId ?? null) : null,
       ...ctx.sk,
       c.executionId,
+    );
+  if (
+    ctx.tx.dispatch &&
+    c.binding.route === "hands" &&
+    c.binding.target === ctx.tx.dispatch.target
+  )
+    await schedule(
+      ctx,
+      c.cancel ? "hands-controls" : "hands-commands",
+      c.executionId,
+      c.outcome ? NEVER : c.due,
+      {
+        traceparent: c.traceparent,
+        executionId: c.executionId,
+        target: c.binding.target,
+        turnId: c.turnId,
+      },
     );
 }
 

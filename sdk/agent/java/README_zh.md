@@ -11,6 +11,20 @@ var turnId = session.submit(requestId, input);
 var snapshot = session.snapshot();
 ```
 
+## 长会话恢复
+
+`session.snapshot(40)` 返回最近 40 轮和更早的未完成任务。读取消息历史和接收新事件需要分别保存两个游标。
+
+```java
+var recent = session.snapshot(40);
+var changes = session.events(recent.required("cursor").asText(), 100);
+if (recent.hasNonNull("historyCursor")) {
+    var earlier = session.historyBefore(recent.get("historyCursor").asText(), 60);
+}
+```
+
+用 `findTurn(requestId)` 查找提交超时的任务。读事件时只在处理成功后推进游标。详见 [Java 指南](../../../docs/zh/sdk/java.md)。
+
 ## Managed Agents Java 客户端
 
 通过 `ServiceClient.managedSessions()` 调用 Managed Agents。会话由平台分配 ID，创建时绑定 Agent 版本和环境。多个客户端可以用同一会话 ID 读取快照、订阅事件和操作任务。每个客户端都要提供自己的访问凭据，并选择会话所在的租户与命名空间。
@@ -61,7 +75,7 @@ try (var events = client.stream(sessionId, cursor)) {
 
 `stream(id, cursor)` 通过 `/events/stream` 续读。处理事件后保存游标。断线时按游标重新订阅，游标失效时重新获取快照。用 `run(id, turnId)` 确认最终状态。取消请求受理后，任务可能仍在停止过程中。
 
-## 个人 Agent 与工作区
+## 个人工作区与默认 Agent
 
 用个人用户令牌和获授权的个人空间访问资源。会话与资源客户端共享同一个身份。
 
@@ -69,7 +83,7 @@ try (var events = client.stream(sessionId, cursor)) {
 var service = ServiceClient.builder(endpoint).apiToken(token)
         .tenant(tenant).namespace(personalNamespace).build();
 var resources = service.managedResources();
-var profile = resources.ensurePersonalAgent("Personal Agent", "default", requestId);
+var profile = resources.ensurePersonalAgent("My Assistant", "default", requestId);
 var definition = profile.required("definition");
 var store = definition.required("defaultMemoryStoreIds").required(0).asText();
 var memories = resources.memories(store);

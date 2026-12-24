@@ -77,7 +77,7 @@ public final class RuntimeProjection {
 
     public static ObjectNode snapshot(JsonNode snapshot) {
         var view = object();
-        for (String field : List.of("origin", "placement"))
+        for (String field : List.of("origin", "placement", "historyCursor", "windowSize"))
             if (snapshot.has(field)) view.set(field, snapshot.get(field));
         view.set("cursor", snapshot.required("cursor"));
         view.set("sequence", snapshot.required("sequence"));
@@ -85,7 +85,12 @@ public final class RuntimeProjection {
         var runs = view.putArray("runs");
         var projection = view.putObject("projection");
         var messages = projection.putObject("messages");
-        for (var t : snapshot.required("turns")) runs.add(run(t));
+        for (var t : snapshot.required("turns")) {
+            var entry = run(t);
+            // An older active Turn can outlive its input message window.
+            if (snapshot.has("windowSize")) entry.set("inputText", t.get("input"));
+            runs.add(entry);
+        }
         for (var m : snapshot.required("messages")) {
             if ("tool".equals(m.path("role").asText())) continue;
             String id = m.required("messageId").asText();

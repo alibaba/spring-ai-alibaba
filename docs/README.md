@@ -2,6 +2,16 @@
 
 [中文快速开始](zh/quick-start.md) · [Quickstart](en/quick-start.md) · [源码与构建](../README.md)
 
+![Agent Runtime 部署方式](assets/architecture-zh.svg)
+
+| 你想做什么 | 中文 | English |
+| --- | --- | --- |
+| 接入框架或运行自己的 Agent | [核心架构](zh/runtime/architecture.md) · [选择集成](zh/runtime/harnesses.md) | [Architecture](en/runtime/architecture.md) · [Integrations](en/runtime/harnesses.md) |
+| 发布和托管 Agent | [平台架构](zh/cloud/overview.md) · [自部署](zh/cloud/deployment.md) | [Cloud Agents](en/cloud/overview.md) · [Deployment](en/cloud/deployment.md) |
+| 开发会话客户端 | [SDK 与客户端](zh/sdk/overview.md) · [断线续读](zh/sdk/events.md) | [Clients](en/sdk/overview.md) · [Resuming a stream](en/sdk/events.md) |
+
+[组件源码导航](../README.md#目录导航) · [English architecture map](assets/architecture-en.svg)
+
 ## Runtime
 
 | 中文 | English |
@@ -14,7 +24,9 @@
 | [Durable Runtime 核心架构](zh/runtime/architecture.md) | [Durable Runtime architecture](en/runtime/architecture.md) |
 | [会话与任务](zh/runtime/sessions.md) | [Sessions and Turns](en/runtime/sessions.md) |
 | [会话事件与持久化边界](zh/runtime/event-log.md) | [Session events and persistence](en/runtime/event-log.md) |
+| [多副本订阅与长会话恢复](zh/runtime/subscriptions.md) | [Subscriptions across replicas and long sessions](en/runtime/subscriptions.md) |
 | [调度、等待与故障接管](zh/runtime/scheduling.md) | [Scheduling, waits and worker takeover](en/runtime/scheduling.md) |
+| [任务派发与 Worker 认领](zh/runtime/dispatch.md) | [Task dispatch and Worker claims](en/runtime/dispatch.md) |
 | [中断与恢复](zh/runtime/recovery.md) | [Interruption and recovery](en/runtime/recovery.md) |
 | [接入 Agent 开发框架与 Harness](zh/runtime/harnesses.md) | [Integrate agent frameworks and harnesses](en/runtime/harnesses.md) |
 | [接入 Spring AI](zh/runtime/spring-ai.md) | [Spring AI integration](en/runtime/spring-ai.md) |

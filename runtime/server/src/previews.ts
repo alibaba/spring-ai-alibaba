@@ -6,12 +6,26 @@ import type { Data } from "@agentrt/protocol";
 export class PreviewWindow {
   private id = randomUUID();
   private position = 0;
-  private entries: { key: string; at: number; offset: number; item: Data }[] =
-    [];
+  private windows = new Map<
+    string,
+    { offset: number; at: number; item: Data }[]
+  >();
+  private order = new Map<number, string>();
   constructor(private now: () => number = Date.now) {}
   push(key: string, item: Data) {
-    this.entries.push({ key, at: this.now(), offset: ++this.position, item });
-    if (this.entries.length > 512) this.entries.shift();
+    const window = this.windows.get(key) ?? [];
+    this.windows.set(key, window);
+    const offset = ++this.position;
+    window.push({ at: this.now(), offset, item });
+    this.order.set(offset, key);
+    // One noisy session cannot evict every other session's live preview.
+    if (window.length > 64) this.order.delete(window.shift()!.offset);
+    if (this.order.size > 512) {
+      const oldest = this.order.values().next().value!;
+      const queue = this.windows.get(oldest)!;
+      this.order.delete(queue.shift()!.offset);
+      if (!queue.length) this.windows.delete(oldest);
+    }
   }
   read(key: string, threadId?: string, after?: string) {
     const previewPosition = this.id + "." + this.position;
@@ -19,15 +33,13 @@ export class PreviewWindow {
       return { previewPosition, previews: [] };
     const n = Number(after.split(".")[1]);
     const since = this.now() - 2000;
-    const previews = this.entries
+    const previews = (this.windows.get(key) ?? [])
       .filter(
         (e) =>
-          e.key === key &&
           e.offset > n &&
           e.at >= since &&
           (!threadId || threadId === e.item.threadId),
       )
-      .slice(-64)
       .map((e) => e.item);
     return { previewPosition, previews };
   }

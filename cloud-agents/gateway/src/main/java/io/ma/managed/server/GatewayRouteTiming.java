@@ -54,12 +54,26 @@ final class GatewayRouteTiming implements GlobalFilter, Ordered, HttpClientCusto
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
-        if (!TYPE.isEnabled()
-                || route == null
+        if (route == null
                 || !"agent-session-lifecycle".equals(route.getId())
                 || exchange.getRequest().getMethod() != HttpMethod.POST
                 || !exchange.getRequest().getPath().value().endsWith("/requests"))
             return chain.filter(exchange);
+        String parent = exchange.getRequest().getHeaders().getFirst("traceparent");
+        if (parent == null
+                || !parent.matches("00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-0[01]")) {
+            parent =
+                    "00-"
+                            + UUID.randomUUID().toString().replace("-", "")
+                            + "-"
+                            + UUID.randomUUID().toString().replace("-", "").substring(0, 16)
+                            + "-01";
+        }
+        final String trace = parent;
+        exchange.getResponse().getHeaders().set("traceparent", trace);
+        var traced =
+                exchange.mutate().request(r -> r.headers(h -> h.set("traceparent", trace))).build();
+        if (!TYPE.isEnabled()) return chain.filter(traced);
         ExchangeTiming event = new ExchangeTiming();
         event.requestId = exchange.getRequest().getId();
         String key = exchange.getRequest().getHeaders().getFirst("Idempotency-Key");
@@ -67,7 +81,7 @@ final class GatewayRouteTiming implements GlobalFilter, Ordered, HttpClientCusto
             event.identity =
                     UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
         event.begin();
-        return chain.filter(exchange)
+        return chain.filter(traced)
                 .doOnError(event::failed)
                 .doFinally(
                         signal -> {

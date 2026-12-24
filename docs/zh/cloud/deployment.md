@@ -7,9 +7,13 @@ description: "启动本机托管环境，连接独立 Runtime，检查授权、�
 
 本机部署包含 Gateway、Control Plane、Agent Service、独立 Runtime、Agent Worker、Tool Worker、PostgreSQL、RocketMQ 和测试模型。仅向用户开放 Gateway。单人验证恢复机制可直接使用[本地快速开始](../quick-start.md)。
 
+![外部入口与内部服务边界](../../assets/cloud-zh.svg)
+
+部署前核对三条路径。浏览器和 SDK 访问 Gateway。Agent Service 使用平台身份访问 Runtime。Pi 和 Hands 访问执行入口、Broker 和各自的资源。先验证会话提交与[任务认领](../runtime/dispatch.md)，再用第二个客户端验证[断线续读](../runtime/subscriptions.md)。
+
 ## 启动开发环境
 
-在[独立分支](../quick-start.md)根目录操作。准备 JDK 21、Maven、Go 1.26、Node.js 22.19+、pnpm 11.22、Docker Compose v2 和已解压的 RocketMQ 5.5.1 二进制发行包。将 `AGENTSCOPE_JAVA_DIR` 指向[匹配的 AgentScope Java 源码](https://github.com/agentscope-ai/agentscope-java/tree/67e39b3dde535f0e6d908613b5d40ee7db8105d8)。本地 Maven 仓库已有匹配的 2.1.0-SNAPSHOT 时可略过 `sdk` 步骤。
+在[源码根目录](../quick-start.md)操作。准备 JDK 21、Maven、Go 1.26、Node.js 22.19+、pnpm 11.22、Docker Compose v2 和已解压的 RocketMQ 5.5.1 二进制发行包。将 `AGENTSCOPE_JAVA_DIR` 指向[匹配的 AgentScope Java 源码](https://github.com/agentscope-ai/agentscope-java/tree/67e39b3dde535f0e6d908613b5d40ee7db8105d8)。本地 Maven 仓库已有匹配的 2.1.0-SNAPSHOT 时可略过 `sdk` 步骤。
 
 ```bash
 make install

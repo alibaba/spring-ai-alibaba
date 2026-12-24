@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 537" width="1200" height="537" role="img" aria-labelledby="title">
+<title id="title">CLI、Web Chat、ACP 和业务应用可选择本地或托管会话</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="537" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="26" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="138.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">CLI</text>
+<rect x="334" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="446.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Web Chat</text>
+<rect x="641" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="753.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">ACP</text>
+<rect x="949" y="48" width="225" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1061.5" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">业务应用</text>
+<rect x="205" y="205" width="790" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="600" y="250" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Agent SDK  ·  TypeScript / Java</text>
+<path d="M138 122V157H265V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M446 122V157H446V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M753 122V157H753V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<path d="M1061 122V157H935V202" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<rect x="128" y="385" width="358" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="307" y="430" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">App Server / Runtime</text>
+<rect x="715" y="385" width="358" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="894" y="430" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Cloud Agents · Gateway</text>
+<path d="M307 279V382" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="307" y="338" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">local</text>
+<path d="M894 279V382" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="894" y="338" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">cloud</text>
+<text x="600" y="504" text-anchor="middle" fill="#395e87" font-size="19" font-weight="600">各服务独立保存会话</text>
+</g>
+</svg>

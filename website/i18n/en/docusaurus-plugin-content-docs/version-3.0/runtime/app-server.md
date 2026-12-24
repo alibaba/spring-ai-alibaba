@@ -7,6 +7,10 @@ description: "Configure a model, a workspace, worker isolation and local storage
 
 App Server exposes the session API, event streams and Web Chat on your machine. It uses SQLite by default. TypeScript and Pi can run inside the Node.js process. [Build the source](../quick-start.md) first and run the following commands from the repository root.
 
+![App Server, embedded execution and separate processes](/img/docs-3.0/app-server.svg)
+
+Use an embedded Worker to exercise the full path on one machine. Moving execution to an external Worker keeps the client session endpoint in place. Workers connect with separate credentials. See the [protocol reference](protocol.md).
+
 ## Server data and client settings
 
 | Process | Default directory | Override | Contents |

@@ -10,7 +10,7 @@ Runtime 把接收请求和执行任务分开。客户端向会话接口提交输
 
 [会话事件](event-log.md) · [调度与接管](scheduling.md) · [恢复边界](recovery.md) · [协议参考](protocol.md)
 
-![会话、执行、Agent Worker、工具和存储的组件关系](../../assets/runtime.svg)
+![会话、执行、Agent Worker、工具和存储的组件关系](../../assets/runtime-zh.svg)
 
 ## 内核中的两项职责
 
@@ -19,6 +19,8 @@ Runtime 把接收请求和执行任务分开。客户端向会话接口提交输
 **[Durable Execution](scheduling.md)** 面向执行器。它决定哪些 Turn 可以继续，分配有时限的执行权，记录模型和工具步骤，登记审批、计时器及回调。旧实例失去执行权后，迟到的写入会被拒绝。
 
 两者共享持久存储。App Server 把两项职责装进同一进程。共享部署可以拆开扩容，但必须指向同一个执行库。
+
+[订阅与长会话](subscriptions.md) · [派发与认领](dispatch.md)
 
 ## 谁在运行 Agent
 

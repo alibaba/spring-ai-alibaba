@@ -24,7 +24,8 @@ public record ManagedMq(ClientConfiguration configuration, String namespace) {
     public static ManagedMq from(Environment env) {
         var builder =
                 ClientConfiguration.newBuilder()
-                        .setEndpoints(env.getRequiredProperty("MANAGED_DURABLE_MQ_ENDPOINT"));
+                        .setEndpoints(env.getRequiredProperty("MANAGED_DURABLE_MQ_ENDPOINT"))
+                        .enableSsl(env.getProperty("MANAGED_DURABLE_MQ_TLS", Boolean.class, false));
         String key = env.getProperty("MANAGED_DURABLE_MQ_ACCESS_KEY", "");
         if (!key.isBlank())
             builder.setCredentialProvider(

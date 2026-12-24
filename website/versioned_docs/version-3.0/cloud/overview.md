@@ -20,11 +20,13 @@ description: "用固定的 Pi 托管多个业务 Agent，管理版本、资源�
 
 ## 一个入口，两类请求
 
-![Gateway 分别路由资源和会话请求，Agent Service 向独立 Runtime 委托任务，Worker 认领工作](/img/docs-3.0/cloud.svg)
+![Gateway 分别路由资源和会话请求，Agent Service 向独立 Runtime 委托任务，Worker 认领工作](/img/docs-3.0/cloud-zh.svg)
 
 **管理资源时**，Gateway 把请求送到 Control Plane。管理员通过 Console 管理身份、模型连接、环境和访问策略，开发者发布 Agent 与工作区版本。RocketMQ 将变更通知送到执行侧。
 
 **使用会话时**，Gateway 直接把请求送到 Agent Service。它校验用户权限，解析会话绑定，为任务签发执行授权。Runtime 保存请求、进度和等待条件。匹配的 Pi Worker 认领 Turn，调用模型，工具由获授权的环境执行。客户端可以断开，稍后再通过同一入口[订阅进展](../sdk/events.md)。
+
+用户从[会话接口](api.md)接收进展。平台内部通过 [RocketMQ](../runtime/dispatch.md) 通知执行器。两条路径可以分别扩容，客户端连接数与 Pi 副本数无需一一对应。
 
 ## 谁决定执行什么？
 

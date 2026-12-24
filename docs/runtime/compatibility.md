@@ -4,7 +4,7 @@
 
 ## 执行协议
 
-`agentrt.v1` 用 JSON 传输，可从 `protocol/openapi.json` 和 `protocol/schema.json` 查看接口。在发行包中两份契约位于根目录。Session 内的主 Thread 默认排队，独立 Thread 允许并行。控制和提交共享 Thread 中的请求号，重复提交必须保留主体、目标和载荷。服务端按提交记录生成可回放事件。SSE 预览允许丢弃。
+`agentrt.v1` 用 JSON 传输，可从 [OpenAPI](../../runtime/protocol/openapi.json) 和 [JSON Schema](../../runtime/protocol/schema.json) 查看接口。在发行包中两份契约位于根目录。Session 内的主 Thread 默认排队，独立 Thread 允许并行。控制和提交共享 Thread 中的请求号，重复提交必须保留主体、目标和载荷。服务端按提交记录生成可回放事件。SSE 预览允许丢弃。
 
 | 组件 | 实现与验证范围 | 使用边界 |
 | --- | --- | --- |
@@ -20,6 +20,12 @@
 | ACP | stdio 协议初始化、新建与重载、文本请求、进度、权限选择、取消。用协议客户端与 CLI、SDK接续 | 暂无独立原生 App。文件和终端执行通过显式授权的 Hands，未声明 IDE 的全部文件或终端扩展能力 |
 
 对照 [Pi 扩展接口](https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/docs/extensions.md)、[Codex MCP 配置](https://developers.openai.com/codex/mcp) 和 [Claude Agent SDK MCP 配置](https://platform.claude.com/docs/en/agent-sdk/mcp)。外层宿主可使用 `agentrt_start`、`agentrt_follow_up`、`agentrt_status` 和 `agentrt_cancel` 管理委派任务。
+
+## 接管任务和恢复阅读进度
+
+同一个服务的 Worker 可以通过[进程内通知、HTTP 长轮询或 RocketMQ](../zh/runtime/dispatch.md)发现任务。能否接管取决于 Harness、状态版本、租约和执行环境。切换通知机制不会转换 Harness 的私有状态。
+
+客户端通过[事件游标](../zh/runtime/subscriptions.md)恢复阅读进度。跨副本续读要求副本访问同一份会话数据。迁移到其他服务时需要显式传递选定的上下文，原执行权仍归源服务管理。
 
 ## 哪些动作可以自动续接
 

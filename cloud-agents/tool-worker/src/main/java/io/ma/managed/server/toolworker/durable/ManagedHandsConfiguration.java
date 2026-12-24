@@ -17,6 +17,7 @@ package io.ma.managed.server.toolworker.durable;
 
 import io.ma.managed.server.durable.ManagedLiveEvents;
 import io.ma.managed.server.durable.ManagedMcpClients;
+import io.ma.managed.server.durable.ManagedMq;
 import io.ma.managed.server.durable.ManagedRuntimeClient;
 import io.ma.managed.server.durable.ManagedStores;
 import io.ma.managed.server.web.managed.service.VaultCrypto;
@@ -113,7 +114,9 @@ public class ManagedHandsConfiguration {
                 token,
                 stores.records(),
                 platform,
-                hands);
+                hands,
+                "rocketmq".equals(env.getProperty("AGENTRT_DISPATCH")) ? ManagedMq.from(env) : null,
+                env.getProperty("MANAGED_AGENTS_RUNTIME_HANDS", "managed-tools"));
     }
 
     @Bean

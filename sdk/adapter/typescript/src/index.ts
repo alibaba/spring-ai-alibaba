@@ -6,6 +6,7 @@ import {
   type Data,
   type Token,
 } from "@agentrt/runtime-sdk";
+export { Transport };
 export * from "./context.js";
 export * from "./code.js";
 export * from "./program.js";
@@ -25,7 +26,9 @@ export function identity(w: Work) {
   const { sessionId, threadId, turnId, runId, epoch, revision } = w;
   return { sessionId, threadId, turnId, runId, epoch, revision };
 }
-export type WorkerTransport = Pick<Transport, "rpc">;
+export type WorkerTransport = Pick<Transport, "rpc"> & {
+  onSignal?(work: Claim, check: () => Promise<void>): () => void;
+};
 // One opaque telemetry identifier per process, independent of the credential.
 // Run ID and epoch remain the sole proof of the current lease.
 const instanceId = crypto.randomUUID();
@@ -89,16 +92,15 @@ export class AgentWorker {
   private async process(initial: Claim, signal: AbortSignal, leaseMs: number) {
     const lost = new AbortController();
     const stop = AbortSignal.any([lost.signal, signal]);
-    const beat = setInterval(
-      () =>
-        this.client
-          .rpc("worker", "renew", identity(initial), stop)
-          .then((reply) => {
-            if (reply.stop) lost.abort();
-          })
-          .catch(() => lost.abort()),
-      leaseMs / 3,
-    );
+    const renew = () =>
+      this.client
+        .rpc("worker", "renew", identity(initial), stop)
+        .then((reply) => {
+          if (reply.stop) lost.abort();
+        })
+        .catch(() => lost.abort());
+    const beat = setInterval(renew, leaseMs / 3);
+    const unsubscribe = this.client.onSignal?.(initial, renew);
     try {
       let work: Claim | null = initial;
       while (work && !stop.aborted) {
@@ -133,6 +135,7 @@ export class AgentWorker {
               ? { kind: "suspend" }
               : { kind: "fail", reason: "Harness step failed", retry: true };
         }
+        if (stop.aborted) return;
         if (work.phase === "model" && change.kind === "decision")
           change = { ...change, kind: "response" };
         if (change.kind === "prepare" && work.documents)
@@ -152,6 +155,7 @@ export class AgentWorker {
         work = res.work;
       }
     } finally {
+      unsubscribe?.();
       clearInterval(beat);
       lost.abort();
     }

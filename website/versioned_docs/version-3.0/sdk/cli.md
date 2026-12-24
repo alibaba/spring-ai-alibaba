@@ -38,6 +38,15 @@ agentrt --session "$SESSION_ID" watch
 
 交互使用时，CLI 会记住当前目录中最近打开的会话。切换目录、服务或 Agent 后先检查 `status`。脚本使用显式 `--session` 和 `--json`，避免把任务提交到另一段对话。`send -f` 会跟踪目标任务，`watch` 持续跟踪会话。按 Ctrl+C 关闭本地跟踪后仍可回来查看。
 
+查看长会话时，用 `--window` 限制恢复的轮数。`status` 读取当前视图，`watch` 继续接收事件。两者都会保留窗口之前未结束的任务。窗口大小为 1 到 250，省略时读取完整快照。
+
+```bash
+agentrt --session "$SESSION_ID" status --window 40
+agentrt --session "$SESSION_ID" watch --window 40
+```
+
+打开很长的会话时，可用 `agentrt --session "$SESSION_ID" status --window 40` 查看近期任务及更早的未完成工作。查询原提交是否已受理时，使用 `receipt` 和最初的请求号。详见[断线续读](events.md)。
+
 ## 调整正在进行的工作
 
 | 意图 | 在选中会话中执行 |

@@ -1,3 +1,4 @@
+import { signalOwner } from "./dispatch.js";
 import { timerOnly } from "./program.js";
 import { check, id, content, type Data } from "@agentrt/protocol";
 import { Context } from "../shared/context.js";
@@ -8,6 +9,7 @@ import { finish, launch, resolveCall, advance, release } from "./turn.js";
 
 export async function cancel(c: Context, t: Turn) {
   if (terminal(t) || t.status === "canceling") return;
+  await signalOwner(c, t, "cancel");
   t.status = "canceling";
   release(t);
   t.due = NEVER;
@@ -138,6 +140,7 @@ export async function control(c: Context, t: Turn, d: Data) {
         input = source.input;
         await finish(c, source, "canceled");
       }
+      await signalOwner(c, t, action);
       t.controls.push({
         ...op,
         input: content(input),
@@ -149,6 +152,7 @@ export async function control(c: Context, t: Turn, d: Data) {
     }
     case "pause": {
       conflict(t.status !== "canceling" && t.status !== "paused");
+      await signalOwner(c, t, action);
       t.status = "paused";
       t.due = NEVER;
       t.reason = "paused";
@@ -224,31 +228,48 @@ export async function control(c: Context, t: Turn, d: Data) {
       // A signed platform can close a canceled callback only with evidence
       // already recorded by this Runtime. Never start, cancel or read a child
       // execution on the caller's behalf in this path.
-      allow(c.actor.platform && c.actor.subject === c.session.owner && c.session.grant);
+      allow(
+        c.actor.platform &&
+          c.actor.subject === c.session.owner &&
+          c.session.grant,
+      );
       const child = id(d.childSessionId);
       const executionId = id(d.executionId);
-      const call = (await readCalls(c, t)).find((x) => x.executionId === executionId);
+      const call = (await readCalls(c, t)).find(
+        (x) => x.executionId === executionId,
+      );
       conflict(
-        child !== c.sid && t.status === "canceling" &&
-        call?.cancel && !call.outcome && call.status === "pending" &&
-        call.binding.route === "callback" && d.result === undefined && d.failed === undefined,
+        child !== c.sid &&
+          t.status === "canceling" &&
+          call?.cancel &&
+          !call.outcome &&
+          call.status === "pending" &&
+          call.binding.route === "callback" &&
+          d.result === undefined &&
+          d.failed === undefined,
         "not a pending child cancellation",
       );
       const receipt = await c.tx.one(
         "SELECT response FROM agentrt_receipts WHERE tenant=? AND sid=? AND scope='request:main' AND rid=? AND subject=?",
-        c.tenant, child, executionId, c.session.owner,
+        c.tenant,
+        child,
+        executionId,
+        c.session.owner,
       );
       const admitted = receipt ? JSON.parse(receipt.response) : undefined;
       conflict(
-        admitted?.status === "accepted" && admitted.requestId === executionId &&
-        ["started", "queued"].includes(admitted.disposition) &&
-        await c.tx.one(
-          "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=? AND tid='main' AND turn_id=? AND status='canceled'",
-          c.tenant, child, admitted.turnId,
-        ),
+        admitted?.status === "accepted" &&
+          admitted.requestId === executionId &&
+          ["started", "queued"].includes(admitted.disposition) &&
+          (await c.tx.one(
+            "SELECT 1 FROM agentrt_turns WHERE tenant=? AND sid=? AND tid='main' AND turn_id=? AND status='canceled'",
+            c.tenant,
+            child,
+            admitted.turnId,
+          )),
         "child cancellation not confirmed",
       );
-      await resolveCall(c,t,call,"canceled",null);
+      await resolveCall(c, t, call, "canceled", null);
       break;
     }
     case "approve":

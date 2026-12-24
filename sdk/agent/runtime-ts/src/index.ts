@@ -28,6 +28,7 @@ export interface StreamOptions {
   preview?: boolean;
   fromSnapshot?: boolean;
   includeMessages?: boolean;
+  windowSize?: number;
   reconnect?: boolean;
 }
 export type Update =
@@ -121,7 +122,8 @@ export class Transport {
           if (kind === "error")
             throw fault(
               data,
-              data.error?.code === "RESET_REQUIRED" ? 410 : 403,
+              data.status ??
+                (data.error?.code === "RESET_REQUIRED" ? 410 : 403),
             );
           if (kind === "committed") yield { type: "committed", event: data };
           if (kind === "preview") yield { type: "preview", preview: data };
@@ -187,7 +189,11 @@ export class AgentClient {
     return this.open(sessionId);
   }
   list(after?: string) {
-    return this.transport.rpc<{ items: Data[] }>("session", "list", { after });
+    return this.transport.rpc<{ items: Data[]; nextCursor?: string }>(
+      "session",
+      "list",
+      { after },
+    );
   }
   open(sessionId: string) {
     return new Session(this.transport, id(sessionId));
@@ -314,10 +320,15 @@ export class Session<H extends string = string> {
   graph(turnId: string) {
     return this.request("graph", { turnId });
   }
-  snapshot(threadId?: string, signal?: AbortSignal, includeMessages?: boolean) {
+  snapshot(
+    threadId?: string,
+    signal?: AbortSignal,
+    includeMessages?: boolean,
+    windowSize?: number,
+  ) {
     return this.request<Snapshot>(
       "snapshot",
-      { threadId, includeMessages },
+      { threadId, includeMessages, windowSize },
       signal,
     );
   }
@@ -457,6 +468,7 @@ export class Session<H extends string = string> {
             opts.threadId,
             signal,
             opts.includeMessages,
+            opts.windowSize,
           );
           yield { type: "snapshot", snapshot };
           fromSnapshot = false;
@@ -479,12 +491,13 @@ export class Session<H extends string = string> {
         }
         if (
           opts.reconnect === false ||
-          (error instanceof Fault && error.status < 500)
+          (error instanceof Fault && error.status < 500 && error.status !== 429)
         )
           throw error;
       }
       await delay(
-        Math.min(10000, 200 * 2 ** Math.min(retries++, 6)),
+        Math.min(10000, 200 * 2 ** Math.min(retries++, 6)) *
+          (0.75 + Math.random() * 0.25),
         signal,
       ).catch(() => {});
     }

@@ -154,6 +154,34 @@ public final class AgentConnection {
                     : cloud.session(id).required("snapshot");
         }
 
+        /** Recent work and older unfinished turns. Use historyCursor for earlier messages. */
+        public JsonNode snapshot(int windowSize) throws IOException, InterruptedException {
+            if (windowSize < 1 || windowSize > 250)
+                throw new IllegalArgumentException("windowSize must be 1..250");
+            var options =
+                    JsonNodeFactory.instance
+                            .objectNode()
+                            .put("windowSize", windowSize)
+                            .put("includeMessages", true);
+            return localSession != null
+                    ? localSession.command("snapshot", options)
+                    : cloud.request(id, "snapshot", options, "read:snapshot");
+        }
+
+        /** Newest first. Supply the history cursor, independent of the event cursor. */
+        public JsonNode historyBefore(String cursor, int limit)
+                throws IOException, InterruptedException {
+            var options =
+                    JsonNodeFactory.instance
+                            .objectNode()
+                            .put("direction", "backward")
+                            .put("limit", limit);
+            if (cursor != null) options.put("cursor", cursor);
+            return localSession != null
+                    ? localSession.command("history", options)
+                    : cloud.request(id, "history", options, "read:history");
+        }
+
         public JsonNode events(String cursor, int limit) throws IOException, InterruptedException {
             return localSession != null
                     ? localSession.events(null, cursor, limit)

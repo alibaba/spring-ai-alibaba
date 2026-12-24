@@ -28,9 +28,24 @@ export interface DeviceAdapter {
   accept(work: Work, change: Data): Data;
 }
 // The host wires the session projection into the same transaction as the execution.
+export interface ExecutionMark {
+  type: string;
+  at: number;
+  traceparent: string;
+  turnId: string;
+  runId?: string;
+  instanceId?: string;
+  executionId?: string;
+  elapsedMs?: number;
+  queueMs?: number;
+  deliveryMs?: number;
+}
 export interface RuntimeTransaction extends Transaction {
+  traceparent?: string;
+  marks?: ExecutionMark[];
   deviceAdapters?: ReadonlyMap<string, DeviceAdapter>;
   leaseMs?: number;
+  dispatch?: { harness: string; target: string };
   changedSession?: { tenant: string; sid: string };
   project(context: Context, event: EventRecord): Promise<void>;
 }
@@ -109,14 +124,78 @@ export class Context {
       subject,
     ));
   }
+  async diagnosticEvents(turnId: string, after: number) {
+    const rows = await this.tx.rows(
+      "SELECT payload FROM agentrt_events WHERE tenant=? AND sid=? AND turn_id=? AND seq>? ORDER BY seq LIMIT 101",
+      ...this.sk,
+      turnId,
+      after,
+    );
+    // Never return arbitrary event data, model input, content, or tool arguments.
+    const events = rows.slice(0, 100).map((row) => {
+      const { seq, at, type, data } = JSON.parse(row.payload);
+      const {
+        runId,
+        executionId,
+        epoch,
+        attempt,
+        dispatchId,
+        phase,
+        queueMs,
+        deliveryMs,
+      } = data;
+      return {
+        seq,
+        at,
+        type,
+        runId,
+        executionId,
+        epoch,
+        queueMs,
+        deliveryMs,
+        attempt: typeof attempt === "number" ? attempt : undefined,
+        dispatchId,
+        phase,
+      };
+    });
+    return {
+      events,
+      next: rows.length > 100 ? Number(events.at(-1)!.seq) : undefined,
+    };
+  }
   async event(
     type: string,
     data: Data = {},
-    t?: { turnId: string; threadId: string },
+    t?: {
+      turnId: string;
+      threadId: string;
+      traceparent?: string;
+      createdAt?: number;
+      runId?: string;
+      instanceId?: string;
+    },
     threadId = t?.threadId,
   ) {
     this.tx.changedSession = { tenant: this.tenant, sid: this.sid };
     const seq = ++this.seq;
+    if (t?.traceparent && /^(turn|tool|model|control)\./.test(type)) {
+      this.tx.marks?.push({
+        type,
+        at: this.now,
+        turnId: t.turnId,
+        traceparent: t.traceparent,
+        runId: t.runId,
+        instanceId: t.instanceId,
+        queueMs: data.queueMs,
+        deliveryMs: data.deliveryMs,
+        executionId:
+          typeof data.executionId === "string" ? data.executionId : undefined,
+        elapsedMs:
+          t.createdAt !== undefined
+            ? Math.max(0, this.now - t.createdAt)
+            : undefined,
+      });
+    }
     const event: EventRecord = {
       seq: String(seq),
       cursor: cursor(this.tenant, this.sid, seq),

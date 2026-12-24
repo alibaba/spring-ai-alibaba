@@ -14,6 +14,10 @@
 
 按页面示例所用 API 的版本选择源文件。同一文档区内使用相对链接，历史版跨文档区链接包含版本号。默认版本保留无版本前缀的 URL。英文译文位于 `i18n/en`，没有译文的页面显示站点默认语言。
 
+## 3.0 架构图与源码文档
+
+[源码阅读版](../docs/README.md)和本站的 3.0 页面使用同一组组件图。在仓库根目录修改 [diagrams.mjs](../tools/docs/diagrams.mjs) 并运行 `node tools/docs/diagrams.mjs`，同时生成 `docs/assets/` 与 `website/static/img/docs-3.0/` 的中英文 SVG。站点页面使用 `/img/docs-3.0/`，源码文档使用相对路径。更新指南时同步两份正文，新增页面还要加入侧栏。
+
 ## 中英文启动
 
 默认中文： `make preview`

@@ -2,6 +2,14 @@
 
 Join an existing session with `session.watch({ fromSnapshot: true })`. The client receives a snapshot followed by committed events from its cursor. Use model previews for live display only. Other authorized clients can follow the same session.
 
+![Subscriptions and resumption across replicas](../../docs/assets/subscriptions.svg)
+
+## Listing sessions and restoring on demand
+
+Use `GET /v1/sessions?summary=true&limit=100` to list visible session summaries. Agent Service skips loading a Runtime snapshot for every row. Pass `nextCursor` as `after` for the following page. Always check this cursor because permission filtering can return fewer than 100 items.
+
+Open a session with `GET /v1/sessions/{id}?windowSize=40` for recent work, unfinished turns and authorized approval details. Subscribe to `GET /v1/sessions/{id}/events/stream` with the snapshot's `cursor`. Current access permissions apply on each read. The SDK handles reconnection and expired cursors as described in [Streaming and reconnecting](../../docs/en/sdk/events.md).
+
 ## Tracking a tool execution
 
 Correlate approvals, progress and results by `executionId`. The model’s `callId` identifies a call within one step and may recur in later steps.

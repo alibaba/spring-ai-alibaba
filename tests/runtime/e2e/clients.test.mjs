@@ -49,6 +49,7 @@ test(
     s.worker();
     await until(async()=>(await owner.turn(receipt.turnId)).status==="succeeded");
     assert.equal((await cli("turn", receipt.turnId)).status, "succeeded");
+    assert.equal((await cli("status", "--window", "1")).windowSize, 1);
     assert.equal(s.mock.jobs.size, 1);
     const ide = s.host("node", ["clients/acp/dist/index.js"], env);
     const lines = createInterface({ input: ide.stdout });

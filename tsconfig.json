@@ -38,6 +38,9 @@
       "path": "runtime/protocol"
     },
     {
+      "path": "runtime/rocketmq"
+    },
+    {
       "path": "runtime/server"
     },
     {

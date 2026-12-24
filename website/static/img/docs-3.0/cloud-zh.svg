@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 599" width="1200" height="599" role="img" aria-labelledby="title">
+<title id="title">Gateway 将资源与会话流量分开，Runtime 协调受管 Pi 与工具执行器</title>
+<defs><marker id="call" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#476783"/></marker><marker id="signal" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#967022"/></marker></defs>
+<rect width="1200" height="599" rx="22" fill="#f8fafc"/>
+<g font-family="Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="28" y="48" width="266" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="161" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">CLI · Web · SDK · ACP</text>
+<rect x="453" y="48" width="294" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="600" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Gateway</text>
+<rect x="888" y="48" width="302" height="74" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="93" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">Control Plane + Console</text>
+<rect x="453" y="232" width="294" height="74" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="277" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Agent Service</text>
+<rect x="906" y="232" width="266" height="74" rx="13" fill="#fff2d8" stroke="#e1bf82" stroke-width="2"/>
+<text x="1039" y="277" text-anchor="middle" fill="#794609" font-size="23" font-weight="600">RocketMQ</text>
+<rect x="28" y="232" width="266" height="74" rx="13" fill="#08655f" stroke="#08655f" stroke-width="2"/>
+<text x="161" y="277" text-anchor="middle" fill="#ffffff" font-size="23" font-weight="600">Durable Runtime</text>
+<rect x="28" y="440" width="266" height="74" rx="13" fill="#e1f4ef" stroke="#89c7b8" stroke-width="2"/>
+<text x="161" y="485" text-anchor="middle" fill="#075e55" font-size="23" font-weight="600">PostgreSQL</text>
+<rect x="453" y="423" width="294" height="61" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="461.5" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Pi Worker</text>
+<rect x="453" y="507" width="294" height="61" rx="13" fill="#ffffff" stroke="#aebfd3" stroke-width="2"/>
+<text x="600" y="545.5" text-anchor="middle" fill="#213e58" font-size="23" font-weight="600">Hands Worker</text>
+<rect x="906" y="423" width="266" height="61" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="461.5" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">模型服务</text>
+<rect x="906" y="507" width="266" height="61" rx="13" fill="#e9f1fd" stroke="#acc5e4" stroke-width="2"/>
+<text x="1039" y="545.5" text-anchor="middle" fill="#204571" font-size="23" font-weight="600">MCP · Sandbox</text>
+<path d="M294 85H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="374" y="67" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS</text>
+<path d="M747 85H885" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="816" y="67" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">页面 / 管理</text>
+<path d="M600 122V229" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="600" y="184" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">会话 / SSE</text>
+<path d="M1039 122V229" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="1039" y="184" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">授权 / 索引</text>
+<path d="M906 269H750" fill="none" stroke="#967022" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#signal)" marker-start="url(#signal)" stroke-dasharray="8 6"/>
+<text x="827" y="252" text-anchor="middle" fill="#885b0d" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">变更</text>
+<path d="M453 269H297" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="374" y="252" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">签名委托</text>
+<path d="M161 306V437" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="161" y="379" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">执行状态</text>
+<path d="M245 306V362H365V454H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<text x="366" y="345" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">MQ + HTTP</text>
+<path d="M245 306V362H365V538H450" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)" marker-start="url(#call)"/>
+<path d="M747 454H903" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="826" y="437" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">推理</text>
+<path d="M747 538H903" fill="none" stroke="#476783" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#call)"/>
+<text x="826" y="521" text-anchor="middle" fill="#375773" font-size="18" font-weight="600" stroke="#f8fafc" stroke-width="8" stroke-linejoin="round" paint-order="stroke">工具</text>
+</g>
+</svg>

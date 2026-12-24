@@ -7,9 +7,13 @@ description: "Start a local platform, connect a separate Runtime and check autho
 
 The local stack includes Gateway, Control Plane, Agent Service, a separate Runtime, Agent Worker, Tool Worker, PostgreSQL, RocketMQ and a fixture model. Expose only Gateway to users. The [local quick start](../quick-start.md) is sufficient for individual recovery experiments.
 
+![Public entry point and private services](/img/docs-3.0/cloud.svg)
+
+Check three paths. Browsers and SDKs reach Gateway. Agent Service calls Runtime with a platform identity. Pi and Hands reach the execution endpoint, the broker and their assigned resources. Verify submission and [task claims](../runtime/dispatch.md), then [reconnect](../runtime/subscriptions.md) through a second client.
+
 ## Start a development stack
 
-Work at the [standalone branch](../quick-start.md) root. Prepare JDK 21, Maven, Go 1.26, Node.js 22.19+, pnpm 11.22, Docker Compose v2 and an extracted RocketMQ 5.5.1 binary release. Point `AGENTSCOPE_JAVA_DIR` at [matching AgentScope Java sources](https://github.com/agentscope-ai/agentscope-java/tree/67e39b3dde535f0e6d908613b5d40ee7db8105d8). Skip the `sdk` step if the corresponding 2.1.0-SNAPSHOT artifacts are already in the local Maven repository.
+Work at the [project root](../quick-start.md). Prepare JDK 21, Maven, Go 1.26, Node.js 22.19+, pnpm 11.22, Docker Compose v2 and an extracted RocketMQ 5.5.1 binary release. Point `AGENTSCOPE_JAVA_DIR` at [matching AgentScope Java sources](https://github.com/agentscope-ai/agentscope-java/tree/67e39b3dde535f0e6d908613b5d40ee7db8105d8). Skip the `sdk` step if the corresponding 2.1.0-SNAPSHOT artifacts are already in the local Maven repository.
 
 ```bash
 make install

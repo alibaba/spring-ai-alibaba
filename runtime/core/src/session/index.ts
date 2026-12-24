@@ -1,6 +1,7 @@
 import {
   check,
   id,
+  integer,
   type Data,
   type Principal,
   type Definition,
@@ -80,7 +81,15 @@ export async function session(
   if (op === "events") return events(c, d, scope);
   if (op === "history") return history(c, d, scope);
   if (op === "snapshot")
-    return snapshot(c, info, write, approve, scope, d.includeMessages === true);
+    return snapshot(
+      c,
+      info,
+      write,
+      approve,
+      scope,
+      d.includeMessages === true,
+      d.windowSize === undefined ? undefined : integer(d.windowSize, 1, 250),
+    );
   if (op === "checkpoints") return execution.checkpoints(c, tid, d);
   if (op === "restore") {
     allow(role === "owner");

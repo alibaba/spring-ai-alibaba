@@ -11,6 +11,8 @@
 
 **先区分身份。** 下文的 Starter 和 CLI 扩展直连自建 Runtime。用户令牌用于提交和查询，Worker 令牌用于认领执行，管理令牌用于配置。浏览器、编辑器以及委派插件只能持有授权范围内的用户凭据。Cloud Agents 使用平台登录和固定的 Pi Worker，用户只需选择已发布的 Agent。
 
+[框架与 Harness 源码](../../harnesses/README.md) · [SDK 选择](../../sdk/README.md) · [App Server 运行方式](../zh/runtime/app-server.md) · [派发与认领](../zh/runtime/dispatch.md)
+
 ## Spring AI
 
 从本仓库构建 `com.alibaba.agentrt:spring-ai-durable-starter:0.1.0`。在 Runtime 配置匹配的 Agent、版本和工具，为 Worker 授权对应的 Harness。下面的应用已声明名为 `orderChat` 的 ChatClient 和名为 `orderTools` 的工具 Bean。

@@ -67,6 +67,17 @@ var changes = reopened.events(snapshot.required("cursor").asText(), 100);
 
 网络调用可能抛出 `IOException` 和 `InterruptedException`。保留中断语义。应用重试前先查询回执，并核对[恢复边界](../runtime/recovery.md)。
 
+### 打开长会话
+
+`snapshot(40)` 返回最近 40 轮以及更早未完成的任务。`historyBefore` 按从新到旧读取更早的消息。继续读取事件时仍使用快照的 `cursor`。
+
+```java
+var recent = reopened.snapshot(40);
+if (recent.hasNonNull("historyCursor")) {
+    var earlier = reopened.historyBefore(recent.get("historyCursor").asText(), 60);
+}
+```
+
 ## 设置设备执行位置
 
 登录[个人会话](../cloud/devices.md)的拥有者可以检查 `placement()`。先展示版本、设备、工具和模型服务地址，用户确认后用同一视图提交。传入的 `changes` 只修改指定条目，值为 JSON `null` 时切回云端。

@@ -1,8 +1,12 @@
-# Personal Agent 多端使用
+# Cloud Agents 多端接入与协作
 
 本指南介绍 Cloud Agents 的平台扩展。[通用 CLI、ACP、Web Chat 与 SDK](../README.md#客户端与-sdk) 也支持本地 App Server。`tools/managed-native.sh cli` 和 `acp` 固定使用平台模式。
 
 从[控制台的个人会话](http://127.0.0.1:18080/personal)、命令行、编辑器和服务端程序访问同一套 Managed Agents 平台。客户端通过 Gateway 的统一入口读写平台会话，每个端使用自己的凭据。会话和任务可以跨端继续，终端的本地文件和进程仍由该终端管理。
+
+![从不同客户端接入同一会话](assets/modules-zh.svg)
+
+首次打开长会话时，先加载近期内容和未完成的任务。历史记录沿 `historyCursor` 向前读取，新增事件从 `cursor` 继续订阅。各端分别保存阅读进度，打开第二个客户端无需重新提交任务。详见[事件订阅](zh/sdk/events.md)与[多副本恢复](zh/runtime/subscriptions.md)。
 
 ## 启动
 

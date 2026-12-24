@@ -11,6 +11,20 @@ var turnId = session.submit(requestId, input);
 var snapshot = session.snapshot();
 ```
 
+## Restoring a long session
+
+`session.snapshot(40)` returns the last 40 turns and older unfinished work. Page through history independently of the event stream.
+
+```java
+var recent = session.snapshot(40);
+var changes = session.events(recent.required("cursor").asText(), 100);
+if (recent.hasNonNull("historyCursor")) {
+    var earlier = session.historyBefore(recent.get("historyCursor").asText(), 60);
+}
+```
+
+Use `findTurn(requestId)` after a lost submission response. Advance the event cursor only after applying the page. See the [Java guide](../../../docs/en/sdk/java.md).
+
 ## Managed Agents Java client
 
 Use `ServiceClient.managedSessions()` to access Managed Agents. The platform assigns the session ID and binds an Agent version and environment at creation. Clients can share the session ID to read snapshots, stream updates and control tasks. Each client must provide its own credentials and select the tenant and namespace that own the session.
@@ -65,7 +79,7 @@ Use `session(id)` for `GET /v1/sessions/{id}`. The `submit`, `steer`, `respond`,
 
 `stream(id, cursor)` resumes at `/events/stream`. Save the cursor after applying each event. Reconnect with that cursor on disconnect and fetch a new snapshot if it expires. Check the final state with `run(id, turnId)`. Cancellation can still be in progress after acceptance.
 
-## Personal Agents and workspaces
+## Personal workspaces and the default Agent
 
 Use a user token and an authorized personal namespace. Both clients share the same identity.
 
@@ -73,7 +87,7 @@ Use a user token and an authorized personal namespace. Both clients share the sa
 var service = ServiceClient.builder(endpoint).apiToken(token)
         .tenant(tenant).namespace(personalNamespace).build();
 var resources = service.managedResources();
-var profile = resources.ensurePersonalAgent("Personal Agent", "default", requestId);
+var profile = resources.ensurePersonalAgent("My Assistant", "default", requestId);
 var definition = profile.required("definition");
 var store = definition.required("defaultMemoryStoreIds").required(0).asText();
 var memories = resources.memories(store);

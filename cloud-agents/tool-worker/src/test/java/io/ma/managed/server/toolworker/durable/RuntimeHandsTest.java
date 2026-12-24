@@ -33,6 +33,7 @@ import io.agentscope.durable.worker.WorkerRuntime;
 import io.agentscope.extensions.durable.jdbc.JdbcRecordStore;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -86,6 +87,16 @@ class RuntimeHandsTest {
         // Drop the observation before sending anything back to the Runtime.
         try (var records = JdbcRecordStore.sqlite(path);
                 var worker = start(records, provider)) {
+            var store = new TransactionalExecutionStore(records, "platform-runtime-hands");
+            var publication =
+                    store.claimPublications(1, 1, Duration.ofSeconds(30)).get(0).publication();
+            var completion = RuntimeHands.completion(publication.events().get(0));
+            assertEquals("succeeded", completion.path("status").asText());
+            assertEquals("e1", completion.path("handle").asText());
+            assertEquals("response", completion.path("result").asText());
+            assertEquals(completion, RuntimeHands.completion(publication.events().get(0)));
+            store.finishPublication(publication, true);
+            assertEquals(0, store.pendingPublications(1).size());
             var result =
                     RuntimeHands.observe(
                             worker.localExecutor(),

@@ -32,11 +32,28 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /** Private agentrt.v1 transport. No end-user or worker credential crosses the boundary. */
 public final class RuntimeClient {
+    private static final ThreadLocal<String> TRACE = new ThreadLocal<>();
+
+    /** Scope the HTTP parent to the synchronous submission on the blocking worker. */
+    public static <T> T traced(String value, Supplier<T> submit) {
+        if (value == null || !value.matches("00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]"))
+            return submit.get();
+        String previous = TRACE.get();
+        TRACE.set(value);
+        try {
+            return submit.get();
+        } finally {
+            if (previous == null) TRACE.remove();
+            else TRACE.set(previous);
+        }
+    }
+
     private final HttpClient http =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final URI address;
@@ -94,9 +111,10 @@ public final class RuntimeClient {
         data.put("sessionId", profile.session().key().sessionId());
         var envelope = DurableJson.value(Map.of("version", "agentrt.v1", "data", data));
         byte[] bytes = envelope.toString().getBytes(StandardCharsets.UTF_8);
+        var builder = HttpRequest.newBuilder(address.resolve("/v1/session/" + op));
+        if (TRACE.get() != null) builder.header("traceparent", TRACE.get());
         var request =
-                HttpRequest.newBuilder(address.resolve("/v1/session/" + op))
-                        .timeout(Duration.ofSeconds(10))
+                builder.timeout(Duration.ofSeconds(10))
                         .header("Content-Type", "application/json")
                         .header("Authorization", "Bearer " + sign(profile, op, bytes))
                         .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))

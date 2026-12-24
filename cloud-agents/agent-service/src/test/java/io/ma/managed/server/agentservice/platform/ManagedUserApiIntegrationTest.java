@@ -250,6 +250,18 @@ class ManagedUserApiIntegrationTest {
                                 .collectList()
                                 .block(Duration.ofSeconds(5));
                 assertNotNull(resumed);
+                var reconnect = new HttpHeaders();
+                reconnect.addAll(headers);
+                reconnect.set("Last-Event-ID", replay.get(3).id());
+                var fromHeader =
+                        controller.stream(key.sessionId(), replay.get(0).id(), null, reconnect)
+                                .take(2)
+                                .collectList()
+                                .block(Duration.ofSeconds(5));
+                assertNotNull(fromHeader);
+                assertEquals(
+                        resumed.stream().map(e -> e.id()).toList(),
+                        fromHeader.stream().map(e -> e.id()).toList());
                 assertEquals(
                         List.of("run.cancel_requested", "run.cancelled"),
                         resumed.stream().map(e -> e.event()).toList());

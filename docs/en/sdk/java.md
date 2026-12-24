@@ -67,6 +67,17 @@ var changes = reopened.events(snapshot.required("cursor").asText(), 100);
 
 Network calls can throw `IOException` and `InterruptedException`. Preserve interruption semantics. Check the receipt and [recovery boundaries](../runtime/recovery.md) before retrying.
 
+### Open a long session
+
+`snapshot(40)` returns the last 40 turns and older unfinished work. `historyBefore` reads earlier messages in reverse chronological order. Keep the snapshot's `cursor` for subsequent events.
+
+```java
+var recent = reopened.snapshot(40);
+if (recent.hasNonNull("historyCursor")) {
+    var earlier = reopened.historyBefore(recent.get("historyCursor").asText(), 60);
+}
+```
+
 ## Assign work to a personal device
 
 The signed-in owner of a [personal session](../cloud/devices.md) can inspect `placement()`. Show the revision, devices, tools and model endpoint to the user. Submit the same view after confirmation. The `changes` object only updates listed entries. A JSON `null` restores the selected route to the cloud.

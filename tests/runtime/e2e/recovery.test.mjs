@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { suite, pg, completed, until, agent } from "./lab.mjs";
+import { DurableRuntime } from "../../../runtime/core/dist/index.js";
+import { openDatabase } from "../../../runtime/storage/dist/index.js";
 
 test("M2 · two APIs, lost reply, approval race, JVM replacement and Spring AI re-entry", async (t) => {
   const database = await pg(t);
@@ -200,3 +202,118 @@ for (const type of ["spring", "typescript"]) {
     },
   );
 }
+
+test("Independent Runtime replicas partition dispatch and share Worker capacity and drain state", async (t) => {
+  const url = await pg(t);
+  const definition = {
+    id: "default",
+    harness: "probe",
+    stateVersion: "1",
+    version: "v1",
+    instructions: "",
+    tools: [],
+  };
+  const make = async () =>
+    new DurableRuntime(
+      await openDatabase(url),
+      [definition],
+      30000,
+      false,
+      undefined,
+      { harness: "probe", target: "desk" },
+    );
+  const a = await make(),
+    b = await make();
+  try {
+    const user = { kind: "user", tenant: "team", subject: "user" };
+    const worker = {
+      ...user,
+      kind: "worker",
+      subject: "pool",
+      dispatch: "rocketmq",
+    };
+    const relay = { ...user, kind: "relay" };
+    const admin = { ...user, kind: "admin" };
+    const profile = {
+      instanceId: "a",
+      capacity: 2,
+      harness: "probe",
+      stateVersion: "1",
+      version: "1",
+    };
+    await a.call(worker, "worker", "presence", profile);
+    await Promise.all(
+      Array.from({ length: 10 }, async (_, i) => {
+        const sessionId = "session-" + i;
+        await a.call(user, "session", "create", { sessionId });
+        await a.call(user, "session", "submit", {
+          sessionId,
+          requestId: "submit",
+          input: "work",
+        });
+      }),
+    );
+    const pages = await Promise.all(
+      [a, b].map((rt) => rt.call(relay, "admin", "poll", { limit: 5 })),
+    );
+    const hints = pages.flatMap((p) => p.items.map((item) => item.hint));
+    assert.equal(hints.length, 10);
+    assert.equal(new Set(hints.map((h) => h.dispatchId)).size, 10);
+    const results = await Promise.all(
+      hints.map((hint, i) =>
+        (i % 2 ? a : b).call(worker, "worker", "claim", {
+          ...profile,
+          ...hint,
+        }),
+      ),
+    );
+    const accepted = results.filter((r) => r.work);
+    assert.equal(accepted.length, 2);
+    assert.equal(results.filter((r) => r.unavailable).length, 8);
+    const list = async () =>
+      (await b.call(admin, "admin", "workers")).instances;
+    assert.equal((await list())[0].busy, 2);
+    await a.call(admin, "admin", "drain", {
+      subject: "pool",
+      instanceId: "a",
+      enabled: true,
+    });
+    assert.equal((await list())[0].draining, true);
+    for (const { work } of accepted) {
+      await b.call(worker, "worker", "commit", {
+        ...work,
+        kind: "complete",
+        text: "done",
+        commitId: "complete",
+        checkpoint: {},
+      });
+      const diag = await a.call(admin, "admin", "diagnostics", {
+        sessionId: work.sessionId,
+        turnId: work.turnId,
+      });
+      assert.equal(
+        diag.events.find((e) => e.type === "turn.claimed").instanceId,
+        "a",
+      );
+      assert.equal(diag.status, "succeeded");
+    }
+    assert.equal((await list())[0].free, 0);
+    const hint = hints[results.findIndex((r) => r.unavailable)];
+    assert.ok(
+      (await b.call(worker, "worker", "claim", { ...profile, ...hint }))
+        .unavailable,
+    );
+    await b.call(worker, "worker", "presence", { ...profile, instanceId: "b" });
+    assert.ok(
+      (
+        await a.call(worker, "worker", "claim", {
+          ...profile,
+          ...hint,
+          instanceId: "b",
+        })
+      ).work,
+    );
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+  }
+});

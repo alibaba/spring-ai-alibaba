@@ -14,7 +14,7 @@ description: "保留原生客户端和业务工具，通过 Starter 将模型决
 
 ## 先验证跨 JVM 恢复
 
-完成[源码构建](../quick-start.md)，准备 JDK 17 及以上版本和 Maven。从独立分支根目录执行以下命令。
+完成[源码构建](../quick-start.md)，准备 JDK 17 及以上版本和 Maven。从项目根目录执行以下命令。
 
 ```bash
 mvn -T2 -f runtime/pom.xml -Pagentscope \

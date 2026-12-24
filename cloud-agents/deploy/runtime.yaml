@@ -1,16 +1,29 @@
 # Runtime and Agent Worker for the self-hosted development stack.
+x-worker-mq: &worker-mq
+  AGENTRT_DISPATCH: rocketmq
+  AGENTRT_ROCKETMQ: ${MANAGED_DURABLE_MQ_ENDPOINT:?Required}
+  AGENTRT_ROCKETMQ_TLS: "${MANAGED_DURABLE_MQ_TLS:-false}"
+  AGENTRT_MQ_ACCESS_KEY: ${MANAGED_DURABLE_MQ_ACCESS_KEY:-}
+  AGENTRT_MQ_SECRET_KEY: ${MANAGED_DURABLE_MQ_SECRET_KEY:-}
+  AGENTRT_MQ_NAMESPACE: ${MANAGED_DURABLE_MQ_NAMESPACE:-managed}
 services:
   runtime:
     image: ${AGENTRT_RUNTIME_IMAGE:-agentrt-independent-runtime:0.1.0}
     restart: unless-stopped
     environment:
+      <<: *worker-mq
       AGENTRT_HOST: 0.0.0.0
+      AGENTRT_DISPATCH_CONCURRENCY: "${AGENTRT_DISPATCH_CONCURRENCY:-16}"
+      AGENTRT_PREVIEW_KEY: "${AGENTRT_PREVIEW_KEY:-}"
+      AGENTRT_ADMIN_TOKEN: "${AGENTRT_ADMIN_TOKEN:-}"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}"
+      AGENTRT_HANDS_TARGET: ${MANAGED_AGENTS_RUNTIME_HANDS:-managed-tools}
       DATABASE_URL: postgres://managed_agents:${POSTGRES_PASSWORD:?Required}@db/managed_agents
       AGENTRT_PLATFORM_KEY: ${MANAGED_AGENTS_RUNTIME_KEY:?Required}
       AGENTRT_CONFIG_JSON: >-
         {"agents":[],"tokens":{
-        "${AGENTRT_WORKER_TOKEN:?Required}":{"kind":"worker","subject":"agent-pool","tenant":"default","harnesses":["pi"],"modelRoutes":["${AGENTRT_MODEL_ROUTE:?Required}"]},
-        "${MANAGED_AGENTS_RUNTIME_HANDS_TOKEN:?Required}":{"kind":"hands","subject":"tools","tenant":"default","target":"managed-tools"}}}
+        "${AGENTRT_WORKER_TOKEN:?Required}":{"kind":"worker","dispatch":"rocketmq","subject":"agent-pool","tenant":"default","harnesses":["pi"],"modelRoutes":["${AGENTRT_MODEL_ROUTE:?Required}"]},
+        "${MANAGED_AGENTS_RUNTIME_HANDS_TOKEN:?Required}":{"kind":"hands","dispatch":"rocketmq","subject":"tools","tenant":"default","target":"${MANAGED_AGENTS_RUNTIME_HANDS:-managed-tools}"}}}
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/readyz').then(r=>process.exit(r.ok?0:1))"]
       interval: 3s
@@ -32,6 +45,7 @@ services:
         await import('./agent-worker.mjs');
     environment:
       AGENTRT_URL: http://runtime:8100
+      <<: *worker-mq
       AGENTRT_HARNESS: pi
       AGENTRT_HARNESSES: pi
       AGENTRT_TOKEN: ${AGENTRT_WORKER_TOKEN:?Required}

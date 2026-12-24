@@ -63,5 +63,8 @@ spec:
             - {name: AGENTRT_HARNESS, value: "pi"}
             - {name: AGENTRT_HARNESSES, value: "pi"}
             - {name: AGENTRT_STREAM, value: "true"}
+            - {name: AGENTRT_DISPATCH, value: "rocketmq"}
+            - {name: AGENTRT_ROCKETMQ_TLS, value: {{ $.Values.durable.mqTls | quote }}}
+            - {name: AGENTRT_MQ_NAMESPACE, value: {{ $.Values.durable.mqNamespace | quote }}}
           resources: {{ toJson $worker.resources }}
 {{- end }}

@@ -118,6 +118,30 @@ test(
     await grant("revoke");
     await second.waitForSelector("#compose", { state: "hidden" });
     assert.equal(await second.locator("article").count(), 0);
+    // Seed the next directory page and a long transcript through the normal SDK.
+    const sdk = new AgentClient(address(api), tokens.AGENTRT_TOKEN);
+    for (let i = 0; i < 100; i++)
+      await sdk.createSession({ sessionId: "chat-" + i, agentId: "review" });
+    const long = await sdk.createSession({
+      sessionId: "zz-paged",
+      agentId: "review",
+      title: "Long conversation",
+    });
+    const ids = [];
+    for (let i = 0; i < 85; i++)
+      ids.push((await long.submit("history-" + i)).turnId);
+    await long.cancelBatch(ids);
+    const paged = await login(tokens.AGENTRT_TOKEN, address(api));
+    await paged.getByText("加载更多会话").click();
+    await paged.getByText("Long conversation", { exact: true }).click();
+    await paged.getByText("history-84", { exact: true }).waitFor();
+    assert.equal(await paged.locator("article").count(), 40);
+    await paged.getByText("按页查看历史消息").click();
+    await paged.getByText("更早的消息").click();
+    await paged.getByText("history-0", { exact: true }).waitFor();
+    await long.submit("while browsing");
+    await paged.getByText("返回实时会话").click();
+    await paged.getByText("while browsing", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   },
 );

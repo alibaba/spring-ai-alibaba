@@ -7,6 +7,10 @@ description: "Understand the guarantees of receipts, snapshots, committed events
 
 Each client can leave and return independently. The server retains task progress while each client tracks its own reading position. At acceptance, Runtime stores the Turn, request receipt and corresponding events together. A caller can look up the receipt by request ID even if the response was lost.
 
+![Event storage and subscriptions across replicas](/img/docs-3.0/subscriptions.svg)
+
+Clients can read the same history at different positions. Learn how [subscriptions across replicas](subscriptions.md) coalesce reads and isolate slow connections, or [subscribe with the SDK](../sdk/events.md).
+
 ## Four views of progress
 
 | Record | Question it answers | After a disconnect |

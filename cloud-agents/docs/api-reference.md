@@ -9,8 +9,8 @@ Agent Service 创建并管理会话。`{"agent":"AGENT_ID"}` 选择当前发布�
 | HTTP | Contract |
 | --- | --- |
 | `POST /v1/sessions` | `{ "agent":"AGENT_ID", "environmentId":"ENV_ID", "title":"...", "metadata":{} }` |
-| `GET /v1/sessions?after=...&limit=100` | Authorized Session page |
-| `GET /v1/sessions/{id}` | Resource metadata + Durable snapshot |
+| `GET /v1/sessions?after=...&limit=100` | 加 `summary=true` 只读授权摘要 |
+| `GET /v1/sessions/{id}` | 资源信息与快照，可选 `windowSize` 为 1 到 250，保留更早的未完成任务 |
 | `POST /v1/sessions/{id}/requests` | `{ "operation":"submit", "payload":{ "input":"Hello" } }` |
 | `GET /v1/sessions/{id}/events?cursor=...&limit=100` | `{events,cursor,highWatermark}` |
 | `GET /v1/sessions/{id}/events/stream` | SSE; `Last-Event-ID` or `cursor` resumes committed events |

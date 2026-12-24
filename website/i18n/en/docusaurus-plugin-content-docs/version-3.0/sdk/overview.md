@@ -13,6 +13,8 @@ With [Cloud Agents](../cloud/overview.md), you can invite others into a session.
 
 ![Applications, CLI, Web Chat and editors connect to a local App Server or Cloud Agents through the Agent SDK](/img/docs-3.0/modules.svg)
 
+Applications start with the [session SDK](reference.md). Server developers can integrate a [framework](../runtime/harnesses.md) or a [tool executor](../runtime/tools.md). Clients only need the service endpoint and caller credentials.
+
 ## Choose where the session lives
 
 | Aspect | Local App Server | Cloud Agents |

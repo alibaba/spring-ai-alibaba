@@ -26,6 +26,8 @@ Before publishing, verify [model and tool environments](tools.md), then open a s
 
 **Session traffic.** Gateway sends these requests directly to Agent Service. It checks user access, resolves session bindings and grants execution authority. Runtime stores the request, progress and wait conditions. An eligible Pi worker claims the Turn and calls the model. Tools run in authorized environments. Clients can disconnect and later [follow the same work](../sdk/events.md) through the same endpoint.
 
+Users follow progress through the [session API](api.md). The platform uses [RocketMQ](../runtime/dispatch.md) to notify Workers. These paths scale independently, so client connection counts and Pi replica counts can differ.
+
 ## Who chooses what runs?
 
 - **Operators** pin the harness version, configure model routes and deploy Pi and tool workers. Scale by adding replicas of the same version.

@@ -28,3 +28,7 @@ Different sessions can run concurrently up to worker capacity. A thread normally
 ## Observe progress
 
 Read a snapshot and follow the [event stream](../sdk/events.md) from its cursor. For a `waiting` Turn, identify the wait first. Approvals need an authorized participant, external tools need a result and timers need time to pass. Submitting the question again can create extra work.
+
+## Open a long session
+
+Use `windowSize` to limit the number of recent Turns on the first screen. Older unfinished work remains visible. Keep `historyCursor` for older messages, `cursor` for new events and `requestId` for retrieving a submission receipt. See [view recovery](subscriptions.md).

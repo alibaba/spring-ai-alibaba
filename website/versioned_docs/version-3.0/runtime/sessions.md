@@ -28,3 +28,7 @@ description: "理解 Session、Thread、Turn 与执行尝试的关系，选择�
 ## 查看进度
 
 首次进入读取快照，然后从快照游标订阅[事件流](../sdk/events.md)。状态为 `waiting` 时，先找到等待原因。审批需要有权限的人操作，远程工具需要结果，定时器只需等到目标时间。重复提交问题会造成额外工作。
+
+## 打开长会话
+
+打开已有会话时用 `windowSize` 限定首屏轮数。较早的未完成任务仍会出现。翻阅历史使用 `historyCursor`，跟踪新进展使用 `cursor`。两者和用于查回原提交的 `requestId` 分开保存。参见[视图恢复](subscriptions.md)。

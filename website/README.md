@@ -14,6 +14,10 @@ The default `2.1.x` docs are maintained in `docs`, `agents-docs`, `integration`,
 
 Change the source for the release line that provides the API shown on the page. Use relative links within a documentation section and include the archived version in cross-section links. The default version keeps the unversioned routes. English translations live under `i18n/en` and otherwise fall back to the default language.
 
+## 3.0 diagrams and repository guides
+
+The [repository guides](../docs/README.md) and 3.0 site share component diagrams. Edit [diagrams.mjs](../tools/docs/diagrams.mjs) and run `node tools/docs/diagrams.mjs` at the repository root to generate both languages in `docs/assets/` and `website/static/img/docs-3.0/`. Use `/img/docs-3.0/` on the site and relative paths in the repository guides. Update both copies of the text and add new pages to the sidebar.
+
 ## Starting in Chinese or English
 
 Default (Chinese): `make preview`

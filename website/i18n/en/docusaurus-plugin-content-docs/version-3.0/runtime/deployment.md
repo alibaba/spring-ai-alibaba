@@ -13,6 +13,10 @@ Deploy a shared runtime when multiple applications need one execution service or
 | Shared runtime | PostgreSQL, service replicas and separate workers | Compatible workers take over. Storage and workspaces must remain accessible |
 | Cloud Agents | Platform resources, access and versioning above the runtime | Account for control-plane dependencies and authorization expiry |
 
+![Embedded, standalone and hosted deployments](/img/docs-3.0/architecture-en.svg)
+
+Decide who supplies Workers before sizing replicas. Self-hosted services need Workers matching the Agent. Cloud Agents supplies managed Pi and tool execution environments. Clients can switch endpoints while existing sessions stay with the original service.
+
 ## Try the shared topology with Compose
 
 Start in a fresh source directory with Docker Compose v2. The generator creates `.agentrt/config.json` and `.agentrt/local.env` exclusively. Use a separate clean directory if demo files exist. This stack uses a fixture model, PostgreSQL and a separate Spring AI worker on port 8100.

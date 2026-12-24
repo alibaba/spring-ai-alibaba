@@ -29,6 +29,7 @@ export type Principal = {
   modelRoutes?: string[];
   workerRole?: "agent" | "model";
   queues?: string[];
+  dispatch?: "rocketmq";
   agentIds?: string[];
   definitionVersions?: string[];
   capabilities?: string[];
@@ -251,6 +252,8 @@ export type Artifact = {
   subject: string;
 };
 export type Snapshot = {
+  windowSize?: number;
+  historyCursor?: string | null;
   origin?: SessionTransfer["source"];
   placement?: ExecutionPlacement;
   messages?: SessionMessage[];
@@ -305,6 +308,7 @@ export type ProgramFrame = {
 };
 export type ProgramHistory = { initialState: Data; frames: ProgramFrame[] };
 export type Work = Lease & {
+  traceparent?: string;
   program?: ProgramHistory;
   messageId?: string;
   handler?: string;
@@ -364,6 +368,8 @@ export const operations = {
     "device",
   ],
   worker: [
+    "presence",
+    "confirmSignal",
     "claim",
     "renew",
     "commit",
@@ -373,6 +379,7 @@ export const operations = {
     "context",
   ],
   execution: [
+    "presence",
     "complete",
     "stage",
     "claim",
@@ -388,6 +395,8 @@ export const operations = {
     "inspect",
     "expire",
     "overview",
+    "diagnostics",
+    "workers",
     "drain",
     "compact",
     "purge",

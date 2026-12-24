@@ -1,10 +1,39 @@
-# 独立 Durable Runtime
+# Durable Runtime
 
-TypeScript Runtime 提供会话和持久执行能力。自建应用可以按[框架与 CLI 接入指南](../docs/runtime/agents.md)选择自己的 Harness。Cloud Agents 固定采用 Pi，平台私有会话、协作会话和子任务共用这个内核。
+[快速开始](../docs/zh/quick-start.md) · [架构详解](../docs/runtime/architecture.md) · [接入与恢复范围](../docs/runtime/compatibility.md) · [English](../docs/en/runtime/architecture.md)
 
-查看[架构与恢复语义](../docs/runtime/architecture.md)、[当前适配范围](../docs/runtime/compatibility.md)和[部署与能力边界](../docs/runtime/architecture.md#部署与能力边界)。
+**Runtime 为每次受理的请求保存独立于进程的执行进度。** 客户端提交请求后获得 Turn 回执。兼容的 Worker 认领它，按步骤提交模型输入、决策、工具结果和应用状态。实例更换后，接手者从最近一次提交继续。
 
-内核由 `protocol/`（服务契约）、`core/`（会话与执行）、`server/`（服务入口）、`storage/`（持久化）与 `connectors/`（工具对接）组成。客户端和 Worker 的位置见[项目目录](../README.md#目录导航)。
+![会话、执行、共享存储与 Worker](../docs/assets/runtime-zh.svg)
+
+## 内核边界
+
+| 包 | 负责的事情 | 开始阅读 |
+| --- | --- | --- |
+| [core](core/README.md) | Durable Session 和 Durable Execution 的事务边界、状态机和恢复 | [统一入口](core/src/index.ts) |
+| [protocol](protocol/README.md) | `agentrt.v1` 类型、操作和错误结构 | [OpenAPI](protocol/openapi.json) |
+| [server](server/README.md) | 鉴权、HTTP、SSE、调度、实例观测和管理接口 | [服务组装](server/src/host.ts) |
+| [storage](storage/README.md) | SQLite、PostgreSQL、产物存储与跨副本通知 | [数据库适配](storage/src/index.ts) |
+| [connectors](connectors/README.md) | 直接对接已有异步服务与 MCP 工具 | [JobConnector](connectors/src/index.ts) |
+| [rocketmq](rocketmq/README.md) | 云端消息收发与 LiteTopic 订阅 | [消息客户端](rocketmq/src/index.ts) |
+
+会话和执行共享事务存储。部署时可以合并，也可以将 `AGENTRT_MODE=session` 与 `worker` 分开扩容。后者提供执行接口与后台调度，仍需另行提供运行 Harness 的 [Agent Worker](../workers/agent/README.md)。本机组装方式见 [App Server](../app-server/README.md)。
+
+## 选择派发方式
+
+[运行观测与单实例排空](../docs/zh/cloud/operations.md)介绍如何通过 `/ops` 查看实例负载、任务进度和同一 Turn 的恢复记录。自建 Runtime 可在配置的 `tokens` 中使用独立的租户管理员身份。
+
+| 运行位置 | 空闲时如何等待 | 收到任务后 |
+| --- | --- | --- |
+| 本地 App Server 的 `embedded` Worker | 在进程内等待事务提交或下一次到期 | 直接调用同一套执行接口，不经过 HTTP |
+| 自建、远程 Worker 和外部设备 | 通过 HTTP 长轮询 `worker/claim` 或 `execution/claim` | 有任务时立即返回，超时后重新发起 |
+| Cloud Agents | Runtime 内置派发，Pi 通过 Node.js SDK 直连 RocketMQ，Hands 使用 Java SDK。LiteTopic 按实例或工具执行 ID 路由 | 用消息中的 `dispatchId` 和任务标识定向认领 |
+
+三种方式共用 `agentrt.v1`。Agent 用 `runId` 和 `epoch` 续租、提交，Hands 用 `executionId` 和 `iteration` 回报，重复回执沿用 `receiptId`。MQ 消息只提供派发信息，执行权由 Runtime 授予。详见[云端拓扑与部署](../cloud-agents/docs/cloud-rocketmq.md)。
+
+![Runtime 内置派发，Pi 和 Hands 分别接收通知并通过执行 API 取得执行权](../docs/assets/dispatch-zh.svg)
+
+普通 Topic 分配新工作。LiteTopic 将运行中的控制信号送往持有租约的实例，将工具命令和结果按执行号关联。这里的消息与客户端订阅的 SSE 事件用途不同，详见[派发协议](../docs/zh/runtime/dispatch.md)。
 
 ## 本地运行
 
@@ -156,6 +185,16 @@ if (items.length > 1) {
 `history()` 返回消息，`events()` 返回已提交事件。两类游标分别保存。Java SDK 提供同名的 `history`、`events`、`checkpoints` 和 `restore` 方法。CLI 对应 `history`、`events`、`checkpoints`、`fork <name> [position]` 和 `restore <position> <expectedPosition>`。
 
 恢复只接受空闲会话中定义相符的检查点，保留历史消息和已经发生的外部操作。保存请求号，超时后用原请求号和相同参数重试。若版本冲突，重新读取检查点后再确认要恢复的位置。
+
+### 并发订阅与长会话恢复
+
+![两个副本共享持久化事件，客户端独立续读](../docs/assets/subscriptions-zh.svg)
+
+同一副本合并同租户、同会话、同 Thread 范围、同游标和页大小的并发读取。读取时校验成员权限。不同终端分别持有游标和写入进度。SSE 写入持续阻塞 15 秒时，Runtime 释放该连接。每个事件页的载荷预算为 512 KiB，单条超出预算的事件仍整条发送。
+
+PostgreSQL 部署通过 `LISTEN/NOTIFY` 通知其他副本读取新进度。通知只含唤醒标识，事件以数据库提交结果为准。通知丢失时订阅会定时补读。同一集群的副本可以配置相同的 `AGENTRT_PREVIEW_KEY`（至少 32 个字符）启用加密的跨副本实时预览。预览按会话保留最近 2 秒内最多 64 条，每副本合计最多 512 条，预览不推进已提交游标。
+
+使用 `watch({fromSnapshot: true, includeMessages: true, windowSize: 40})` 恢复最近 40 轮和之前未结束的任务。历史翻页和实时订阅分别使用 `historyCursor`、`cursor`，详见[订阅指南](../docs/zh/sdk/events.md)。在 `/metrics` 对比 `session_readers_total` 和 `session_page_reads_total`，可观察读取合并效果。`session_slow_disconnects_total` 记录写入超时断开的订阅数。
 
 ## 连接 Managed Agents
 

@@ -1,3 +1,6 @@
+import { EventPages, WatchGroup, frame } from "./subscriptions.js";
+import { Observability } from "./observability.js";
+import { dashboard } from "./dashboard.js";
 import {
   createServer,
   type IncomingMessage,
@@ -42,7 +45,11 @@ async function read(req: IncomingMessage, raw = false, digest?: string) {
   const text = bytes.toString("utf8");
   return raw ? parseStrict(text) : decode(text);
 }
-const key = (tenant: string, sid: string) => tenant + "/" + sid;
+// Only opaque routing keys cross the unprivileged PostgreSQL wake channel.
+const key = (tenant: string, sid?: string) =>
+  createHash("sha256")
+    .update(JSON.stringify([tenant, sid]))
+    .digest("hex");
 async function write(res: ServerResponse, data: string, signal: AbortSignal) {
   if (signal.aborted) throw signal.reason;
   if (!res.write(data))
@@ -55,8 +62,15 @@ export function httpHost(
   access: Access,
   mode: "all" | "session" | "worker" = "all",
   assets?: ReadonlyMap<string, { mime: string; body: Buffer }>,
+  stats = new Observability(),
+  env = process.env,
 ) {
-  const streams = new Map<string, Set<(data: Data) => void>>();
+  const pages = new EventPages(runtime, stats);
+  const streams = new Map<string, WatchGroup>();
+  const onPreview = (k: string, data: Data) => {
+    live.push(k, data);
+    streams.get(k + ":preview")?.previewArrived();
+  };
   const sleepers = new Map<string, Set<() => void>>();
   const pause = (
     tenant: string,
@@ -79,55 +93,82 @@ export function httpHost(
       if (signal.aborted) done();
     });
   let generation = 0;
-  const wake = (tenant: string, sid?: string) => {
+  const wake = (tenantKey: string, k: string) => {
     generation++;
-    sleepers.get(tenant)?.forEach((fn) => fn());
-    if (sid) sleepers.get(key(tenant, sid))?.forEach((fn) => fn());
+    sleepers.get(tenantKey)?.forEach((fn) => fn());
+    streams.get(k)?.wake();
+    streams.get(k + ":preview")?.wake();
   };
   const origin = randomUUID();
   const live = new PreviewWindow();
   const channel = previewChannel(
-    process.env.DATABASE_URL,
-    process.env.AGENTRT_PREVIEW_KEY,
+    env.DATABASE_URL,
+    env.AGENTRT_PREVIEW_KEY,
     (raw) => {
       const item = JSON.parse(raw);
-      if (item.origin === origin) return;
-      if (item.sid) {
-        wake(item.tenant, item.sid);
-        return;
-      }
-      live.push(item.key, item.preview);
-      streams.get(item.key)?.forEach((fn) => fn(item.preview));
+      if (item.origin !== origin && item.preview)
+        onPreview(item.key, item.preview);
+    },
+    (raw) => {
+      const [source, tenantKey, k] = raw.split(":");
+      if (source !== origin && tenantKey && k) wake(tenantKey, k);
     },
   );
   const notify = (tenant: string, sid: string) => {
-    wake(tenant, sid);
-    channel?.publish(JSON.stringify({ origin, tenant, sid }));
+    const tenantKey = key(tenant),
+      k = key(tenant, sid);
+    wake(tenantKey, k);
+    channel?.publishWake([origin, tenantKey, k].join(":"));
   };
+  runtime.observers.add(stats.mark);
   runtime.notifications.add(notify);
   const metrics = { requests: 0, errors: 0, subscriptions: 0 };
-  // Network and embedded workers share long polling, lease checks, context
-  // resolution and preview delivery. Never hand out direct access to the DB.
+  // A local claim sleeps on commit notifications. A lease expiry or retry
+  // deadline can make work runnable without a new commit, so arm one timer.
+  async function localDelay(actor: Principal, d: Data, end: number) {
+    const delay = await runtime.db.transact(async (tx) => {
+      const row = await tx.one(
+        `SELECT MIN(t.due) AS due FROM agentrt_turns t
+        WHERE t.tenant=? AND t.harness=? AND t.version=? AND t.active=1 AND t.due>?
+        AND NOT EXISTS (SELECT 1 FROM agentrt_turns earlier
+          WHERE earlier.tenant=t.tenant AND earlier.sid=t.sid AND earlier.tid=t.tid
+          AND earlier.active=1 AND earlier.ordinal<t.ordinal)`,
+        actor.tenant,
+        d.harness,
+        d.stateVersion,
+        tx.now,
+      );
+      return row?.due == null ? Infinity : Number(row.due) - tx.now;
+    }, true);
+    return Math.max(1, Math.min(end - Date.now(), delay));
+  }
   async function dispatch(
     actor: Principal,
     group: ApiGroup,
     op: string,
     d: Data,
     signal: AbortSignal,
+    local = false,
+    traceparent?: string,
   ): Promise<Data> {
     signal.throwIfAborted();
-    const wait = op === "claim" ? integer(d.waitMs ?? 0, 0, 25000) : 0;
+    const relay = group === "admin" && op === "poll";
+    const wait = op === "claim" || relay ? integer(d.waitMs ?? 0, 0, 25000) : 0;
     const end = Date.now() + wait;
     do {
       const revision = generation;
-      const result = await runtime.call(actor, group, op, d);
+      const result =
+        group === "session" && op === "events"
+          ? await pages.read(actor, d, signal)
+          : await runtime.call(actor, group, op, d, traceparent);
       if (
         group === "session" &&
         op === "events" &&
         actor.platform &&
         d.preview === true
       ) {
-        Object.assign(
+        return Object.assign(
+          {},
           result,
           live.read(
             key(actor.tenant, d.sessionId),
@@ -137,7 +178,7 @@ export function httpHost(
         );
       }
       if (group === "admin" && op === "wake" && result.accepted)
-        sleepers.get(actor.tenant)?.forEach((wake) => wake());
+        sleepers.get(key(actor.tenant))?.forEach((wake) => wake());
       if (group === "worker" && op === "context") {
         check(d.kind === "knowledge", "unsupported context");
         return retrieve(result, actor, access.routes ?? [], signal);
@@ -165,14 +206,25 @@ export function httpHost(
             attempt: result.attempt,
             revision: result.revision,
           };
-          live.push(k, preview);
-          streams.get(k)?.forEach((fn) => fn(preview));
+          onPreview(k, preview);
           channel?.publish(JSON.stringify({ origin, key: k, preview }));
         }
       }
-      if (!wait || result.work || result.job || Date.now() >= end)
+      if (
+        !wait ||
+        result.work ||
+        result.job ||
+        (relay && result.items.length) ||
+        Date.now() >= end
+      )
         return result;
-      if (revision === generation) await pause(actor.tenant, signal);
+      const timeout = local
+        ? await localDelay(actor, d, end)
+        : relay
+          ? Math.max(1, Math.min(end - Date.now(), result.retryAfter ?? 1000))
+          : undefined;
+      if (revision === generation)
+        await pause(key(actor.tenant), signal, timeout);
     } while (!signal.aborted);
     throw signal.reason;
   }
@@ -206,14 +258,51 @@ export function httpHost(
         res.end(asset.body);
         return;
       }
+      if (
+        mode !== "session" &&
+        url.pathname === "/ops" &&
+        req.method === "GET"
+      ) {
+        const nonce = randomUUID();
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        });
+        res.end(dashboard(nonce));
+        return;
+      }
       if (url.pathname === "/healthz") return send(200, { status: "ok" });
       if (url.pathname === "/readyz") {
         await runtime.db.transact((tx) => tx.one("SELECT 1"));
         return send(200, { status: "ready" });
       }
       const actor = authenticate(req, access);
-      if (url.pathname === "/metrics" && actor.kind === "admin")
-        return send(200, metrics);
+      if (url.pathname === "/metrics" && mode !== "session") {
+        check(actor.kind === "admin", "admin required", "FORBIDDEN", 403);
+        const overview = await runtime.call(actor, "admin", "overview");
+        const { instances } = await runtime.call(actor, "admin", "workers");
+        const sample = stats.snapshot(actor.tenant, overview, instances);
+        if (req.headers.accept?.includes("text/plain")) {
+          res.writeHead(200, {
+            "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(
+            Object.entries({ ...sample.gauges, ...sample.counters })
+              .map(([k, v]) => `agentrt_${k} ${v}\n`)
+              .join(""),
+          );
+          return;
+        }
+        return send(200, {
+          ...metrics,
+          ...sample,
+          instances,
+          time: overview.time,
+        });
+      }
       if (
         url.pathname === "/v1/chat/completions" &&
         req.method === "POST" &&
@@ -248,26 +337,20 @@ export function httpHost(
           req.headers["last-event-id"] ||
           url.searchParams.get("cursor") ||
           undefined;
-        let tick = 0;
         const k = key(actor.tenant, sessionId);
-        const set = streams.get(k) ?? new Set();
-        let queue: Data[] = [],
-          size = 0;
-        const preview = (ev: Data) => {
-          if (
-            !signal.aborted &&
-            res.writableLength < 65536 &&
-            size < 32768 &&
-            (!threadId || ev.threadId === threadId)
-          ) {
-            queue.push(ev);
-            size += ev.text.length + 200;
-          }
-        };
+        const preview = url.searchParams.get("preview") === "true";
+        const streamKey = preview ? k + ":preview" : k;
+        const group = streams.get(streamKey) ?? new WatchGroup();
+        streams.set(streamKey, group);
+        group.users++;
+        let position = preview
+          ? live.read(k, threadId).previewPosition
+          : undefined;
+        let heartbeat = 0;
+        let opened = false;
         try {
           while (!signal.aborted) {
-            authenticate(req, access);
-            const before = generation;
+            const before = group.revision;
             const liveActor = authenticate(req, access);
             check(
               liveActor.tenant === actor.tenant &&
@@ -277,59 +360,82 @@ export function httpHost(
               "UNAUTHORIZED",
               401,
             );
-            const page = await runtime.call(liveActor, "session", "events", {
-              sessionId,
-              threadId,
-              cursor,
-              limit: 100,
-            });
-            if (!res.headersSent) {
+            const page = await pages.read(
+              liveActor,
+              { sessionId, threadId, cursor, limit: 100 },
+              signal,
+            );
+            if (!opened) {
               res.writeHead(200, {
                 "Content-Type": "text/event-stream",
                 "Cache-Control": "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
               });
               res.flushHeaders();
+              opened = true;
               metrics.subscriptions++;
-              if (url.searchParams.get("preview") === "true") {
-                set.add(preview);
-                streams.set(k, set);
+            }
+            if (preview) {
+              const window = live.read(k, threadId, position);
+              position = window.previewPosition;
+              for (const item of window.previews) {
+                if (
+                  page.hasMore ||
+                  res.writableNeedDrain ||
+                  res.writableLength >= 32768
+                ) {
+                  stats.count(actor.tenant, "session_preview_dropped_total");
+                  break;
+                }
+                if (
+                  !res.write(
+                    "event: preview\ndata: " + JSON.stringify(item) + "\n\n",
+                  )
+                )
+                  break;
               }
             }
-            // Recheck membership on each events read before flushing provisional text.
-            for (const item of queue) {
-              if (res.writableLength > 65536) break;
-              res.write(
-                "event: preview\ndata: " + JSON.stringify(item) + "\n\n",
-              );
-            }
-            queue = [];
-            size = 0;
-            for (const ev of page.events)
-              await write(
-                res,
-                "id: " +
-                  ev.cursor +
-                  "\nevent: committed\ndata: " +
-                  JSON.stringify(ev) +
-                  "\n\n",
-                signal,
-              );
+            for (const ev of page.events) await write(res, frame(ev), signal);
             cursor = page.cursor;
             if (page.hasMore) continue;
-            if (tick++ % 30 === 0) await write(res, ": heartbeat\n\n", signal);
-            if (before === generation) await pause(k, signal, 400);
+            if (Date.now() >= heartbeat) {
+              await write(res, ": heartbeat\n\n", signal);
+              heartbeat = Date.now() + 10000;
+            }
+            if (before === group.revision)
+              await group.wait(signal, channel?.connected ? 2000 : 500);
           }
+        } catch (error) {
+          if (
+            !signal.aborted &&
+            error instanceof Error &&
+            error.name === "AbortError"
+          ) {
+            stats.count(actor.tenant, "session_slow_disconnects_total");
+            res.destroy();
+          } else throw error;
         } finally {
-          if (res.headersSent) metrics.subscriptions--;
-          set.delete(preview);
-          if (!set.size && streams.get(k) === set) streams.delete(k);
+          if (opened) metrics.subscriptions--;
+          if (!--group.users) {
+            group.wake();
+            streams.delete(streamKey);
+          }
         }
         return;
       }
       check(req.method === "POST", "POST required", "METHOD", 405);
       const d = await read(req, false, actor.platform?.digest);
-      const data = await dispatch(actor, group, op, d, signal);
+      const data = await dispatch(
+        actor,
+        group,
+        op,
+        d,
+        signal,
+        false,
+        typeof req.headers.traceparent === "string"
+          ? req.headers.traceparent
+          : undefined,
+      );
       return send(200, { version: VERSION, data });
     } catch (error) {
       if (signal.aborted) return;
@@ -347,6 +453,7 @@ export function httpHost(
         );
       const payload = {
         version: VERSION,
+        ...(res.headersSent && { status: fault.status }),
         error: { code: fault.code, message: fault.message, trace },
       };
       if (res.headersSent)
@@ -355,11 +462,15 @@ export function httpHost(
     }
   });
   server.once("close", () => {
+    runtime.observers.delete(stats.mark);
     runtime.notifications.delete(notify);
     channel?.close();
   });
   server.requestTimeout = 30000;
   return Object.assign(server, {
+    pollDispatch(actor: Principal, signal: AbortSignal, limit: number) {
+      return dispatch(actor, "admin", "poll", { waitMs: 5000, limit }, signal);
+    },
     workerTransport(token: string) {
       function principal() {
         const actor =
@@ -395,6 +506,7 @@ export function httpHost(
             op,
             decode(wire),
             signal,
+            true,
           );
           return JSON.parse(JSON.stringify(value)) as T;
         },

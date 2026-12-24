@@ -105,6 +105,31 @@ export function checkPiConfig(config) {
       "Mixed Harness credentials in the managed tenant",
     );
   }
+  if (
+    [runtime, env, hands].some(
+      (component) => component?.AGENTRT_DISPATCH === "rocketmq",
+    )
+  ) {
+    requireField(
+      [runtime, env, hands].every(
+        (component) => component?.AGENTRT_DISPATCH === "rocketmq",
+      ) &&
+        identity.dispatch === "rocketmq" &&
+        tool.dispatch === "rocketmq",
+      "All managed execution roles must use directed dispatch",
+    );
+    requireField(
+      env.AGENTRT_ROCKETMQ &&
+        env.AGENTRT_ROCKETMQ === runtime.AGENTRT_ROCKETMQ &&
+        runtime.AGENTRT_ROCKETMQ === hands.MANAGED_DURABLE_MQ_ENDPOINT &&
+        env.AGENTRT_ROCKETMQ_TLS === runtime.AGENTRT_ROCKETMQ_TLS &&
+        runtime.AGENTRT_ROCKETMQ_TLS === hands.MANAGED_DURABLE_MQ_TLS &&
+        env.AGENTRT_MQ_NAMESPACE &&
+        env.AGENTRT_MQ_NAMESPACE === runtime.AGENTRT_MQ_NAMESPACE &&
+        runtime.AGENTRT_MQ_NAMESPACE === hands.MANAGED_DURABLE_MQ_NAMESPACE,
+      "Worker MQ topology mismatch",
+    );
+  }
   const credentials = [
     key,
     env.AGENTRT_TOKEN,
