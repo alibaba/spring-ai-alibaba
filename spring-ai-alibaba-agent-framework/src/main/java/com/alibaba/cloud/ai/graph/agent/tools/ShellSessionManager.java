@@ -357,7 +357,7 @@ public class ShellSessionManager {
 	 * <p>
 	 * Implements the Windows {@code ArgvQuote} rules (escape {@code "} and trailing
 	 * {@code \} sequences) and also quotes when cmd metacharacters are present. In
-	 * addition, each {@code %} is doubled ({@code %%}) because cmd expands
+	 * addition, each {@code %} uses a reserved environment variable because cmd expands
 	 * {@code %VAR%} even inside double quotes — otherwise a literal directory named
 	 * {@code %USERNAME%} would be rewritten before the child process starts. Package
 	 * visibility for unit tests.
@@ -398,9 +398,9 @@ public class ShellSessionManager {
 			else {
 				appendAsciiBackslashes(out, numBackslashes);
 				numBackslashes = 0;
-				// cmd expands %VAR% inside quotes; %% yields a literal %.
+				// cmd expands the reserved variable once; its percent value is not expanded again.
 				if (c == '%') {
-					out.append("%%");
+					out.append("%__LC_LITERAL_PERCENT__%");
 				}
 				else {
 					out.append(c);
@@ -453,7 +453,7 @@ public class ShellSessionManager {
 		// String.join breaks paths such as C:\Program Files\…\pwsh.exe.
 		// Embedded " in an executable path remains a Windows cmd limitation; normal
 		// Program Files / metacharacter / %literal% paths are covered by ArgvQuote + tests.
-		return Arrays.asList("cmd.exe", "/d", "/c",
+		return Arrays.asList("cmd.exe", "/d", "/v:off", "/c",
 				"chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
 	}
 
@@ -526,6 +526,9 @@ public class ShellSessionManager {
 		String cmdTail = windowsCmdCommandTail(command);
 		if (!cmdTail.isEmpty()) {
 			for (String statement : splitCmdStatements(cmdTail)) {
+				if (isExecutableNamed(firstCmdToken(statement), "powershell", "pwsh")) {
+					return false;
+				}
 				if (isChcpUtf8Statement(statement)) {
 					return true;
 				}
@@ -561,7 +564,8 @@ public class ShellSessionManager {
 		while (i < token.length() && Character.isDigit(token.charAt(i))) {
 			i++;
 		}
-		return i > 0 && "65001".equals(token.substring(0, i));
+		return i > 0 && "65001".equals(token.substring(0, i))
+				&& (i == token.length() || token.charAt(i) == '>' || token.charAt(i) == '<');
 	}
 
 	private static int indexAfterFirstCmdToken(String statement) {
@@ -911,6 +915,7 @@ public class ShellSessionManager {
 			ProcessBuilder pb = new ProcessBuilder(resolveLaunchCommand());
 			pb.directory(workspace.toFile());
 			pb.environment().putAll(env);
+			pb.environment().put("__LC_LITERAL_PERCENT__", "%");
 			pb.redirectErrorStream(false); // Keep stderr separate for better error tracking
 
 			process = pb.start();
@@ -1051,17 +1056,29 @@ public class ShellSessionManager {
 		 * {@code TerminateProcess} is asynchronous — without an await,
 		 * {@link #restart()} can return while timed-out PowerShell work is still alive.
 		 * <p>
+		 * On Unix, descendants are awaited <em>before</em> the shell is killed so the
+		 * still-living shell can reap them. Killing the shell first can leave
+		 * SIGKILL'd children as zombies under a non-reaping container PID 1.
+		 * <p>
+		 * Exit waits use bounded {@link ProcessHandle#isAlive()} polling — never
+		 * {@link ProcessHandle#onExit()}. On JDK 17, {@code onExit()} installs a
+		 * process-reaper thread that keeps polling after {@code Future.get} times out;
+		 * unreaped zombies then exhaust native threads across repeated timeouts.
+		 * <p>
 		 * When {@link ProcessHandle#descendants()} fails or anything in the tree is
 		 * still alive afterward, fall back to {@code taskkill /F /T} on Windows so a
 		 * busy PowerShell child under the {@code cmd.exe} chcp wrapper is not orphaned.
 		 */
 		private void destroyProcessTree(Process process) {
 			long pid = process.pid();
+			if (isOsWindows()) {
+				taskkillProcessTree(pid);
+			}
 			List<ProcessHandle> descendants = List.of();
-			boolean enumerated = false;
+
 			try {
 				descendants = process.toHandle().descendants().toList();
-				enumerated = true;
+
 				for (int i = descendants.size() - 1; i >= 0; i--) {
 					try {
 						descendants.get(i).destroyForcibly();
@@ -1074,15 +1091,19 @@ public class ShellSessionManager {
 			catch (Exception e) {
 				log.debug("Failed to enumerate process descendants", e);
 			}
-			process.destroyForcibly();
 
 			long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(terminationTimeout, 1L));
+
+			// Unix: let the shell reap SIGKILL'd children before we terminate it.
+			if (!isOsWindows() && !descendants.isEmpty()) {
+				awaitHandlesExit(descendants, deadlineNanos);
+			}
+
+
+			process.destroyForcibly();
 			awaitProcessExit(process, descendants, deadlineNanos);
 
-			if (isOsWindows() && (!enumerated || process.isAlive() || anyHandleAlive(descendants))) {
-				taskkillProcessTree(pid);
-				awaitProcessExit(process, descendants, deadlineNanos);
-			}
+
 		}
 
 		private void awaitProcessExit(Process process, List<ProcessHandle> descendants, long deadlineNanos) {
@@ -1099,16 +1120,28 @@ public class ShellSessionManager {
 				return;
 			}
 
-			for (ProcessHandle ph : descendants) {
+			awaitHandlesExit(descendants, deadlineNanos);
+		}
+
+		/**
+		 * Bounded poll of {@link ProcessHandle#isAlive()}. Prefer this over
+		 * {@link ProcessHandle#onExit()}, whose JDK 17 reaper threads are not cancelled
+		 * when {@code get(timeout)} times out.
+		 */
+		private void awaitHandlesExit(List<ProcessHandle> handles, long deadlineNanos) {
+			for (ProcessHandle ph : handles) {
 				if (Thread.currentThread().isInterrupted()) {
 					return;
 				}
-				long remaining = remainingMillis(deadlineNanos);
-				if (remaining <= 0) {
-					break;
-				}
 				try {
-					ph.onExit().get(remaining, TimeUnit.MILLISECONDS);
+					while (ph.isAlive()) {
+						long remaining = remainingMillis(deadlineNanos);
+						if (remaining <= 0) {
+							log.debug("Descendant process {} still alive after destroy wait", ph.pid());
+							break;
+						}
+						Thread.sleep(Math.min(50L, remaining));
+					}
 				}
 				catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
@@ -1188,7 +1221,7 @@ public class ShellSessionManager {
 				if (!command.endsWith("\n")) {
 					stdin.write("\n");
 				}
-				
+
 				// Send marker command based on shell type
 				if (isPowerShell) {
 					// PowerShell only sets $LASTEXITCODE for native programs and scripts. Capture
@@ -1577,7 +1610,7 @@ public class ShellSessionManager {
 		 */
 		private static List<String> getDefaultShellCommand() {
 			String os = System.getProperty("os.name").toLowerCase();
-			
+
 			if (os.contains("windows")) {
 				// Windows: use PowerShell for better compatibility and features
 				return Arrays.asList("powershell.exe");

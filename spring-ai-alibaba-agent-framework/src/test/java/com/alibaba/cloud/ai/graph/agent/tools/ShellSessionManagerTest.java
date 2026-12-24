@@ -665,6 +665,67 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	/**
+	 * Timed-out Unix commands that leave descendants must not install
+	 * {@link ProcessHandle#onExit()} watchers. On JDK 17 those reaper threads keep
+	 * polling after {@code get(timeout)} returns, so repeated timeouts under a
+	 * non-reaping PID 1 can exhaust native threads. Destroy+await must let the
+	 * shell reap children and only use bounded {@code isAlive()} polling.
+	 */
+	@Test
+	@Timeout(value = 60, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void timedOutUnixChildrenDoNotAccumulateProcessReaperThreads() throws Exception {
+		int before = countProcessReaperThreads();
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+
+		for (int i = 0; i < 5; i++) {
+			ShellSessionManager manager = ShellSessionManager.builder()
+					.workspaceRoot(workspace)
+					.commandTimeout(400)
+					.terminationTimeout(1500)
+					.build();
+			RunnableConfig cfg = RunnableConfig.builder()
+					.threadId("unix-reaper-" + i)
+					.build();
+			manager.initialize(cfg);
+			try {
+				ShellSessionManager.CommandResult result = manager.executeCommand(
+						"(sleep 120 &); sleep 120",
+						cfg);
+				assertTrue(result.isTimedOut(), "background+sleep command must time out");
+				assertTrue(result.isSessionRestarted());
+			}
+			finally {
+				manager.cleanup(cfg);
+			}
+		}
+
+		// Allow any short-lived reapers from Process.waitFor to finish.
+		long settleDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+		int after;
+		do {
+			Thread.sleep(100);
+			after = countProcessReaperThreads();
+		}
+		while (after > before && System.nanoTime() < settleDeadline);
+
+		assertTrue(after <= before,
+				() -> "process-reaper threads must not accumulate after timed-out Unix "
+						+ "child destroy (before=" + before + ", after=" + countProcessReaperThreads() + ")");
+	}
+
+	private static int countProcessReaperThreads() {
+		int count = 0;
+		for (Thread thread : Thread.getAllStackTraces().keySet()) {
+			String name = thread.getName();
+			if (name != null && name.startsWith("process reaper")) {
+				count++;
+			}
+		}
+		return count;
+	}
+
 	private static boolean awaitProcessDead(long pid, long timeoutMs) throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
 		while (System.nanoTime() < deadline) {
@@ -1197,7 +1258,7 @@ class ShellSessionManagerTest {
 		List<String> mixedLaunch = ShellSessionManager.resolveWindowsLaunchCommand(mixed);
 		assertNotSame(mixed, mixedLaunch);
 		assertEquals("cmd.exe", mixedLaunch.get(0));
-		assertTrue(mixedLaunch.get(3).contains("chcp 65001"));
+		assertTrue(mixedLaunch.get(4).contains("chcp 65001"));
 	}
 
 	@Test
@@ -1207,7 +1268,7 @@ class ShellSessionManagerTest {
 						Arrays.asList("cmd.exe", "/k", "echo", "powershell")));
 		assertEquals("chcp 65001>nul & powershell.exe -Command -",
 				ShellSessionManager.windowsCmdCommandTail(Arrays.asList(
-						"cmd.exe", "/d", "/c",
+						"cmd.exe", "/d", "/v:off", "/c",
 						"chcp 65001>nul & powershell.exe -Command -")));
 		// Bare & stays unquoted so statementLeadingTokens can split; > triggers quoting.
 		assertEquals("chcp \"65001>nul\" & powershell.exe -Command -",
@@ -1305,7 +1366,7 @@ class ShellSessionManagerTest {
 				ShellSessionManager.quoteWindowsCmdArgument("C:\\dir with space\\"));
 		// cmd expands %VAR% even inside quotes — double each % so a literal path segment
 		// named %USERNAME% survives the /c wrapper.
-		assertEquals("\"C:\\tools\\%%USERNAME%%\\powershell.exe\"",
+		assertEquals("\"C:\\tools\\%__LC_LITERAL_PERCENT__%USERNAME%__LC_LITERAL_PERCENT__%\\powershell.exe\"",
 				ShellSessionManager.quoteWindowsCmdArgument("C:\\tools\\%USERNAME%\\powershell.exe"));
 	}
 
@@ -1329,20 +1390,20 @@ class ShellSessionManagerTest {
 
 		List<String> wrappedShort = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
 				Arrays.asList("powershell.exe", "-NoProfile", "-c", "-"));
-		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/v:off", "/c",
 				"chcp 65001>nul & powershell.exe -NoProfile -c -"), wrappedShort);
-		assertFalse(wrappedShort.get(3).contains("-Command"),
+		assertFalse(wrappedShort.get(4).contains("-Command"),
 				"must not append a second -Command - after an existing -c -");
 
 		List<String> wrappedBare = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
 				List.of("powershell.exe"));
-		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/v:off", "/c",
 				"chcp 65001>nul & powershell.exe -NoLogo -NoProfile -Command -"), wrappedBare);
 
 		List<String> wrappedPercentPath = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
 				List.of("C:\\tools\\%USERNAME%\\powershell.exe"));
-		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
-				"chcp 65001>nul & \"C:\\tools\\%%USERNAME%%\\powershell.exe\" "
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/v:off", "/c",
+				"chcp 65001>nul & \"C:\\tools\\%__LC_LITERAL_PERCENT__%USERNAME%__LC_LITERAL_PERCENT__%\\powershell.exe\" "
 						+ "-NoLogo -NoProfile -Command -"),
 				wrappedPercentPath);
 	}
@@ -1415,6 +1476,45 @@ class ShellSessionManagerTest {
 				.commandTimeout(10000)
 				.build();
 		RunnableConfig cfg = RunnableConfig.builder().threadId("meta-shell-win").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"Write-Output 'META_SHELL_OK'", cfg);
+			assertFalse(result.isTimedOut(),
+					() -> "metachar shell path should launch, output=" + result.getOutput());
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains("META_SHELL_OK"),
+					() -> "expected marker from custom shell, got: " + result.getOutput());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+    @Test
+    void codePageMustPrecedePowerShellAndHaveAnExactValue() {
+        assertFalse(ShellSessionManager.isUtf8CodePageConfigured(List.of("cmd.exe", "/c", "chcp 65001abc & powershell.exe")));
+        assertFalse(ShellSessionManager.isUtf8CodePageConfigured(List.of("cmd.exe", "/c", "powershell.exe & chcp 65001")));
+    }
+@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void literalPercentShellPathLaunchesUnderChcpWrapper() throws Exception {
+		// Path contains cmd statement separator '&' — must stay inside ArgvQuote quotes
+		// so cmd.exe does not split the launch into two statements.
+		Path metaDir = Files.createTempDirectory("shell%USERNAME% ");
+		Path metaShell = metaDir.resolve("powershell.exe");
+		Path systemPowershell = Path.of(System.getenv("SystemRoot"),
+				"System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		Files.copy(systemPowershell, metaShell, StandardCopyOption.REPLACE_EXISTING);
+
+		Path workspace = Files.createTempDirectory("shell_session_meta_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.shellCommand(List.of(metaShell.toString()))
+				.commandTimeout(10000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("percent-shell-win").build();
 		manager.initialize(cfg);
 		try {
 			ShellSessionManager.CommandResult result = manager.executeCommand(
