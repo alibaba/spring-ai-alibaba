@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -427,6 +428,164 @@ public class ShellSessionManager {
 		}
 	}
 
+	/**
+	 * Whether the launch argv denotes a Windows {@code cmd.exe} shell (possibly wrapping
+	 * another program). Detection uses executable <em>tokens</em> only — path segments in
+	 * unrelated arguments such as {@code --rcfile /tmp/cmd-config/bashrc} must not match.
+	 * Package visibility for unit tests.
+	 */
+	static boolean isWindowsShellCommand(List<String> command) {
+		return detectWindowsCmd(command) || detectPowerShell(command);
+	}
+
+	/**
+	 * Whether the launch argv denotes PowerShell ({@code powershell}/{@code pwsh}),
+	 * including when wrapped under {@code cmd.exe /c …}. Package visibility for unit tests.
+	 */
+	static boolean isPowerShellCommand(List<String> command) {
+		return detectPowerShell(command);
+	}
+
+	private static boolean detectWindowsCmd(List<String> command) {
+		return command != null && !command.isEmpty()
+				&& isExecutableNamed(command.get(0), "cmd");
+	}
+
+	private static boolean detectPowerShell(List<String> command) {
+		if (command == null || command.isEmpty()) {
+			return false;
+		}
+		if (isExecutableNamed(command.get(0), "powershell", "pwsh")) {
+			return true;
+		}
+		// Wrapper form produced by resolveLaunchCommand / manual chcp setup:
+		// cmd.exe /c "chcp 65001>nul & powershell.exe …"
+		return detectWindowsCmd(command) && containsExecutableNamed(command, 1, "powershell", "pwsh");
+	}
+
+	/**
+	 * True when {@code token} is a path or bare name whose final path segment equals one of
+	 * {@code names} (case-insensitive, optional {@code .exe} suffix).
+	 */
+	static boolean isExecutableNamed(String token, String... names) {
+		if (token == null || token.isBlank() || names == null || names.length == 0) {
+			return false;
+		}
+		String base = executableBaseName(token);
+		if (base.isEmpty()) {
+			return false;
+		}
+		for (String name : names) {
+			if (name != null && base.equals(name.toLowerCase(Locale.ROOT))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean containsExecutableNamed(List<String> command, int fromIndex, String... names) {
+		for (int i = fromIndex; i < command.size(); i++) {
+			String arg = command.get(i);
+			if (arg == null || arg.isEmpty()) {
+				continue;
+			}
+			// Only statement-leading tokens: `echo powershell` / `dir D:\powershell` must
+			// not count, while `… & powershell.exe` after cmd.exe /c must.
+			for (String token : statementLeadingTokens(arg)) {
+				if (isExecutableNamed(token, names)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * First argv-like token of each statement in a {@code cmd.exe /c} fragment.
+	 * Statements are split on {@code &} and {@code |} outside double quotes so wrapped
+	 * launches such as {@code chcp 65001>nul & "C:\Program Files\…\pwsh.exe"} still
+	 * expose {@code pwsh} while argument basenames are ignored. Package visibility for
+	 * unit tests.
+	 */
+	static List<String> statementLeadingTokens(String fragment) {
+		List<String> leads = new ArrayList<>();
+		if (fragment == null || fragment.isEmpty()) {
+			return leads;
+		}
+		for (String statement : splitCmdStatements(fragment)) {
+			String lead = firstCmdToken(statement);
+			if (lead != null && !lead.isEmpty()) {
+				leads.add(lead);
+			}
+		}
+		return leads;
+	}
+
+	private static List<String> splitCmdStatements(String fragment) {
+		List<String> statements = new ArrayList<>();
+		StringBuilder current = new StringBuilder();
+		boolean inQuotes = false;
+		for (int i = 0; i < fragment.length(); i++) {
+			char c = fragment.charAt(i);
+			if (c == '"') {
+				inQuotes = !inQuotes;
+				current.append(c);
+				continue;
+			}
+			if (!inQuotes && (c == '&' || c == '|')) {
+				statements.add(current.toString());
+				current.setLength(0);
+				continue;
+			}
+			current.append(c);
+		}
+		statements.add(current.toString());
+		return statements;
+	}
+
+	private static String firstCmdToken(String statement) {
+		if (statement == null || statement.isBlank()) {
+			return null;
+		}
+		StringBuilder token = new StringBuilder();
+		boolean inQuotes = false;
+		boolean started = false;
+		for (int i = 0; i < statement.length(); i++) {
+			char c = statement.charAt(i);
+			if (c == '"') {
+				inQuotes = !inQuotes;
+				started = true;
+				continue;
+			}
+			if (!inQuotes && (c == ' ' || c == '\t' || c == '\n' || c == '\r'
+					|| c == '<' || c == '>' || c == ';')) {
+				if (started) {
+					break;
+				}
+				continue;
+			}
+			started = true;
+			token.append(c);
+		}
+		return token.isEmpty() ? null : token.toString();
+	}
+
+	private static String executableBaseName(String token) {
+		String trimmed = token.trim();
+		if (trimmed.length() >= 2
+				&& ((trimmed.charAt(0) == '"' && trimmed.charAt(trimmed.length() - 1) == '"')
+				|| (trimmed.charAt(0) == '\'' && trimmed.charAt(trimmed.length() - 1) == '\''))) {
+			trimmed = trimmed.substring(1, trimmed.length() - 1);
+		}
+		int sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+		String fileName = sep >= 0 ? trimmed.substring(sep + 1) : trimmed;
+		String lower = fileName.toLowerCase(Locale.ROOT);
+		if (lower.endsWith(".exe")) {
+			lower = lower.substring(0, lower.length() - 4);
+		}
+		return lower;
+	}
+
 	public Long getMaxOutputBytes() {
 		return maxOutputBytes;
 	}
@@ -475,11 +634,11 @@ public class ShellSessionManager {
 			this.env = env;
 			this.terminationTimeout = terminationTimeout;
 			this.outputQueue = new LinkedBlockingQueue<>();
-			// Detect shell type across the full command line so wrappers such as
-			// `cmd.exe /c chcp 65001>nul & powershell.exe` still count as PowerShell.
-			String joined = String.join(" ", command).toLowerCase();
-			this.isPowerShell = joined.contains("powershell");
-			this.isWindows = joined.contains("cmd") || isPowerShell;
+			// Detect shell type from executable tokens (argv[0] and wrapped binaries),
+			// not substrings in unrelated arguments — e.g. bash --rcfile /tmp/cmd-config/…
+			// must remain a Unix shell for $? markers, not cmd.exe %ERRORLEVEL%.
+			this.isPowerShell = isPowerShellCommand(command);
+			this.isWindows = isWindowsShellCommand(command);
 		}
 
 		void start() throws IOException {

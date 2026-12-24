@@ -1041,6 +1041,123 @@ class ShellSessionManagerTest {
 		}
 	}
 
+	// ==================== Shell executable-token detection ====================
+	// Detection must use argv executable basenames (and wrapped binaries), not
+	// joined.contains("cmd") — otherwise --rcfile /tmp/cmd-config/… flips Unix → Windows.
+
+	@Test
+	void shellDetectionIgnoresCmdSubstringInArgumentPaths() {
+		List<String> bashWithCmdPath = Arrays.asList(
+				"bash", "--rcfile", "/tmp/cmd-config/bashrc", "-i");
+		assertFalse(ShellSessionManager.isWindowsShellCommand(bashWithCmdPath),
+				"path segment cmd-config must not classify bash as Windows cmd");
+		assertFalse(ShellSessionManager.isPowerShellCommand(bashWithCmdPath));
+
+		List<String> zshWithCmdDir = Arrays.asList(
+				"/bin/zsh", "-c", "source /home/user/cmd/setup.sh");
+		assertFalse(ShellSessionManager.isWindowsShellCommand(zshWithCmdDir));
+	}
+
+	@Test
+	void shellDetectionRecognizesCmdAndPowerShellExecutables() {
+		assertTrue(ShellSessionManager.isWindowsShellCommand(List.of("cmd.exe")));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(List.of("C:\\Windows\\System32\\cmd.exe")));
+		assertFalse(ShellSessionManager.isPowerShellCommand(List.of("cmd.exe")));
+
+		assertTrue(ShellSessionManager.isPowerShellCommand(List.of("powershell.exe")));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(List.of("powershell.exe")));
+		assertTrue(ShellSessionManager.isPowerShellCommand(
+				List.of("C:\\Program Files\\PowerShell\\7\\pwsh.exe")));
+		assertTrue(ShellSessionManager.isPowerShellCommand(List.of("pwsh")));
+	}
+
+	@Test
+	void shellDetectionRecognizesPowerShellWrappedUnderCmd() {
+		List<String> wrapped = Arrays.asList(
+				"cmd.exe",
+				"/c",
+				"chcp 65001>nul & powershell.exe -NoLogo -NoProfile -Command -");
+		assertTrue(ShellSessionManager.isPowerShellCommand(wrapped));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(wrapped));
+
+		List<String> wrappedQuotedPath = Arrays.asList(
+				"cmd.exe",
+				"/c",
+				"chcp 65001>nul & \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command -");
+		assertTrue(ShellSessionManager.isPowerShellCommand(wrappedQuotedPath));
+	}
+
+	@Test
+	void shellDetectionIgnoresPowerShellBasenameInCmdArguments() {
+		// Argument / path basenames must not flip cmd → PowerShell marker logic.
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "echo powershell")));
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "dir D:\\powershell")));
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "type C:\\logs\\pwsh.txt")));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "echo powershell")));
+	}
+
+	@Test
+	void statementLeadingTokensSkipsNonCommandPositions() {
+		assertEquals(List.of("chcp", "powershell.exe"),
+				ShellSessionManager.statementLeadingTokens(
+						"chcp 65001>nul & powershell.exe -NoLogo -Command -"));
+		assertEquals(List.of("chcp", "C:\\Program Files\\PowerShell\\7\\pwsh.exe"),
+				ShellSessionManager.statementLeadingTokens(
+						"chcp 65001>nul & \"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command -"));
+		assertEquals(List.of("echo"),
+				ShellSessionManager.statementLeadingTokens("echo powershell"));
+		assertEquals(List.of("dir"),
+				ShellSessionManager.statementLeadingTokens("dir D:\\powershell"));
+	}
+
+	@Test
+	void isExecutableNamedMatchesBaseNameOnly() {
+		assertTrue(ShellSessionManager.isExecutableNamed("powershell.exe", "powershell"));
+		assertTrue(ShellSessionManager.isExecutableNamed(
+				"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell"));
+		assertTrue(ShellSessionManager.isExecutableNamed("/usr/bin/pwsh", "pwsh"));
+		assertFalse(ShellSessionManager.isExecutableNamed("/tmp/cmd-config/bashrc", "cmd"));
+		assertFalse(ShellSessionManager.isExecutableNamed("cmd-config", "cmd"));
+		assertTrue(ShellSessionManager.isExecutableNamed("cmd", "cmd"));
+		assertTrue(ShellSessionManager.isExecutableNamed("CMD.EXE", "cmd"));
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void bashRcfilePathContainingCmdDoesNotTimeout() throws Exception {
+		// Regression: joined.contains("cmd") misclassified this launch as Windows, so
+		// execute() emitted %ERRORLEVEL% markers that bash printed literally and the
+		// session timed out waiting for a numeric exit code.
+		Path rcDir = Files.createTempDirectory("cmd-config");
+		Path rcfile = rcDir.resolve("bashrc");
+		Files.writeString(rcfile, "# empty rc for shell tool test\n");
+
+		Path workspace = Files.createTempDirectory("shell_session_rcfile_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.shellCommand(Arrays.asList("bash", "--rcfile", rcfile.toString(), "-i"))
+				.commandTimeout(10000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("bash-rcfile-cmd-path").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand("echo RCFILE_OK", cfg);
+			assertFalse(result.isTimedOut(),
+					() -> "bash --rcfile with cmd in path must complete, output=" + result.getOutput());
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains("RCFILE_OK"),
+					() -> "expected echo output, got: " + result.getOutput());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
 	// ==================== Windows cmd launch quoting ====================
 	// resolveLaunchCommand wraps PowerShell under `cmd.exe /c chcp 65001>nul & …`.
 	// A bare String.join breaks paths/args with spaces or cmd metacharacters.
