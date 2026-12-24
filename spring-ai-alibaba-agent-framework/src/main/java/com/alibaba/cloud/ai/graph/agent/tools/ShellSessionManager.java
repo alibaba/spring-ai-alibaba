@@ -356,7 +356,10 @@ public class ShellSessionManager {
 	 * that cmd.exe and {@code CommandLineToArgvW} preserve its boundaries.
 	 * <p>
 	 * Implements the Windows {@code ArgvQuote} rules (escape {@code "} and trailing
-	 * {@code \} sequences) and also quotes when cmd metacharacters are present. Package
+	 * {@code \} sequences) and also quotes when cmd metacharacters are present. In
+	 * addition, each {@code %} is doubled ({@code %%}) because cmd expands
+	 * {@code %VAR%} even inside double quotes — otherwise a literal directory named
+	 * {@code %USERNAME%} would be rewritten before the child process starts. Package
 	 * visibility for unit tests.
 	 *
 	 * @see <a href="https://learn.microsoft.com/en-us/archive/blogs/twistylittlepassagesallalike/everyone-quotes-command-line-arguments-the-wrong-way">
@@ -395,7 +398,13 @@ public class ShellSessionManager {
 			else {
 				appendAsciiBackslashes(out, numBackslashes);
 				numBackslashes = 0;
-				out.append(c);
+				// cmd expands %VAR% inside quotes; %% yields a literal %.
+				if (c == '%') {
+					out.append("%%");
+				}
+				else {
+					out.append(c);
+				}
 			}
 		}
 		// Escape trailing backslashes so the closing quote is a metacharacter, not literal.
@@ -420,6 +429,76 @@ public class ShellSessionManager {
 			sb.append(quoteWindowsCmdArgument(args.get(i)));
 		}
 		return sb.toString();
+	}
+
+	/**
+	 * Wrap a PowerShell argv under {@code cmd.exe /d /c chcp 65001>nul & …} so redirected
+	 * stdin is decoded as UTF-8. Preserves an existing stdin command selector
+	 * ({@code -Command -}, {@code -c -}, or {@code /Command}/{@code /c} forms); otherwise
+	 * appends {@code -NoLogo -NoProfile -Command -}. Package visibility for unit tests.
+	 */
+	static List<String> wrapPowerShellWithUtf8CodePage(List<String> command) {
+		List<String> psArgs = new ArrayList<>(command);
+		if (!hasPowerShellStdinCommandMode(psArgs)) {
+			if (!hasIgnoreCaseFlag(psArgs, "-nologo")) {
+				psArgs.add("-NoLogo");
+			}
+			if (!hasIgnoreCaseFlag(psArgs, "-noprofile")) {
+				psArgs.add("-NoProfile");
+			}
+			psArgs.add("-Command");
+			psArgs.add("-");
+		}
+		// /d skips cmd AutoRun; each argv element must be quoted/escaped — a bare
+		// String.join breaks paths such as C:\Program Files\…\pwsh.exe.
+		// Embedded " in an executable path remains a Windows cmd limitation; normal
+		// Program Files / metacharacter / %literal% paths are covered by ArgvQuote + tests.
+		return Arrays.asList("cmd.exe", "/d", "/c",
+				"chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
+	}
+
+	/**
+	 * True when argv already selects PowerShell stdin command mode: a {@code -Command}/
+	 * {@code -c} (or {@code /}-prefixed) switch whose value is {@code -}. Package
+	 * visibility for unit tests.
+	 */
+	static boolean hasPowerShellStdinCommandMode(List<String> command) {
+		if (command == null) {
+			return false;
+		}
+		for (int i = 0; i < command.size(); i++) {
+			if (isPowerShellCommandSwitch(command.get(i))
+					&& i + 1 < command.size()
+					&& "-".equals(command.get(i + 1))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * PowerShell {@code -Command}/{@code -c} (also {@code /Command}/{@code /c}). Case
+	 * insensitive; does not treat longer names such as {@code -Configuration} as a match.
+	 */
+	private static boolean isPowerShellCommandSwitch(String arg) {
+		if (arg == null || arg.length() < 2) {
+			return false;
+		}
+		char prefix = arg.charAt(0);
+		if (prefix != '-' && prefix != '/') {
+			return false;
+		}
+		String name = arg.substring(1);
+		return name.equalsIgnoreCase("Command") || name.equalsIgnoreCase("c");
+	}
+
+	private static boolean hasIgnoreCaseFlag(List<String> command, String flag) {
+		for (String arg : command) {
+			if (arg != null && arg.equalsIgnoreCase(flag)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void appendAsciiBackslashes(StringBuilder out, int count) {
@@ -863,47 +942,11 @@ public class ShellSessionManager {
 			if (!isPowerShell || !isOsWindows() || isUtf8CodePageConfigured(command)) {
 				return command;
 			}
-			List<String> psArgs = new ArrayList<>(command);
-			if (!hasStdinCommandMode(psArgs)) {
-				if (!hasIgnoreCaseFlag(psArgs, "-nologo")) {
-					psArgs.add("-NoLogo");
-				}
-				if (!hasIgnoreCaseFlag(psArgs, "-noprofile")) {
-					psArgs.add("-NoProfile");
-				}
-				psArgs.add("-Command");
-				psArgs.add("-");
-			}
-			// /d skips cmd AutoRun; each argv element must be quoted/escaped — a bare
-			// String.join breaks paths such as C:\Program Files\…\pwsh.exe.
-			// Embedded " in an executable path remains a Windows cmd limitation; normal
-			// Program Files / metacharacter paths are covered by ArgvQuote + tests.
-			return Arrays.asList("cmd.exe", "/d", "/c",
-					"chcp 65001>nul & " + joinWindowsCmdArguments(psArgs));
+			return wrapPowerShellWithUtf8CodePage(command);
 		}
 
 		private static boolean isOsWindows() {
 			return System.getProperty("os.name", "").toLowerCase().contains("windows");
-		}
-
-		private static boolean hasStdinCommandMode(List<String> command) {
-			for (int i = 0; i < command.size(); i++) {
-				String arg = command.get(i);
-				if (arg != null && arg.equalsIgnoreCase("-Command")
-						&& i + 1 < command.size() && "-".equals(command.get(i + 1))) {
-					return true;
-				}
-			}
-			return false;
-		}
-
-		private static boolean hasIgnoreCaseFlag(List<String> command, String flag) {
-			for (String arg : command) {
-				if (arg != null && arg.equalsIgnoreCase(flag)) {
-					return true;
-				}
-			}
-			return false;
 		}
 
 		boolean restart() {

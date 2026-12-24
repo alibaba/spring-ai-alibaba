@@ -1254,6 +1254,48 @@ class ShellSessionManagerTest {
 		assertEquals("C:\\dir\\", ShellSessionManager.quoteWindowsCmdArgument("C:\\dir\\"));
 		assertEquals("\"C:\\dir with space\\\\\"",
 				ShellSessionManager.quoteWindowsCmdArgument("C:\\dir with space\\"));
+		// cmd expands %VAR% even inside quotes — double each % so a literal path segment
+		// named %USERNAME% survives the /c wrapper.
+		assertEquals("\"C:\\tools\\%%USERNAME%%\\powershell.exe\"",
+				ShellSessionManager.quoteWindowsCmdArgument("C:\\tools\\%USERNAME%\\powershell.exe"));
+	}
+
+	@Test
+	void wrapPowerShellRecognizesStdinCommandAliases() {
+		assertTrue(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("powershell.exe", "-NoProfile", "-c", "-")));
+		assertTrue(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("powershell.exe", "-Command", "-")));
+		assertTrue(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("pwsh", "/c", "-")));
+		assertTrue(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("pwsh", "/Command", "-")));
+		assertFalse(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("powershell.exe", "-NoProfile")));
+		assertFalse(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("powershell.exe", "-Command", "Get-Date")));
+		// -Configuration must not be treated as -c / -Command.
+		assertFalse(ShellSessionManager.hasPowerShellStdinCommandMode(
+				Arrays.asList("powershell.exe", "-Configuration", "-")));
+
+		List<String> wrappedShort = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
+				Arrays.asList("powershell.exe", "-NoProfile", "-c", "-"));
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
+				"chcp 65001>nul & powershell.exe -NoProfile -c -"), wrappedShort);
+		assertFalse(wrappedShort.get(3).contains("-Command"),
+				"must not append a second -Command - after an existing -c -");
+
+		List<String> wrappedBare = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
+				List.of("powershell.exe"));
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
+				"chcp 65001>nul & powershell.exe -NoLogo -NoProfile -Command -"), wrappedBare);
+
+		List<String> wrappedPercentPath = ShellSessionManager.wrapPowerShellWithUtf8CodePage(
+				List.of("C:\\tools\\%USERNAME%\\powershell.exe"));
+		assertEquals(Arrays.asList("cmd.exe", "/d", "/c",
+				"chcp 65001>nul & \"C:\\tools\\%%USERNAME%%\\powershell.exe\" "
+						+ "-NoLogo -NoProfile -Command -"),
+				wrappedPercentPath);
 	}
 
 	@Test
