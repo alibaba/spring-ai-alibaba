@@ -22,8 +22,12 @@ import com.alibaba.cloud.ai.graph.serializer.AgentInstructionMessage;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -32,13 +36,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("AgentTool instruction injection tests")
 class AgentToolInstructionTest {
@@ -46,7 +50,8 @@ class AgentToolInstructionTest {
 	@Test
 	void subAgentReceivesTheInstructionOnceAndRendered() {
 		var model = new CapturingChatModel("done");
-		var child = ReactAgent.builder().name("child_agent").model(model).instruction("You are the child agent.")
+		var child = ReactAgent.builder().name("child_agent").model(model).instruction("You are the <role> agent.")
+				.templateRenderer((template, variables) -> template.replace("<role>", "child"))
 				.saver(new MemorySaver()).build();
 		var parent = RunnableConfig.builder().threadId("parent").build();
 
@@ -54,14 +59,37 @@ class AgentToolInstructionTest {
 				new ToolContext(Map.of(ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY, parent)));
 
 		List<Message> sent = Objects.requireNonNull(model.capturedInstructions(), "the model was never called");
-		List<AgentInstructionMessage> instructions = sent.stream()
-			.filter(AgentInstructionMessage.class::isInstance)
-			.map(AgentInstructionMessage.class::cast)
-			.toList();
+		assertEquals(List.of("hello", "You are the child agent."),
+				userMessages(sent).stream().map(Message::getText).toList());
+	}
 
-		assertEquals(1, instructions.size(), "the sub-agent must receive its instruction exactly once, sent=" + sent);
-		assertTrue(instructions.get(0).isRendered(),
-				"the instruction that reaches the model must be rendered, sent=" + sent);
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void modelReceivesRenderedInstructionsAsUserMessages(boolean streaming) throws Exception {
+		var model = new CapturingChatModel("done");
+		var agent = ReactAgent.builder().name("worker").model(model).instruction("Answer in {language}.").build();
+		var previous = new AgentInstructionMessage("Previous {literal}", Map.of("source", "history"), true);
+		var inputs = Map.<String, Object>of("messages", List.of(previous, new UserMessage("hello")),
+				"language", "French");
+
+		if (streaming) {
+			agent.stream(inputs).blockLast(Duration.ofSeconds(10));
+		}
+		else {
+			agent.call(inputs);
+		}
+
+		var users = userMessages(Objects.requireNonNull(model.capturedInstructions(), "the model was never called"));
+		assertEquals(List.of("Previous {literal}", "hello", "Answer in French."),
+				users.stream().map(Message::getText).toList());
+		assertEquals("history", users.get(0).getMetadata().get("source"));
+	}
+
+	private static List<UserMessage> userMessages(List<Message> sent) {
+		return sent.stream()
+			.filter(message -> message.getMessageType() == MessageType.USER)
+			.map(UserMessage.class::cast)
+			.toList();
 	}
 
 	private static class CapturingChatModel implements ChatModel {
