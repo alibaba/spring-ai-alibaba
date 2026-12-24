@@ -395,6 +395,38 @@ class ShellSessionManagerTest {
 	}
 
 	@Test
+	@Timeout(value = 15, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void cleanupStopsActiveCommandWithoutRestartingTheShell() throws Exception {
+		sessionManager = ShellSessionManager.builder().workspaceRoot(tempDir)
+				.commandTimeout(8000).terminationTimeout(100).build();
+		sessionManager.initialize(config);
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var active = executor.submit(() -> sessionManager.executeCommand(
+					"echo ready >started; sleep 2; echo late >completed", config));
+			awaitCommandStart();
+			sessionManager.cleanup(config);
+			var result = active.get(3, TimeUnit.SECONDS);
+			assertFalse(Files.exists(tempDir.resolve("completed")));
+			assertFalse(result.isSuccess());
+			assertFalse(result.isSessionRestarted());
+			assertFalse(ShellSessionManager.isSessionInRegistry(threadId));
+		}
+		finally {
+			executor.shutdownNow();
+		}
+	}
+
+	private void awaitCommandStart() throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+		while (!Files.exists(tempDir.resolve("started")) && System.nanoTime() < deadline) {
+			Thread.sleep(10);
+		}
+		assertTrue(Files.exists(tempDir.resolve("started")));
+	}
+
+	@Test
 	@Timeout(value = 20, unit = TimeUnit.SECONDS)
 	@DisabledOnOs(OS.WINDOWS)
 	void explicitRestartWaitsForTheRunningCommand() throws Exception {
@@ -406,11 +438,7 @@ class ShellSessionManagerTest {
 		try {
 			var active = executor.submit(() -> sessionManager.executeCommand(
 					"echo ready >started; while [ ! -f release ]; do sleep 0.05; done; echo finished", config));
-			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-			while (!Files.exists(tempDir.resolve("started")) && System.nanoTime() < deadline) {
-				Thread.sleep(10);
-			}
-			assertTrue(Files.exists(tempDir.resolve("started")));
+			awaitCommandStart();
 			var restarting = new CountDownLatch(1);
 			var restart = executor.submit(() -> {
 				restarting.countDown();

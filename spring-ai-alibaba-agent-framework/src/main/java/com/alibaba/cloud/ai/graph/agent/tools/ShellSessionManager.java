@@ -192,7 +192,7 @@ public class ShellSessionManager {
 		}
 
 		if (session != null) {
-			session.stop(terminationTimeout);
+			session.close();
 			config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
 		}
 
@@ -315,7 +315,9 @@ public class ShellSessionManager {
 		// Keep the process and both output readers with the command that owns them.
 		synchronized (session) {
 			log.info("Restarting shell session");
-			session.restart();
+			if (!session.restart()) {
+				throw new IllegalStateException("Shell session has been closed");
+			}
 			for (String command : startupCommands) {
 				session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
 			}
@@ -378,7 +380,9 @@ public class ShellSessionManager {
 		private Process process;
 		private BufferedWriter stdin;
 		private BlockingQueue<OutputLine> outputQueue;
-		private volatile boolean terminated;
+		// Cleanup must be able to stop an active command without taking the execute monitor.
+		private final Object lifecycle = new Object();
+		private volatile boolean closed;
 
 		ShellSession(Path workspace, List<String> command, Map<String, String> env, long terminationTimeout) {
 			this.workspace = workspace;
@@ -400,7 +404,6 @@ public class ShellSessionManager {
 
 			process = pb.start();
 			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
-			terminated = false;
 			// Fresh queue per process generation: reader threads of a previous
 			// process may still offer their EOF markers after a restart, and those
 			// stale markers must not leak into the new session's command output.
@@ -440,21 +443,36 @@ public class ShellSessionManager {
 			}, "shell-stderr-reader").start();
 		}
 
-		void restart() {
-			stop(this.terminationTimeout);
-			try {
-				start();
-			} catch (IOException e) {
-				throw new RuntimeException("Failed to restart shell session", e);
+		boolean restart() {
+			synchronized (lifecycle) {
+				if (closed) {
+					return false;
+				}
+				stopProcess();
+				try {
+					start();
+					return true;
+				}
+				catch (IOException e) {
+					throw new RuntimeException("Failed to restart shell session", e);
+				}
 			}
 		}
 
-		synchronized void stop(long timeoutMs) {
+		void close() {
+			synchronized (lifecycle) {
+				closed = true;
+				stopProcess();
+				// Wake the collector even if a child inherited the shell's output pipe.
+				outputQueue.offer(new OutputLine("stdout", null));
+			}
+		}
+
+		private void stopProcess() {
 			if (process == null || !process.isAlive()) {
 				return;
 			}
 
-			terminated = true;
 			try {
 				stdin.write("exit\n");
 				stdin.flush();
@@ -463,7 +481,7 @@ public class ShellSessionManager {
 			}
 
 			try {
-				if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+				if (!process.waitFor(terminationTimeout, TimeUnit.MILLISECONDS)) {
 					process.destroyForcibly();
 				}
 			} catch (InterruptedException e) {
@@ -479,7 +497,7 @@ public class ShellSessionManager {
 		}
 
 		synchronized CommandResult execute(String command, long timeoutMs, int maxOutputLines, Long maxOutputBytes) {
-			if (process == null || !process.isAlive()) {
+			if (closed || process == null || !process.isAlive()) {
 				throw new IllegalStateException("Shell session is not running");
 			}
 
@@ -536,11 +554,14 @@ public class ShellSessionManager {
 			boolean stderrEnded = false;
 
 			while (true) {
+				if (closed) {
+					exitCode = -1;
+					break;
+				}
 				if (stdoutEnded && !process.isAlive()) {
 					exitCode = process.exitValue();
 					drainRemaining(outputQueue, collector, stderrEnded);
-					restart();
-					sessionRestarted = true;
+					sessionRestarted = restart();
 					break;
 				}
 
@@ -548,8 +569,7 @@ public class ShellSessionManager {
 				if (remaining <= 0) {
 					timedOut = true;
 					log.warn("Command timed out, restarting session");
-					restart();
-					sessionRestarted = true;
+					sessionRestarted = restart();
 					break;
 				}
 
