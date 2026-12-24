@@ -640,21 +640,17 @@ class ShellSessionManagerTest {
 	@DisabledOnOs(OS.WINDOWS)
 	void execRedirectThenFailureDoesNotReportTeardownExitCode() throws Exception {
 		Path workspace = Files.createTempDirectory("shell_session_test_");
-		ShellSessionManager manager = newManager(workspace);
+		ShellSessionManager manager = ShellSessionManager.builder().workspaceRoot(workspace).commandTimeout(500).build();
 		RunnableConfig cfg = RunnableConfig.builder().threadId("test-thread").build();
 		manager.initialize(cfg);
 		try {
-			// `exec >run.log; false` redirects the completion marker into
-			// run.log, so the command outcome is never observed and the shell
-			// stays alive. Tearing the session down must not borrow the
-			// teardown exit status (the marker printf succeeded) and report
-			// exitCode 0 for a failing command: unknown (-1), not success.
+			// The marker is redirected and the shell stays alive. Only the command
+			// deadline can end this wait. Teardown must not supply a success code.
 			ShellSessionManager.CommandResult result = manager
 					.executeCommand("exec >run.log; false", cfg);
 
-			assertFalse(result.isTimedOut(), "exec-redirect command should not time out");
-			assertEquals(-1, result.getExitCode(),
-					"unobserved outcome should be reported as unknown, not the teardown status");
+			assertTrue(result.isTimedOut());
+			assertNull(result.getExitCode());
 			assertFalse(result.isSuccess(), "unobserved outcome must not be reported as success");
 			assertTrue(result.isSessionRestarted(),
 					"session should be reported as restarted after stdout was redirected away");
@@ -662,6 +658,26 @@ class ShellSessionManagerTest {
 			ShellSessionManager.CommandResult next = manager.executeCommand("echo after", cfg);
 			assertEquals("after", next.getOutput());
 			assertEquals(0, next.getExitCode());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 15, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void redirectedCommandKeepsItsFullDeadline(@TempDir Path workspace) throws Exception {
+		ShellSessionManager manager = ShellSessionManager.builder().workspaceRoot(workspace)
+				.commandTimeout(8000).terminationTimeout(100).build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("redirect-deadline").build();
+		manager.initialize(cfg);
+		try {
+			var result = manager.executeCommand("exec >run.log; sleep 2; echo complete >completed; exit 0", cfg);
+			assertFalse(result.isTimedOut());
+			assertEquals(0, result.getExitCode());
+			assertEquals("complete", Files.readString(workspace.resolve("completed")).trim());
+			assertTrue(result.isSessionRestarted());
 		}
 		finally {
 			manager.cleanup(cfg);

@@ -39,7 +39,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -368,21 +367,6 @@ public class ShellSessionManager {
 	private static class ShellSession {
 		private static final Logger log = LoggerFactory.getLogger(ShellSession.class);
 		private static final String DONE_MARKER_PREFIX = "__LC_SHELL_DONE__";
-		/**
-		 * Exit code stop() asks the shell to exit with. Distinctive on purpose:
-		 * when collectOutput() tears down a shell whose command outcome was
-		 * never observed, this code proves the exit was manager-initiated and
-		 * must not be reported as the command's status. A command that exits
-		 * with this very code on its own is reported as unknown (-1) instead,
-		 * never as success.
-		 */
-		private static final int TEARDOWN_EXIT_CODE = 237;
-		/**
-		 * How long to keep collecting stderr after stdout reaches EOF while
-		 * waiting for the shell to exit on its own, before tearing the session
-		 * down. Still capped by the command deadline.
-		 */
-		private static final long SHELL_ENDED_GRACE_MS = 1200;
 
 		private final Path workspace;
 		private final List<String> command;
@@ -455,95 +439,42 @@ public class ShellSessionManager {
 			}, "shell-stderr-reader").start();
 		}
 
-		Integer restart() {
-			return restart(null);
-		}
-
-		/**
-         * Restart, first stopping the current shell. When {@code drain} is given,
-         * output lines the shell still produces while it is being stopped are
-         * handed to it instead of being discarded with this generation's queue.
-         * Returns the exit code observed while stopping, or null when the shell
-         * never exited. A return of {@link #TEARDOWN_EXIT_CODE} means the shell
-         * only exited because stop() told it to, so it says nothing about the
-         * command that was running.
-         */
-		Integer restart(Consumer<OutputLine> drain) {
-			Integer exitCode = stop(this.terminationTimeout, drain);
+		void restart() {
+			stop(this.terminationTimeout);
 			try {
 				start();
-			}
-			catch (IOException e) {
+			} catch (IOException e) {
 				throw new RuntimeException("Failed to restart shell session", e);
 			}
-			return exitCode;
 		}
 
-		Integer stop(long timeoutMs) {
-			return stop(timeoutMs, null);
-		}
-
-		Integer stop(long timeoutMs, Consumer<OutputLine> drain) {
-			if (process == null) {
-				return null;
-			}
-			if (!process.isAlive()) {
-				return process.exitValue();
+		void stop(long timeoutMs) {
+			if (process == null || !process.isAlive()) {
+				return;
 			}
 
 			terminated = true;
 			try {
-				// A distinctive exit code, not a bare `exit`: a bare exit would
-				// report the status of the last command the shell ran (often
-				// the injected completion-marker printf), which callers could
-				// mistake for the outcome of the command being torn down.
-				stdin.write("exit " + TEARDOWN_EXIT_CODE + "\n");
+				stdin.write("exit\n");
 				stdin.flush();
-			}
-			catch (IOException e) {
+			} catch (IOException e) {
 				log.debug("Failed to send exit command", e);
 			}
 
-			BlockingQueue<OutputLine> queue = outputQueue;
-			long stopDeadline = System.currentTimeMillis() + timeoutMs;
 			try {
-				while (process.isAlive()) {
-					long remaining = stopDeadline - System.currentTimeMillis();
-					if (remaining <= 0) {
-						process.destroyForcibly();
-						break;
-					}
-					if (drain == null) {
-						if (process.waitFor(remaining, TimeUnit.MILLISECONDS)) {
-							break;
-						}
-					}
-					else {
-						// Keep consuming this generation's queue while waiting
-						// so stderr written before the shell exits is not lost
-						// when restart() replaces the queue.
-						OutputLine line = queue.poll(Math.min(remaining, 50), TimeUnit.MILLISECONDS);
-						if (line != null) {
-							drain.accept(line);
-						}
-					}
+				if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+					process.destroyForcibly();
 				}
-			}
-			catch (InterruptedException e) {
+			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 				process.destroyForcibly();
 			}
 
 			try {
 				stdin.close();
-			}
-			catch (IOException e) {
+			} catch (IOException e) {
 				log.debug("Failed to close stdin", e);
 			}
-			// The shell may only exit while stop() waits (e.g. a queued
-			// `exit 7` after `exec >run.log` closed stdout): report that
-			// code instead of discarding it. Null when it never exited.
-			return process.isAlive() ? null : process.exitValue();
 		}
 
 		synchronized CommandResult execute(String command, long timeoutMs, int maxOutputLines, Long maxOutputBytes) {
@@ -598,68 +529,26 @@ public class ShellSessionManager {
 			Integer exitCode = null;
 			boolean timedOut = false;
 			boolean sessionRestarted = false;
-			// Set when stdout reaches EOF: no completion marker can arrive on
-			// the captured stdout any more. That does not prove the shell has
-			// ended (`exec >run.log` closes stdout while the shell keeps
-			// running), so stderr keeps being collected for a bounded grace
-			// period, still capped by the command deadline.
-			boolean shellEnded = false;
+			// Redirecting stdout can close the pipe while the command is still running.
+			// Wait for the shell itself to exit or for the original command deadline.
+			boolean stdoutEnded = false;
 			boolean stderrEnded = false;
-			long shellEndedGraceDeadline = Long.MAX_VALUE;
 
 			while (true) {
-				if (shellEnded && !process.isAlive()) {
-					// The shell exited on its own (e.g. the command ran
-					// `exit 4`, or `exec >run.log; sleep 1; exit 7`): its exit
-					// code is the command outcome. Drain stderr the reader may
-					// still be enqueueing, then restart for the next command.
+				if (stdoutEnded && !process.isAlive()) {
 					exitCode = process.exitValue();
-					BlockingQueue<OutputLine> queue = outputQueue;
-					drainRemaining(queue, collector, stderrEnded);
-					log.warn("Shell session ended during command execution, restarting session");
+					drainRemaining(outputQueue, collector, stderrEnded);
 					restart();
 					sessionRestarted = true;
 					break;
 				}
 
-				long remaining = Math.min(deadline, shellEndedGraceDeadline) - System.currentTimeMillis();
+				long remaining = deadline - System.currentTimeMillis();
 				if (remaining <= 0) {
-					if (!shellEnded || deadline <= shellEndedGraceDeadline) {
-						// The command deadline expired while the shell was
-						// still alive. Stdout EOF must not suppress this: the
-						// command may still be running with its stdout
-						// redirected (`exec >run.log; sleep 2`).
-						timedOut = true;
-						log.warn("Command timed out, restarting session");
-						restart();
-						sessionRestarted = true;
-					}
-					else {
-						// Stdout EOF, grace period over, shell still alive: the
-						// command outcome was never observed (its completion
-						// marker went to the redirected stdout). Tear the
-						// session down, draining stderr while waiting, and
-						// only trust an exit code the shell produced on its
-						// own during that wait (e.g. a queued `exit 7`). The
-						// teardown exit code, or no exit at all, means the
-						// outcome is unknown: report -1, never success.
-						BlockingQueue<OutputLine> queue = outputQueue;
-						boolean[] stderrEndedRef = { stderrEnded };
-						Integer stoppedExitCode = restart(line -> {
-							if (line.content == null) {
-								if ("stderr".equals(line.source)) {
-									stderrEndedRef[0] = true;
-								}
-							}
-							else {
-								collector.add(line.source, line.content);
-							}
-						});
-						drainRemaining(queue, collector, stderrEndedRef[0]);
-						exitCode = (stoppedExitCode == null || stoppedExitCode == TEARDOWN_EXIT_CODE)
-								? -1 : stoppedExitCode;
-						sessionRestarted = true;
-					}
+					timedOut = true;
+					log.warn("Command timed out, restarting session");
+					restart();
+					sessionRestarted = true;
 					break;
 				}
 
@@ -667,21 +556,14 @@ public class ShellSessionManager {
 					// Poll in short slices once stdout has ended so shell exit
 					// is noticed promptly even when no stderr is produced.
 					OutputLine outputLine = outputQueue.poll(
-							shellEnded ? Math.min(remaining, 50) : remaining, TimeUnit.MILLISECONDS);
+							stdoutEnded ? Math.min(remaining, 50) : remaining, TimeUnit.MILLISECONDS);
 					if (outputLine == null) {
 						continue;
 					}
 
 					if (outputLine.content == null) {
-						// EOF marker. Stdout EOF means the completion marker
-						// can no longer arrive on the captured stdout: start
-						// the bounded stderr-drain grace period instead of
-						// waiting for the full command timeout. Stderr EOF
-						// alone does not end the command (the marker still
-						// arrives on stdout).
-						if ("stdout".equals(outputLine.source) && !shellEnded) {
-							shellEnded = true;
-							shellEndedGraceDeadline = System.currentTimeMillis() + SHELL_ENDED_GRACE_MS;
+						if ("stdout".equals(outputLine.source)) {
+							stdoutEnded = true;
 						}
 						else if ("stderr".equals(outputLine.source)) {
 							stderrEnded = true;
@@ -740,11 +622,11 @@ public class ShellSessionManager {
 		}
 
 		/**
-         * After the shell process has exited, briefly drain lines its reader
-         * threads may still be enqueueing (stderr diagnostics written just
-         * before exit), stopping at the stderr EOF marker or when the queue
-         * stays empty.
-         */
+		 * After the shell process has exited, briefly drain lines its reader
+		 * threads may still be enqueueing (stderr diagnostics written just
+		 * before exit), stopping at the stderr EOF marker or when the queue
+		 * stays empty.
+		 */
 		private void drainRemaining(BlockingQueue<OutputLine> queue, OutputCollector collector,
 				boolean stderrEnded) {
 			if (stderrEnded) {
@@ -794,8 +676,8 @@ public class ShellSessionManager {
 	}
 
 	/**
-     * Accumulates command output lines with the line/byte truncation limits.
-     */
+	 * Accumulates command output lines with the line/byte truncation limits.
+	 */
 	private static class OutputCollector {
 		private final int maxOutputLines;
 		private final Long maxOutputBytes;
