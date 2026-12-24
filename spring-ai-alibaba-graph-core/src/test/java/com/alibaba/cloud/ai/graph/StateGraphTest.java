@@ -1528,6 +1528,66 @@ public class StateGraphTest {
 	}
 
 	@Test
+	public void testPlainEdgeAfterConditionalEdgesIsRejected() throws GraphStateException {
+		StateGraph workflow = new StateGraph().addNode("a", node_async(state -> Map.of()))
+			.addNode("b", node_async(state -> Map.of()))
+			.addNode("c", node_async(state -> Map.of()))
+			.addEdge(START, "a")
+			.addConditionalEdges("a", edge_async(state -> "x"), Map.of("x", "b"));
+
+		GraphStateException exception = assertThrows(GraphStateException.class, () -> workflow.addEdge("a", "c"));
+
+		assertEquals("conditional edge from 'a' already exist!", exception.getMessage());
+	}
+
+	@Test
+	public void testConditionalEdgesAfterPlainEdgeIsRejected() throws GraphStateException {
+		StateGraph workflow = new StateGraph().addNode("a", node_async(state -> Map.of()))
+			.addNode("b", node_async(state -> Map.of()))
+			.addNode("c", node_async(state -> Map.of()))
+			.addEdge(START, "a")
+			.addEdge("a", "c");
+
+		GraphStateException exception = assertThrows(GraphStateException.class,
+				() -> workflow.addConditionalEdges("a", edge_async(state -> "x"), Map.of("x", "b")));
+
+		assertEquals("conditional edge from 'a' already exist!", exception.getMessage());
+	}
+
+	@Test
+	public void testPlainEdgeAfterParallelConditionalEdgesIsRejected() throws GraphStateException {
+		StateGraph workflow = new StateGraph().addNode("a", node_async(state -> Map.of()))
+			.addNode("b", node_async(state -> Map.of()))
+			.addNode("c", node_async(state -> Map.of()))
+			.addEdge(START, "a")
+			.addParallelConditionalEdges("a",
+					AsyncMultiCommandAction.node_async((state, config) -> new MultiCommand(List.of("x"))),
+					Map.of("x", "b"));
+
+		GraphStateException exception = assertThrows(GraphStateException.class, () -> workflow.addEdge("a", "c"));
+
+		assertEquals("conditional edge from 'a' already exist!", exception.getMessage());
+	}
+
+	@Test
+	public void testParallelPlainEdgesStillCompile() throws GraphStateException {
+		var compiled = new StateGraph().addNode("a", node_async(state -> Map.of()))
+			.addNode("b", node_async(state -> Map.of()))
+			.addNode("c", node_async(state -> Map.of()))
+			.addNode("d", node_async(state -> Map.of()))
+			.addEdge(START, "a")
+			.addEdge("a", "b")
+			.addEdge("a", "c")
+			.addEdge("b", "d")
+			.addEdge("c", "d")
+			.addEdge("d", END)
+			.addParallelJoin("a", "d")
+			.compile();
+
+		assertNotNull(compiled);
+	}
+
+	@Test
 	void testCommandNode_Issue3917() throws Exception {
 		AsyncCommandAction commandAction = (state, config) ->
 				completedFuture(new Command("D",
