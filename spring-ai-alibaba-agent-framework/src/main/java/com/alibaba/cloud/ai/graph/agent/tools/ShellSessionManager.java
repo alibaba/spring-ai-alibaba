@@ -312,12 +312,13 @@ public class ShellSessionManager {
 					"Cannot restart a session that does not exist.");
 		}
 
-		log.info("Restarting shell session");
-		session.restart();
-
-		// Re-run startup commands
-		for (String command : startupCommands) {
-			session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
+		// Keep the process and both output readers with the command that owns them.
+		synchronized (session) {
+			log.info("Restarting shell session");
+			session.restart();
+			for (String command : startupCommands) {
+				session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
+			}
 		}
 	}
 
@@ -448,7 +449,7 @@ public class ShellSessionManager {
 			}
 		}
 
-		void stop(long timeoutMs) {
+		synchronized void stop(long timeoutMs) {
 			if (process == null || !process.isAlive()) {
 				return;
 			}

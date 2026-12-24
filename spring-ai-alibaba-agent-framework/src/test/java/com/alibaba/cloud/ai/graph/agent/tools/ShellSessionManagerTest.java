@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -391,6 +392,44 @@ class ShellSessionManagerTest {
 				.workspaceRoot(workspace)
 				.commandTimeout(10000)
 				.build();
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void explicitRestartWaitsForTheRunningCommand() throws Exception {
+		sessionManager = ShellSessionManager.builder().workspaceRoot(tempDir)
+				.commandTimeout(8000).terminationTimeout(100).build();
+		sessionManager.initialize(config);
+		var executor = Executors.newFixedThreadPool(2);
+		var release = tempDir.resolve("release");
+		try {
+			var active = executor.submit(() -> sessionManager.executeCommand(
+					"echo ready >started; while [ ! -f release ]; do sleep 0.05; done; echo finished", config));
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+			while (!Files.exists(tempDir.resolve("started")) && System.nanoTime() < deadline) {
+				Thread.sleep(10);
+			}
+			assertTrue(Files.exists(tempDir.resolve("started")));
+			var restarting = new CountDownLatch(1);
+			var restart = executor.submit(() -> {
+				restarting.countDown();
+				sessionManager.restartSession(config);
+			});
+			assertTrue(restarting.await(1, TimeUnit.SECONDS));
+			assertThrows(TimeoutException.class, () -> restart.get(500, TimeUnit.MILLISECONDS));
+			Files.writeString(release, "continue");
+			var result = active.get(3, TimeUnit.SECONDS);
+			assertEquals("finished", result.getOutput());
+			assertEquals(0, result.getExitCode());
+			assertFalse(result.isSessionRestarted());
+			restart.get(3, TimeUnit.SECONDS);
+			assertEquals("fresh", sessionManager.executeCommand("echo fresh", config).getOutput());
+		}
+		finally {
+			Files.writeString(release, "continue");
+			executor.shutdownNow();
+		}
 	}
 
 	@Test
