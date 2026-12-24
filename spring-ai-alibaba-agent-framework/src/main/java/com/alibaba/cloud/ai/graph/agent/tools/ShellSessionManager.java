@@ -543,11 +543,15 @@ public class ShellSessionManager {
 
 			try {
 				if (!process.waitFor(terminationTimeout, TimeUnit.MILLISECONDS)) {
-					process.destroyForcibly();
+					// On Windows, PowerShell is launched under a cmd.exe wrapper
+					// (chcp 65001). Process.destroyForcibly() only terminates that
+					// wrapper and leaves the busy PowerShell child running; kill the
+					// whole tree so restart/cleanup cannot orphan timed-out work.
+					destroyProcessTree(process);
 				}
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
-				process.destroyForcibly();
+				destroyProcessTree(process);
 			}
 
 			try {
@@ -555,6 +559,72 @@ public class ShellSessionManager {
 			} catch (IOException e) {
 				log.debug("Failed to close stdin", e);
 			}
+		}
+
+		/**
+		 * Forcibly destroy {@code process} and all of its descendants, then wait
+		 * (bounded by {@link #terminationTimeout}) for them to exit.
+		 * <p>
+		 * Descendants are destroyed deepest-first so intermediate parents are not
+		 * removed before their children can be targeted. This matters on Windows
+		 * where killing a process does not terminate its children, and where
+		 * {@code TerminateProcess} is asynchronous — without an await,
+		 * {@link #restart()} can return while timed-out PowerShell work is still alive.
+		 */
+		private void destroyProcessTree(Process process) {
+			List<ProcessHandle> descendants = List.of();
+			try {
+				descendants = process.toHandle().descendants().toList();
+				for (int i = descendants.size() - 1; i >= 0; i--) {
+					try {
+						descendants.get(i).destroyForcibly();
+					}
+					catch (Exception e) {
+						log.debug("Failed to destroy descendant process {}", descendants.get(i).pid(), e);
+					}
+				}
+			}
+			catch (Exception e) {
+				log.debug("Failed to enumerate process descendants", e);
+			}
+			process.destroyForcibly();
+
+			long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(terminationTimeout, 1L));
+			try {
+				long remaining = remainingMillis(deadlineNanos);
+				if (remaining > 0 && !process.waitFor(remaining, TimeUnit.MILLISECONDS)) {
+					log.debug("Shell process did not exit within {} ms after forced destroy",
+							terminationTimeout);
+				}
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return;
+			}
+
+			for (ProcessHandle ph : descendants) {
+				if (Thread.currentThread().isInterrupted()) {
+					return;
+				}
+				long remaining = remainingMillis(deadlineNanos);
+				if (remaining <= 0) {
+					break;
+				}
+				try {
+					ph.onExit().get(remaining, TimeUnit.MILLISECONDS);
+				}
+				catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return;
+				}
+				catch (Exception e) {
+					log.debug("Descendant process {} did not confirm exit after destroy", ph.pid(), e);
+				}
+			}
+		}
+
+		private static long remainingMillis(long deadlineNanos) {
+			return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
 		}
 
 		synchronized CommandResult execute(String command, long timeoutMs, int maxOutputLines, Long maxOutputBytes) {

@@ -619,6 +619,82 @@ class ShellSessionManagerTest {
 	}
 
 	@Test
+	@Timeout(value = 30, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void timeoutDestroysPowerShellChildUnderCmdWrapper() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_test_");
+		// Allow PowerShell/cmd-wrapper startup enough time to create the marker, then
+		// force destroyForcibly: the busy child under cmd.exe /c chcp 65001 must die
+		// with the wrapper so restart cannot orphan timed-out work.
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(2500)
+				.terminationTimeout(2000)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("test-ps-tree-kill").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"Set-Content -Path started -Value ready; "
+							+ "Set-Content -Path shellpid -Value $PID; "
+							+ "1..300 | ForEach-Object { Add-Content -Path heartbeat -Value $_; "
+							+ "Start-Sleep -Milliseconds 100 }",
+					cfg);
+
+			assertTrue(result.isTimedOut(), "long-running PowerShell command must time out");
+			assertTrue(Files.exists(workspace.resolve("started")),
+					"command should have started before the deadline");
+			assertTrue(result.isSessionRestarted());
+
+			long timedOutShellPid = Long.parseLong(
+					Files.readString(workspace.resolve("shellpid")).trim());
+			assertTrue(awaitProcessDead(timedOutShellPid, 3000),
+					"timed-out PowerShell PID must exit after process-tree destroy");
+			assertHeartbeatStable(workspace.resolve("heartbeat"), 1200);
+
+			ShellSessionManager.CommandResult next = manager.executeCommand("Write-Output 'ok'", cfg);
+			assertFalse(next.isTimedOut());
+			assertEquals("ok", next.getOutput());
+			assertEquals(0, next.getExitCode());
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	private static boolean awaitProcessDead(long pid, long timeoutMs) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+		while (System.nanoTime() < deadline) {
+			if (ProcessHandle.of(pid).map(ph -> !ph.isAlive()).orElse(true)) {
+				return true;
+			}
+			Thread.sleep(50);
+		}
+		return ProcessHandle.of(pid).map(ph -> !ph.isAlive()).orElse(true);
+	}
+
+	private static void assertHeartbeatStable(Path heartbeat, long windowMs) throws Exception {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(windowMs);
+		long last = Files.exists(heartbeat) ? Files.size(heartbeat) : 0L;
+		long stableSince = System.nanoTime();
+		final long stableForMs = 300;
+		while (System.nanoTime() < deadline) {
+			Thread.sleep(50);
+			long size = Files.exists(heartbeat) ? Files.size(heartbeat) : 0L;
+			if (size != last) {
+				last = size;
+				stableSince = System.nanoTime();
+				continue;
+			}
+			if (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stableSince) >= stableForMs) {
+				return;
+			}
+		}
+		assertEquals(last, Files.exists(heartbeat) ? Files.size(heartbeat) : 0L,
+				"heartbeat must stop growing after the timed-out PowerShell is destroyed");
+	}
+
+	@Test
 	@Timeout(value = 20, unit = TimeUnit.SECONDS)
 	@DisabledOnOs(OS.WINDOWS)
 	void exitCommandReturnsPromptlyWithOutputExitCodeAndRestartedSession() throws Exception {
