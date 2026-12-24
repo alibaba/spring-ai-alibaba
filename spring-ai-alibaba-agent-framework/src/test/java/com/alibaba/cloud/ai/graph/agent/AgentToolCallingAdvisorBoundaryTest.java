@@ -825,6 +825,19 @@ class AgentToolCallingAdvisorBoundaryTest {
 	}
 
 	@Test
+	void synthesizesFinalAnswerAfterUsingTheLastAllowedToolCall() throws Exception {
+		var tools = new BoundaryTools();
+		var hook = ToolCallLimitHook.builder().runLimit(1).threadLimit(1)
+				.exitBehavior(ToolCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("limit-final").model(new ToolCallThenFinalChatModel())
+				.tools(ToolCallbacks.from(tools)).hooks(List.of(hook)).saver(new MemorySaver()).build();
+		var config = RunnableConfig.builder().threadId("limit-final").addMetadata("_stream_", false).build();
+
+		assertEquals("final response", agent.call("use the tool", config).getText());
+		assertEquals(1, tools.agentToolNodeExecutions.get());
+	}
+
+	@Test
 	void resetsTheRunLimitForANewTurnWithTheSameConfig() throws Exception {
 		var tools = new BoundaryTools();
 		var hook = ToolCallLimitHook.builder().runLimit(2).build();
@@ -832,9 +845,9 @@ class AgentToolCallingAdvisorBoundaryTest {
 				.tools(ToolCallbacks.from(tools)).hooks(List.of(hook)).saver(new MemorySaver()).build();
 		var config = RunnableConfig.builder().threadId("run-reset").addMetadata("_stream_", false).build();
 
-		assertTrue(agent.call("first batch", config).getText().contains("run limit (2/2)"));
+		assertTrue(agent.call("first batch", config).getText().contains("run limit (4/2)"));
 		assertEquals(2, tools.agentToolNodeExecutions.get());
-		assertTrue(agent.call("second batch", config).getText().contains("run limit (2/2)"));
+		assertTrue(agent.call("second batch", config).getText().contains("run limit (4/2)"));
 		assertEquals(4, tools.agentToolNodeExecutions.get());
 	}
 
