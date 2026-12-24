@@ -492,6 +492,46 @@ class ModelRetryInterceptorTest {
 		}, "backoffMultiplier 必须 >= 1.0");
 	}
 
+	@Test
+	void testRetryOnRetryableCauseWithNullMessage() {
+		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
+				.maxAttempts(3)
+				.initialDelay(0)
+				.build();
+
+		AtomicInteger attemptCount = new AtomicInteger(0);
+		ModelCallHandler handler = request -> {
+			if (attemptCount.incrementAndGet() < 3) {
+				throw new RuntimeException((String) null, new java.net.SocketTimeoutException());
+			}
+			return ModelResponse.of(new AssistantMessage("Success"));
+		};
+
+		ModelResponse response = interceptor.interceptModel(ModelRequest.builder().build(), handler);
+
+		assertEquals(3, attemptCount.get());
+		assertEquals("Success", ((AssistantMessage) response.getMessage()).getText());
+	}
+
+	@Test
+	void testNoRetryOnNonRetryableExceptionWithNullMessage() {
+		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
+				.maxAttempts(3)
+				.initialDelay(0)
+				.build();
+
+		AtomicInteger attemptCount = new AtomicInteger(0);
+		ModelCallHandler handler = request -> {
+			attemptCount.incrementAndGet();
+			throw new RuntimeException();
+		};
+
+		assertThrows(RuntimeException.class, () -> {
+			interceptor.interceptModel(ModelRequest.builder().build(), handler);
+		});
+		assertEquals(1, attemptCount.get());
+	}
+
 	private ChatResponse chatResponse(String text) {
 		return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
 	}
