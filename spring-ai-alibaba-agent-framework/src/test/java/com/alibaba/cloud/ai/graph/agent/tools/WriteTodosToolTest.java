@@ -15,10 +15,15 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools;
 
+import com.alibaba.cloud.ai.graph.agent.interceptor.todolist.TodoListInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.todolist.TodoListInterceptor.Todo;
 import com.alibaba.cloud.ai.graph.agent.interceptor.todolist.TodoListInterceptor.TodoStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.model.ToolContext;
 
 import java.util.ArrayList;
@@ -26,11 +31,13 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants.AGENT_STATE_FOR_UPDATE_CONTEXT_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -163,6 +170,34 @@ class WriteTodosToolTest {
 		assertEquals(3, response.todoCount());
 		assertEquals(todos, extraState.get("todos"));
 		assertEquals(3, todos.size());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "en-US", "tr-TR" })
+	@ResourceLock(Resources.LOCALE)
+	void acceptsMixedCaseStatusFromToolJsonRegardlessOfLocale(String languageTag) {
+		Locale previous = Locale.getDefault();
+		Locale previousDisplay = Locale.getDefault(Locale.Category.DISPLAY);
+		Locale previousFormat = Locale.getDefault(Locale.Category.FORMAT);
+		try {
+			Locale.setDefault(Locale.forLanguageTag(languageTag));
+			var extraState = new HashMap<String, Object>();
+			var context = new ToolContext(Map.of(AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, extraState));
+			var callback = TodoListInterceptor.builder().build().getTools().get(0);
+
+			callback.call("""
+					{"todos":[{"content":"Run tests","status":"in_Progress"}]}
+					""", context);
+
+			var todos = assertInstanceOf(List.class, extraState.get("todos"));
+			assertEquals(1, todos.size());
+			assertEquals(TodoStatus.IN_PROGRESS, assertInstanceOf(Todo.class, todos.get(0)).getStatus());
+		}
+		finally {
+			Locale.setDefault(previous);
+			Locale.setDefault(Locale.Category.DISPLAY, previousDisplay);
+			Locale.setDefault(Locale.Category.FORMAT, previousFormat);
+		}
 	}
 
 	@Test

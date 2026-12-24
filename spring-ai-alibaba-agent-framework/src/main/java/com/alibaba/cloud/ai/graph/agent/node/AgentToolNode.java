@@ -48,7 +48,8 @@ import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCancelledException;
 import com.alibaba.cloud.ai.graph.agent.tool.ToolStateCollector;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
-import com.alibaba.cloud.ai.graph.state.RemoveByHash;
+import com.alibaba.cloud.ai.graph.state.RemoveByValue;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -283,15 +285,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * Sequential execution of tool calls (original behavior).
 	 *
 	 * <p>
-	 * Each tool gets its own isolated state update map. This prevents a subsequent tool's
-	 * timeout from clearing state updates from previously successful tools. The isolation
-	 * is achieved by:
-	 * <ol>
-	 * <li>Creating a new {@code ConcurrentHashMap} for each tool execution</li>
-	 * <li>Immediately merging successful updates into {@code mergedUpdates}</li>
-	 * <li>If a tool times out, only its isolated map is cleared (line 549), not the
-	 * already-merged data</li>
-	 * </ol>
+	 * Each tool contributes its successful updates before the next tool runs.
 	 * </p>
 	 *
 	 * <p>
@@ -322,13 +316,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 		Map<String, ToolOutcome> outcomes = new LinkedHashMap<>();
 
 		for (var dispatch : toolCalls) {
-			// Each tool gets its own isolated update map
-			// If this tool times out, clear() only affects this map, not mergedUpdates
 			Map<String, Object> toolSpecificUpdate = new ConcurrentHashMap<>();
 			var outcome = executeToolCallWithInterceptors(dispatch, state, config, toolSpecificUpdate,
-					false, execution, null, -1);
+					null, execution, null, -1);
 			outcomes.put(dispatch.key(), outcome);
-			// Merge immediately - subsequent timeout clear() won't affect already-merged data
 			mergedUpdates.putAll(toolSpecificUpdate);
 		}
 
@@ -339,8 +330,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * Parallel execution of tool calls with concurrency limiting.
 	 *
 	 * <p>
-	 * Each tool receives a separate state snapshot. Tools write state updates through
-	 * the {@code extraStateFromToolCall} map.
+	 * Each tool receives a separate state snapshot. Only successful calls contribute
+	 * updates to the collector.
 	 * </p>
 	 *
 	 * <h3>State Merge Semantics</h3>
@@ -398,6 +389,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 		List<CompletableFuture<Void>> futures = IntStream.range(0, toolCalls.size()).mapToObj(index -> {
 			var dispatch = toolCalls.get(index);
 			var toolCall = dispatch.call();
+			var events = new ParallelToolEvents();
 			Map<String, Object> toolSpecificUpdate = stateCollector.createToolUpdateMap(index);
 			Executor dispatchExecutor = AgentTool.isAgentTool(execution.resolve().apply(toolCall.name()))
 					? Schedulers.boundedElastic()::schedule : executor;
@@ -412,7 +404,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 						}
 						var response = executeToolCallWithInterceptors(dispatch,
 								state.snapShot().orElseThrow(), config,
-								toolSpecificUpdate, true, execution, cancellationTokens, index);
+								toolSpecificUpdate, events, execution, cancellationTokens, index);
 						// CAS: only set if still null (not already timed out)
 						orderedResponses.compareAndSet(index, null, response);
 					}
@@ -429,13 +421,18 @@ public class AgentToolNode implements NodeActionWithConfig {
 				}
 			}, dispatchExecutor)
 				.orTimeout(toolExecutionTimeout.toMillis(), TimeUnit.MILLISECONDS)
-				.exceptionally(ex -> {
+				.handle((ignored, ex) -> {
+					if (ex == null) {
+						return events.finish();
+					}
 					// CAS: only set error if still null (tool hasn't completed successfully)
 					Throwable cause = ex instanceof CompletionException ? ex.getCause() : ex;
 					ToolCallResponse errorResponse = ToolCallResponse.error(toolCall.id(), toolCall.name(),
 							extractErrorMessage(cause));
 					if (orderedResponses.compareAndSet(index, null, ToolOutcome.completed(errorResponse))) {
+						failures.add(ex);
 						if (cause instanceof TimeoutException) {
+							var terminal = events.stop(RunEvent.Type.TOOL_FAILED, errorResponse.getResult());
 							stateCollector.discardToolUpdateMap(index);
 							// Cancel the tool's cancellation token to notify it to stop gracefully
 							DefaultCancellationToken token = cancellationTokens.get(index);
@@ -444,13 +441,17 @@ public class AgentToolNode implements NodeActionWithConfig {
 								logger.debug("Cancelled tool {} at index {} due to outer timeout",
 										toolCall.name(), index);
 							}
+							return terminal;
 						}
-						failures.add(ex);
 					}
-					return null;
+					return events.finish();
 				});
 			execution.cancellation().onCancel(() -> task.cancel(true));
-			return task;
+			return task.whenComplete((ignored, error) -> {
+				if (task.isCancelled()) {
+					events.stop(RunEvent.Type.TOOL_CANCELLED, null);
+				}
+			}).thenCompose(Function.identity());
 		}).toList();
 
 		// Wait for all tools to complete
@@ -526,6 +527,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 		}
 		if (settled == null || responses.size() != existing.size()) {
 			var metadata = settled == null ? new HashMap<String, Object>() : new HashMap<>(settled.getMetadata());
+			if (settled == null && !pending.isEmpty()) {
+				// A previous turn can have identical results, including the provider's call IDs.
+				metadata.put(MessageIdStrategy.MESSAGE_ID, UUID.randomUUID().toString());
+			}
 			if (pending.isEmpty() && Boolean.TRUE.equals(returnDirect)) {
 				metadata.put(FINISH_REASON_METADATA_KEY, FINISH_REASON);
 			}
@@ -533,7 +538,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			var response = ToolResponseMessage.builder().results(orderedResponses)
 					.metadata(metadata).build();
 			if (settled != null || !pending.isEmpty()) {
-				updates.put("messages", settled == null ? response : List.of(response, RemoveByHash.of(settled)));
+				updates.put("messages", settled == null ? response : List.of(response, RemoveByValue.of(settled)));
 			}
 			else {
 				updates.putIfAbsent("messages", response);
@@ -559,8 +564,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param state the current state
 	 * @param config the runtime configuration
 	 * @param extraStateFromToolCall map to collect state updates from tool execution
-	 * @param inParallelExecution true if called from parallel execution context, false
-	 * for sequential
+	 * @param parallelEvents coordinates attempt events with the outer timeout, null for sequential calls
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution (may be null)
 	 * @param toolIndex the index of this tool in the parallel execution (used as key in
@@ -568,7 +572,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolOutcome executeToolCallWithInterceptors(ToolDispatch dispatch, OverAllState state,
-			RunnableConfig config, Map<String, Object> extraStateFromToolCall, boolean inParallelExecution,
+			RunnableConfig config, Map<String, Object> extraStateFromToolCall, ParallelToolEvents parallelEvents,
 			ToolExecution execution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex) {
 
 		var toolCall = dispatch.call();
@@ -588,8 +592,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 			}
 		}
 
-		// Create base handler that actually executes the tool
+		// A timed-out callback can keep writing even after an interceptor starts a retry.
+		var successfulUpdates = new AtomicReference<Map<String, Object>>(Map.of());
 		ToolCallHandler baseHandler = req -> {
+			successfulUpdates.set(Map.of());
 			execution.cancellation().throwIfCancelled();
 			if (pauseSignal.get() != null) {
 				throw pauseSignal.get();
@@ -641,6 +647,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 				toolContextMap.put(AgentTool.CONTINUATION_CONTEXT_KEY, continuation);
 			}
 
+			Map<String, Object> attemptUpdates = new ConcurrentHashMap<>();
 			// Handle tools that need state injection:
 			// - StateAwareToolCallback (including AsyncToolCallback)
 			// - FunctionToolCallback
@@ -648,7 +655,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			if (toolCallback instanceof StateAwareToolCallback || toolCallback instanceof FunctionToolCallback<?, ?>
 					|| toolCallback instanceof MethodToolCallback) {
 				toolContextMap.putAll(Map.of(AGENT_STATE_CONTEXT_KEY, state, AGENT_CONFIG_CONTEXT_KEY, config,
-						AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, extraStateFromToolCall));
+						AGENT_STATE_FOR_UPDATE_CONTEXT_KEY, attemptUpdates));
 				toolContextMap.put(AGENT_TOOL_CALL_ID_CONTEXT_KEY, dispatch.key());
 			}
 
@@ -658,34 +665,39 @@ public class AgentToolNode implements NodeActionWithConfig {
 			var toolEvents = new ToolEvents(scope, req, dispatch.index());
 			if (scope != null) {
 				toolContextMap.put(AGENT_CONFIG_CONTEXT_KEY, scopedConfig);
-				toolEvents.emit(RunEvent.Type.TOOL_STARTED, scope.options().includeToolArguments() ? req.getArguments() : null);
+				if (parallelEvents == null) {
+					toolEvents.start();
+				}
+				else if (!parallelEvents.start(toolEvents)) {
+					throw new ToolCancelledException("Tool dispatch stopped before callback invocation");
+				}
 			}
 			try {
-				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig, extraStateFromToolCall,
-						inParallelExecution, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
+				var response = executeToolByType(toolCallback, req, toolContextMap, scopedConfig,
+						parallelEvents != null, cancellationTokens, toolIndex, execution.cancellation(), toolEvents);
 				boolean cancelled = execution.cancellation().isCancelled() || Thread.currentThread().isInterrupted();
 				boolean failed = response.isError() || toolEvents.failure != null;
-				if (failed || cancelled) {
-					extraStateFromToolCall.clear();
-				}
-				toolEvents.emit(cancelled ? RunEvent.Type.TOOL_CANCELLED
+				toolEvents.terminal(cancelled ? RunEvent.Type.TOOL_CANCELLED
 						: failed ? RunEvent.Type.TOOL_FAILED : RunEvent.Type.TOOL_COMPLETED,
 						cancelled ? null : toolEvents.failure == null ? response.getResult() : toolEvents.failure);
+				if (!failed && !cancelled) {
+					successfulUpdates.set(attemptUpdates);
+				}
 				return response;
 			}
 			catch (AgentTool.Interrupted interrupted) {
 				pause.set(AgentToolContinuations.PausedCall.from(interrupted, req.getToolName(), req.getArguments()));
 				pauseSignal.set(interrupted);
-				toolEvents.emit(RunEvent.Type.TOOL_PAUSED, interrupted.interruption().interruptionId().orElse(null));
+				toolEvents.terminal(RunEvent.Type.TOOL_PAUSED, interrupted.interruption().interruptionId().orElse(null));
 				throw interrupted;
 			}
 			catch (RuntimeException error) {
-				toolEvents.emit(RunEvent.Type.TOOL_FAILED, RunEventContext.failure(error));
+				toolEvents.terminal(RunEvent.Type.TOOL_FAILED, RunEventContext.failure(error));
 				throw error;
 			}
 			finally {
-				if (scope != null) {
-					scope.close();
+				if (scope != null && parallelEvents == null) {
+					toolEvents.finish();
 				}
 			}
 		};
@@ -703,8 +715,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 							.arguments(saved.arguments()).build())
 					: chainedHandler.call(request);
 			if (pause.get() == null) {
-				if (response.isError()) {
-					extraStateFromToolCall.clear();
+				if (!response.isError()) {
+					extraStateFromToolCall.putAll(successfulUpdates.get());
 				}
 				return ToolOutcome.completed(response);
 			}
@@ -714,7 +726,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 				throw ex;
 			}
 		}
-		extraStateFromToolCall.clear();
 		return new ToolOutcome(null, pause.get());
 	}
 
@@ -775,7 +786,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates
 	 * @param inParallelExecution true if called from parallel execution context
 	 * @return the tool call response
 	 */
@@ -786,7 +796,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates
 	 * @param inParallelExecution true if called from parallel execution context
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution
@@ -794,12 +803,12 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolCallResponse executeToolByType(ToolCallback toolCallback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
-			boolean inParallelExecution, Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
+			Map<String, Object> toolContextMap, RunnableConfig config, boolean inParallelExecution,
+			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex,
 			CancellationToken cancellation, ToolEvents events) {
 
 		if (toolCallback instanceof AsyncToolCallback async) {
-			return executeAsyncTool(async, request, toolContextMap, config, extraStateFromToolCall, cancellationTokens,
+			return executeAsyncTool(async, request, toolContextMap, config, cancellationTokens,
 					toolIndex, cancellation, events);
 		}
 		else if (wrapSyncToolsAsAsync && !inParallelExecution) {
@@ -810,7 +819,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			Executor executor = getToolExecutor(config);
 			AsyncToolCallback wrappedAsync = AsyncToolCallbackAdapter.wrapIfNeeded(toolCallback, executor,
 					toolExecutionTimeout);
-			return executeAsyncTool(wrappedAsync, request, toolContextMap, config, extraStateFromToolCall,
+			return executeAsyncTool(wrappedAsync, request, toolContextMap, config,
 					cancellationTokens, toolIndex, cancellation, events);
 		}
 		else {
@@ -837,7 +846,6 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
-	 * @param extraStateFromToolCall map to collect state updates from tool execution
 	 * @param cancellationTokens optional map to store cancellation tokens for parallel
 	 * execution (may be null)
 	 * @param toolIndex the index of this tool in the parallel execution (used as key in
@@ -845,7 +853,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * @return the tool call response
 	 */
 	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config, Map<String, Object> extraStateFromToolCall,
+			Map<String, Object> toolContextMap, RunnableConfig config,
 			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex, CancellationToken cancellation,
 			ToolEvents events) {
 
@@ -901,13 +909,11 @@ public class AgentToolNode implements NodeActionWithConfig {
 				throw interrupted;
 			}
 
-			// Clear state updates on timeout to prevent stale data from being merged
 			if (cause instanceof TimeoutException) {
 				// Cancel the token to notify the tool to stop gracefully
 				if (cancellationToken != null) {
 					cancellationToken.cancel();
 				}
-				extraStateFromToolCall.clear();
 				logger.warn("Async tool {} timed out, discarding any state updates", request.getToolName());
 				return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), extractErrorMessage(cause));
 			}
@@ -1063,12 +1069,65 @@ public class AgentToolNode implements NodeActionWithConfig {
 			AgentToolContinuations continuations, CancellationToken cancellation) {
 	}
 
+	// An interceptor may retry or keep processing a result until the outer timeout wins.
+	// Publish the previous attempt before a retry, but settle the last one with the dispatch.
+	private static final class ParallelToolEvents {
+
+		private CompletableFuture<ToolEvents> current;
+		private boolean stopped;
+
+		private boolean start(ToolEvents attempt) {
+			// A retry follows a completed handler invocation. Its terminal subscriber
+			// may cancel the dispatch before we register the next attempt.
+			finish();
+			var started = new CompletableFuture<ToolEvents>();
+			synchronized (this) {
+				if (stopped) {
+					attempt.scope.close();
+					return false;
+				}
+				current = started;
+			}
+			try {
+				attempt.start();
+			}
+			finally {
+				started.complete(attempt);
+			}
+			synchronized (this) {
+				return current == started;
+			}
+		}
+
+		// Delivery can synchronously cancel other dispatches. Never publish or wait
+		// under this monitor, including when TOOL_STARTED is still being delivered.
+		private synchronized CompletableFuture<ToolEvents> detach(boolean stop) {
+			stopped |= stop;
+			var attempt = current;
+			current = null;
+			return attempt;
+		}
+
+		private CompletableFuture<Void> stop(RunEvent.Type type, Object value) {
+			var attempt = detach(true);
+			return attempt == null ? CompletableFuture.completedFuture(null)
+					: attempt.thenAccept(events -> events.finish(type, value));
+		}
+
+		private CompletableFuture<Void> finish() {
+			var attempt = detach(false);
+			return attempt == null ? CompletableFuture.completedFuture(null) : attempt.thenAccept(ToolEvents::finish);
+		}
+	}
+
 	private static final class ToolEvents {
 
 		private final RunEventContext scope;
 		private final ToolCallRequest request;
 		private final int index;
 		private RunEvent.Failure failure;
+		private RunEvent.Type terminalType;
+		private Object terminalValue;
 
 		private ToolEvents(RunEventContext scope, ToolCallRequest request, int index) {
 			this.scope = scope;
@@ -1076,10 +1135,25 @@ public class AgentToolNode implements NodeActionWithConfig {
 			this.index = index;
 		}
 
-		private void emit(RunEvent.Type type, Object value) {
-			if (scope != null) {
+		private void start() {
+			var arguments = scope.options().includeToolArguments() ? request.getArguments() : null;
+			scope.emit(RunEvent.Type.TOOL_STARTED, payload(arguments));
+		}
+
+		private void terminal(RunEvent.Type type, Object value) {
+			terminalType = type;
+			terminalValue = value;
+		}
+
+		private void finish() {
+			finish(terminalType, terminalValue);
+		}
+
+		private void finish(RunEvent.Type type, Object value) {
+			if (type != null) {
 				scope.emit(type, payload(value));
 			}
+			scope.close();
 		}
 
 		private Mono<Void> delta(Object value) {

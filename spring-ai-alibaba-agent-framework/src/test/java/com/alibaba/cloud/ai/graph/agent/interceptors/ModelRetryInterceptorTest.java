@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.interceptors;
 
+import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
@@ -34,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -272,6 +275,50 @@ class ModelRetryInterceptorTest {
 				() -> responseFlux.collectList().block(Duration.ofSeconds(2)));
 		assertEquals(1, attemptCount.get(), "不可重试的流式异常应该只尝试一次");
 		assertTrue(exception.getMessage().contains("non-retryable exception"));
+	}
+
+	@Test
+	void testStreamingRetryPreservesContextWindowFailureFromRetryDispatch() {
+		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
+				.maxAttempts(3)
+				.initialDelay(0)
+				.retryableExceptionPredicate(error -> true)
+				.build();
+		ContextWindowExceededException overflow = new ContextWindowExceededException(1200, 1000, null);
+		AtomicInteger attempts = new AtomicInteger();
+		ModelCallHandler handler = request -> {
+			if (attempts.incrementAndGet() == 1) {
+				return ModelResponse.of(Flux.error(new RuntimeException("I/O error before the first chunk")));
+			}
+			throw overflow;
+		};
+
+		ModelResponse response = interceptor.interceptModel(ModelRequest.builder().build(), handler);
+		@SuppressWarnings("unchecked")
+		Flux<ChatResponse> responseFlux = (Flux<ChatResponse>) response.getMessage();
+
+		ContextWindowExceededException actual = assertThrows(ContextWindowExceededException.class,
+				() -> responseFlux.collectList().block(Duration.ofSeconds(2)));
+		assertSame(overflow, actual);
+		assertEquals(2, attempts.get());
+	}
+
+	@Test
+	void wrappedCallLimitBypassesTheRetryPredicate() {
+		var limit = new ModelCallLimitExceededException(1, 1, null, 1);
+		var wrapped = new IllegalStateException("model request failed", limit);
+		var retry = ModelRetryInterceptor.builder().initialDelay(0).retryableExceptionPredicate(error -> {
+			throw new AssertionError("Exhausted budgets must bypass the retry predicate");
+		}).build();
+		var request = ModelRequest.builder().build();
+
+		assertSame(limit, assertThrows(ModelCallLimitExceededException.class, () -> retry.interceptModel(request, r -> {
+			throw wrapped;
+		})));
+		var response = retry.interceptModel(request, r -> ModelResponse.of(Flux.error(wrapped)));
+		var chunks = assertInstanceOf(Flux.class, response.getMessage());
+		assertSame(limit, assertThrows(ModelCallLimitExceededException.class,
+				() -> chunks.blockLast(Duration.ofSeconds(2))));
 	}
 
 	@Test

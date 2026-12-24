@@ -110,11 +110,11 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 	private final String eventAgentName;
 
 	/**
-	 * Creates a new instance of {@code RunnableConfig} as a copy of the provided
-	 * {@code config}.
+	 * Creates a configuration with the given execution context.
 	 * @param builder The configuration builder.
+	 * @param context The context for this run or its event scope.
 	 */
-	private RunnableConfig(Builder builder) {
+	private RunnableConfig(Builder builder, ConcurrentMap<String, Object> context) {
 		this.threadId = builder.threadId;
 		this.checkPointId = builder.checkPointId;
 		this.nextNode = builder.nextNode;
@@ -122,7 +122,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		this.metadata = ofNullable(builder.metadata()).map(HashMap::new).orElse(null);
 		this.interruptedNodes = new ConcurrentHashMap<>();
 		this.store = builder.store;
-		this.context = builder.context;
+		this.context = context;
 		this.eventContext = builder.eventContext;
 		this.eventAgentName = builder.eventAgentName;
 	}
@@ -137,9 +137,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 	/** Attaches an event scope to this action's existing execution context. */
 	public RunnableConfig withEventContext(RunEventContext events) {
-		var builder = builder(this);
-		builder.context = context;
-		return builder.eventContext(events).build();
+		return new RunnableConfig(builder(this).eventContext(events), context);
 	}
 
 	/**
@@ -425,7 +423,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 
 		private Store store;
 
-		private ConcurrentMap<String, Object> context;
+		private final ConcurrentMap<String, Object> context;
 
 		private RunEventContext eventContext;
 
@@ -626,7 +624,7 @@ public final class RunnableConfig implements HasMetadata<RunnableConfig.Builder>
 		 * @return the configured {@code RunnableConfig} object
 		 */
 		public RunnableConfig build() {
-			return new RunnableConfig(this);
+			return new RunnableConfig(this, new ConcurrentHashMap<>(context));
 		}
 
 	}

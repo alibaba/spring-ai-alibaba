@@ -49,6 +49,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
 import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
@@ -264,6 +265,68 @@ class AgentToolCallingAdvisorBoundaryTest {
 		assertEquals(1, parentTools.agentToolNodeExecutions.get());
 		assertEquals(2, parentCalls.get());
 		assertTrue(parent.getPendingInterruption(run).isEmpty());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void resumingAgentToolPreservesIdenticalResultsFromEarlierCalls(boolean parallel, @TempDir Path directory)
+			throws Exception {
+		var childTools = new BoundaryTools();
+		var parentTools = new BoundaryTools();
+		var childModel = new ScriptedToolModel(List.of(List.of(toolCall("review", "boundary_tool"))));
+		var sibling = toolCall("sibling", "boundary_tool");
+		var worker = new AssistantMessage.ToolCall("worker-call", "function", "worker", "{\"input\":\"review\"}");
+		var parentModel = new ScriptedToolModel(List.of(List.of(sibling), List.of(worker, sibling)));
+		var run = RunnableConfig.builder().threadId("repeated-sibling").build();
+		var parent = directAgentToolParent(directory, parallel, childModel, parentModel, childTools, parentTools);
+		var pause = assertInstanceOf(InterruptionMetadata.class, parent.invokeAndGetOutput("start", run).orElseThrow());
+		assertEquals(2, parentTools.agentToolNodeExecutions.get());
+
+		parent = directAgentToolParent(directory, parallel, childModel, parentModel, childTools, parentTools);
+		var saved = parent.getCurrentState(run).state().<List<?>>value("messages").orElseThrow();
+		var partial = assertInstanceOf(ToolResponseMessage.class, saved.get(4));
+		assertEquals(toolResults(parentModel, 1), partial.getResults());
+		var resumed = parent.invokeAndGetOutput(Map.of(), approve(run, pause)).orElseThrow();
+		var history = resumed.state().<List<?>>value("messages").orElseThrow();
+		var prompt = parentModel.prompts.get(2).getInstructions();
+		assertEquals(5, prompt.size());
+		assertEquals(prompt, history.subList(0, history.size() - 1));
+		assertEquals(saved.subList(0, 4), prompt.subList(0, 4));
+		assertEquals(List.of(worker, sibling), assertInstanceOf(AssistantMessage.class, prompt.get(3)).getToolCalls());
+		var complete = assertInstanceOf(ToolResponseMessage.class, prompt.get(4));
+		assertEquals(List.of("worker-call", "sibling"), complete.getResults().stream().map(ToolResultPart::id).toList());
+		assertEquals(partial.getMetadata().get(MessageIdStrategy.MESSAGE_ID),
+				complete.getMetadata().get(MessageIdStrategy.MESSAGE_ID));
+		assertEquals(2, parentTools.agentToolNodeExecutions.get());
+		assertEquals(1, childTools.agentToolNodeExecutions.get());
+	}
+
+	@Test
+	void resumingMixedReviewPreservesThePreviousHumanResponse() throws Exception {
+		var tools = new BoundaryTools();
+		var human = toolCall("human", "boundary_tool");
+		var model = new ScriptedToolModel(List.of(List.of(human),
+				List.of(toolCall("approved", "boundary_tool"), human)));
+		var policy = ToolConfig.builder().allowedDecisions(FeedbackResult.RESPONDED, FeedbackResult.APPROVED).build();
+		var approval = HumanInTheLoopHook.builder().approvalOn("boundary_tool", policy).build();
+		var agent = ReactAgent.builder().name("review-history").model(model).tools(ToolCallbacks.from(tools))
+				.hooks(approval).saver(new MemorySaver()).build();
+		var config = RunnableConfig.builder().threadId("review-history").build();
+		var initial = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("start", config).orElseThrow());
+		var answer = ToolFeedback.builder(initial.toolFeedbacks().get(0)).type("respond").response("done").build();
+		var batch = assertInstanceOf(InterruptionMetadata.class,
+				agent.invokeAndGetOutput("", review(config, initial, answer)).orElseThrow());
+		var calls = batch.toolFeedbacks();
+		agent.invokeAndGetOutput("", review(config, batch,
+				ToolFeedback.builder(calls.get(0)).result(FeedbackResult.APPROVED).build(),
+				ToolFeedback.builder(calls.get(1)).type("respond").response("done").build())).orElseThrow();
+
+		var messages = model.prompts.get(2).getInstructions();
+		assertEquals(5, messages.size());
+		assertEquals(toolResults(model, 1), assertInstanceOf(ToolResponseMessage.class, messages.get(2)).getResults());
+		assertEquals(List.of("approved", "human"), toolResults(model, 2).stream().map(ToolResultPart::id).toList());
+		assertEquals(1, tools.agentToolNodeExecutions.get());
 	}
 
 	private static RunnableConfig approve(RunnableConfig run, InterruptionMetadata interruption) {
