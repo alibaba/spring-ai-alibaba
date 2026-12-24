@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -403,7 +404,9 @@ public class ShellSessionManager {
 			pb.redirectErrorStream(false); // Keep stderr separate for better error tracking
 
 			process = pb.start();
-			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
+			// Use UTF-8 explicitly so shell I/O is consistent with GrepSearchTool /
+			// LocalFilesystemBackend and correct on Windows (often GBK default).
+			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
 			// Fresh queue per process generation: reader threads of a previous
 			// process may still offer their EOF markers after a restart, and those
 			// stale markers must not leak into the new session's command output.
@@ -416,7 +419,8 @@ public class ShellSessionManager {
 
 			// Start stdout reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getInputStream()))) {
+				try (BufferedReader reader = new BufferedReader(
+						new InputStreamReader(currentProcess.getInputStream(), StandardCharsets.UTF_8))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stdout", line));
@@ -430,7 +434,8 @@ public class ShellSessionManager {
 
 			// Start stderr reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getErrorStream()))) {
+				try (BufferedReader reader = new BufferedReader(
+						new InputStreamReader(currentProcess.getErrorStream(), StandardCharsets.UTF_8))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
 						queue.offer(new OutputLine("stderr", line));

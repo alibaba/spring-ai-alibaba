@@ -803,4 +803,60 @@ class ShellSessionManagerTest {
 			manager.cleanup(cfg);
 		}
 	}
+
+	// ==================== UTF-8 subprocess I/O (#5304) ====================
+	// ShellSession must decode/encode process streams with UTF-8, not Charset.defaultCharset().
+	// Commands below emit raw UTF-8 bytes for "你好世界" using ASCII-only shell syntax so the
+	// test does not depend on the shell's own script encoding.
+
+	private static final String UTF8_HELLO_WORLD = "你好世界";
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void utf8SubprocessOutputIsDecodedCorrectlyOnUnix() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_utf8_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-unix").build();
+		manager.initialize(cfg);
+		try {
+			// UTF-8 bytes for 你好世界: E4 BD A0 E5 A5 BD E4 B8 96 E7 95 8C
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"printf '\\xe4\\xbd\\xa0\\xe5\\xa5\\xbd\\xe4\\xb8\\x96\\xe7\\x95\\x8c\\n'", cfg);
+
+			assertFalse(result.isTimedOut(), "command should not time out");
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains(UTF8_HELLO_WORLD),
+					() -> "expected UTF-8 text in output, got: " + result.getOutput()
+							+ " (defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void utf8SubprocessOutputIsDecodedCorrectlyOnWindows() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_utf8_");
+		ShellSessionManager manager = newManager(workspace);
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-win").build();
+		manager.initialize(cfg);
+		try {
+			// Write raw UTF-8 bytes to the process stdout handle (bypasses PowerShell string encoding).
+			String command = "$b=[byte[]](0xE4,0xBD,0xA0,0xE5,0xA5,0xBD,0xE4,0xB8,0x96,0xE7,0x95,0x8C,0x0A); "
+					+ "[Console]::OpenStandardOutput().Write($b,0,$b.Length)";
+			ShellSessionManager.CommandResult result = manager.executeCommand(command, cfg);
+
+			assertFalse(result.isTimedOut(), "command should not time out");
+			assertEquals(0, result.getExitCode());
+			assertTrue(result.getOutput().contains(UTF8_HELLO_WORLD),
+					() -> "expected UTF-8 text in output, got: " + result.getOutput()
+							+ " (defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
 }
