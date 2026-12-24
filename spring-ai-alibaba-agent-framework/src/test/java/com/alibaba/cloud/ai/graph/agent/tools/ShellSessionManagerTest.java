@@ -1152,6 +1152,55 @@ class ShellSessionManagerTest {
 	}
 
 	@Test
+	void shellDetectionHonorsCaretEscapedCmdStatementSeparators() {
+		// cmd interprets ^& / ^| as literal data when the /c|/k line is first parsed —
+		// not as statement boundaries. Mis-splitting flips cmd → PowerShell and sends
+		// the wrong execute() completion marker / UTF-8 wrap.
+		List<String> caretAmpCmd = Arrays.asList("cmd.exe", "/k", "echo ^&powershell");
+		List<String> caretPipeCmd = Arrays.asList("cmd.exe", "/c", "echo ^|powershell");
+		assertFalse(ShellSessionManager.isPowerShellCommand(caretAmpCmd));
+		assertFalse(ShellSessionManager.isPowerShellCommand(caretPipeCmd));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(caretAmpCmd));
+		assertEquals(List.of("echo"),
+				ShellSessionManager.statementLeadingTokens("echo ^&powershell"));
+		assertEquals(List.of("echo"),
+				ShellSessionManager.statementLeadingTokens("echo ^|pwsh"));
+		// P2 cascade: wrong classification would wrap under chcp+PS and emit PS markers.
+		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(caretAmpCmd));
+		assertSame(caretAmpCmd, ShellSessionManager.resolveWindowsLaunchCommand(caretAmpCmd));
+		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(caretPipeCmd));
+		assertSame(caretPipeCmd, ShellSessionManager.resolveWindowsLaunchCommand(caretPipeCmd));
+
+		// Odd-length caret chain: ^^^& → first ^^ yields literal ^, then ^& escapes &.
+		assertEquals(List.of("echo"),
+				ShellSessionManager.statementLeadingTokens("echo ^^^&powershell"));
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/k", "echo ^^^&powershell")));
+		assertFalse(ShellSessionManager.usesPowerShellCompletionMarker(Arrays.asList(
+				"cmd.exe", "/k", "echo ^^^&powershell")));
+
+		// Real separator after an escaped caret still starts a new statement:
+		// ^^ escapes to a literal ^, leaving & as the boundary.
+		assertTrue(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "echo ^^& powershell.exe -Command -")));
+		assertEquals(List.of("echo", "powershell.exe"),
+				ShellSessionManager.statementLeadingTokens("echo ^^& powershell.exe -Command -"));
+
+		// Unescaped & after a caret-escaped fragment still wraps PowerShell correctly.
+		List<String> mixed = Arrays.asList(
+				"cmd.exe", "/c", "echo ^&literal & powershell.exe -Command -");
+		assertTrue(ShellSessionManager.isPowerShellCommand(mixed));
+		assertEquals(List.of("echo", "powershell.exe"),
+				ShellSessionManager.statementLeadingTokens(
+						"echo ^&literal & powershell.exe -Command -"));
+		assertTrue(ShellSessionManager.usesPowerShellCompletionMarker(mixed));
+		List<String> mixedLaunch = ShellSessionManager.resolveWindowsLaunchCommand(mixed);
+		assertNotSame(mixed, mixedLaunch);
+		assertEquals("cmd.exe", mixedLaunch.get(0));
+		assertTrue(mixedLaunch.get(3).contains("chcp 65001"));
+	}
+
+	@Test
 	void windowsCmdCommandTailJoinsAfterCommandSwitch() {
 		assertEquals("echo powershell",
 				ShellSessionManager.windowsCmdCommandTail(

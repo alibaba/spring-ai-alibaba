@@ -607,6 +607,28 @@ public class ShellSessionManager {
 		return detectPowerShell(command);
 	}
 
+	/**
+	 * Windows launch argv after the optional UTF-8 PowerShell {@code chcp 65001} wrap.
+	 * Mirrors {@link ShellSession#resolveLaunchCommand()} when the host OS is Windows —
+	 * non-PowerShell argv (including caret-escaped cmd tails) is returned unchanged so
+	 * {@code execute()} keeps {@code %ERRORLEVEL%} markers. Package visibility for unit tests.
+	 */
+	static List<String> resolveWindowsLaunchCommand(List<String> command) {
+		if (!isPowerShellCommand(command) || isUtf8CodePageConfigured(command)) {
+			return command;
+		}
+		return wrapPowerShellWithUtf8CodePage(command);
+	}
+
+	/**
+	 * Whether {@code execute()} would emit PowerShell completion syntax for this launch
+	 * argv ({@code Write-Output} / {@code $LASTEXITCODE}) rather than {@code %ERRORLEVEL%}
+	 * or Unix {@code $?}. Package visibility for unit tests.
+	 */
+	static boolean usesPowerShellCompletionMarker(List<String> command) {
+		return isPowerShellCommand(command);
+	}
+
 	private static boolean detectWindowsCmd(List<String> command) {
 		return command != null && !command.isEmpty()
 				&& isExecutableNamed(command.get(0), "cmd");
@@ -733,10 +755,11 @@ public class ShellSessionManager {
 
 	/**
 	 * First argv-like token of each statement in a {@code cmd.exe /c} fragment.
-	 * Statements are split on {@code &} and {@code |} outside double quotes so wrapped
-	 * launches such as {@code chcp 65001>nul & "C:\Program Files\…\pwsh.exe"} still
-	 * expose {@code pwsh} while argument basenames are ignored. Package visibility for
-	 * unit tests.
+	 * Statements are split on unescaped {@code &} and {@code |} outside double quotes so
+	 * wrapped launches such as {@code chcp 65001>nul & "C:\Program Files\…\pwsh.exe"}
+	 * still expose {@code pwsh} while argument basenames are ignored. Caret escapes
+	 * ({@code ^&}, {@code ^|}) stay inside the current statement — cmd interprets
+	 * {@code ^} when first called. Package visibility for unit tests.
 	 */
 	static List<String> statementLeadingTokens(String fragment) {
 		List<String> leads = new ArrayList<>();
@@ -752,6 +775,12 @@ public class ShellSessionManager {
 		return leads;
 	}
 
+	/**
+	 * Split a {@code cmd.exe /c}|{@code /k} fragment on statement separators.
+	 * Outside double quotes, {@code &} and {@code |} start a new statement unless
+	 * escaped by a preceding {@code ^}. A doubled caret ({@code ^^}) escapes the caret
+	 * itself, so {@code ^^&} still separates statements.
+	 */
 	private static List<String> splitCmdStatements(String fragment) {
 		List<String> statements = new ArrayList<>();
 		StringBuilder current = new StringBuilder();
@@ -761,6 +790,12 @@ public class ShellSessionManager {
 			if (c == '"') {
 				inQuotes = !inQuotes;
 				current.append(c);
+				continue;
+			}
+			// cmd.exe: ^ escapes the next character when the /c|/k tail is first parsed.
+			if (!inQuotes && c == '^' && i + 1 < fragment.length()) {
+				current.append(c);
+				current.append(fragment.charAt(++i));
 				continue;
 			}
 			if (!inQuotes && (c == '&' || c == '|')) {
@@ -939,10 +974,10 @@ public class ShellSessionManager {
 		 * (including {@code chcp 65001}) so this wrapper is skipped.
 		 */
 		private List<String> resolveLaunchCommand() {
-			if (!isPowerShell || !isOsWindows() || isUtf8CodePageConfigured(command)) {
+			if (!isOsWindows()) {
 				return command;
 			}
-			return wrapPowerShellWithUtf8CodePage(command);
+			return resolveWindowsLaunchCommand(command);
 		}
 
 		private static boolean isOsWindows() {
