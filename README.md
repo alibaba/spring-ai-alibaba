@@ -1,6 +1,6 @@
 # Agent Runtime
 
-[English](README.en.md) · [3.0 文档](docs/README.md) · [快速体验](#快速体验) · [核心架构](#核心架构) · [源码导航](#目录导航)
+[English](README.en.md) · [3.0 文档](docs/README.md) · [快速体验](#快速体验) · [核心架构](#核心架构) · [RocketMQ 部署](#rocketmq-部署架构) · [源码导航](#目录导航)
 
 **Agent Runtime 是为不同 Agent 开发框架和 Harness 提供持久执行能力的运行时。** 应用只需提交一次请求。用户可以关闭客户端，Agent 可以释放等待中的执行资源，服务升级也可以替换执行实例。回来时，用户看到的仍是同一个任务和它已经完成的工作。
 
@@ -120,11 +120,29 @@ App Server 可以把 Runtime、内嵌 Worker 与 Web Chat 放在一起。独立�
 ![Gateway 分流、签名委托、云端执行与状态存储](docs/assets/cloud-zh.svg)
 
 - **发布与授权。** Control Plane 通过 RocketMQ 下发版本、配置和授权变更。Agent Service 在创建会话时绑定已发布的版本，并异步回传会话摘要。发布新版后，已有会话沿用原版本，权限变更仍然生效。
-- **任务派发。** 云端 Pi 和 Hands 直接订阅 [RocketMQ](cloud-agents/docs/cloud-rocketmq.md)。普通 Topic 分配 Turn，LiteTopic 按实例投递控制信号、按执行 ID 传递工具命令与结果。外部 Worker 使用 HTTP 长轮询，本地内嵌 Worker 在进程内等待通知。三条路径都按 `agentrt.v1` 认领和提交，由 Runtime 校验租约。
 - **会话与执行。** Gateway 把 `/v1/sessions` 及其子路径直接转给 Agent Service。它校验用户权限，向 Runtime 提交任务并转发事件。只要授权有效、配置齐备，控制面暂时离线时已有会话仍可继续执行。
 - **个人与团队协作。** 各个客户端共用平台提供的身份、跨会话记忆和工具。团队成员可在同一会话分工、审批或追踪子任务。满足条件的私有会话还可以分别选择 Pi 推理和文件工具的执行位置。会话历史与任务状态始终由云端保存。
 
 [自部署指南](cloud-agents/deploy/README.md) · [平台 API](cloud-agents/docs/api-reference.md) · [授权与故障边界](cloud-agents/docs/durable-reconstruction.md) · [个人与团队协作](docs/managed-clients.md)
+
+## RocketMQ 部署架构
+
+Cloud Agents 可以按推理和工具负载分别扩容 Pi Worker 和 Hands Worker。**新任务由空闲且匹配的 Pi 实例认领，暂停或取消指令则需要送到正在执行该任务的实例。** Runtime 内置[派发模块](docs/zh/runtime/dispatch.md)，通过 RocketMQ 实现这两种投递方式，无需单独部署 Dispatch 服务。
+
+![Runtime 内置派发，Pi 与 Hands 通过 RocketMQ 收发消息，通过 HTTP 认领任务](docs/assets/dispatch-zh.svg)
+
+| 消息路径 | Topic 后缀 | 路由方式 |
+| --- | --- | --- |
+| Runtime → Pi | `turn-ready` | 普通 Topic。空闲实例竞争接收通知，携带 `dispatchId` 向 Runtime 认领 Turn |
+| Runtime → 当前 Pi 实例 | `turn-owner` | 按实例 ID 订阅 LiteTopic，接收追加指令、暂停或取消信号 |
+| Runtime → Hands | `hands-commands`、`hands-controls` | 以 `executionId` 作为 LiteTopic 标识，关联同一次工具执行的命令和取消请求 |
+| Hands → Runtime | `hands-updates` | 以同一 `executionId` 回传进度和结果，Runtime 收到完成回执后唤醒原 Turn |
+
+**执行权由 Runtime 管理。** Runtime 和 Pi 通过 Node.js SDK 直连 RocketMQ，Hands 使用 Java SDK。Pi 通过 HTTP 向 Runtime 认领、续租和提交执行状态。Hands 通过 HTTP 认领工具调用，启动前向 Agent Service 核验授权。Hands 将工具回执加密后通过 RocketMQ 回传，超过 1 MiB 的回执通过 HTTP 提交。客户端通过 Gateway 提交请求和订阅 SSE。
+
+**故障后从已提交的状态继续。** Runtime 在同一个 PostgreSQL 事务中保存任务状态和待发记录。Broker 恢复后可以补发通知。若 Pi 实例退出，租约到期后由兼容实例接管。工具回执不明时，先按原执行 ID 查证，避免重复执行有副作用的操作。
+
+[Compose 配置](cloud-agents/deploy/runtime.yaml)已启用 `AGENTRT_DISPATCH=rocketmq`。部署时选择支持 LiteTopic 的 RocketMQ，为同一套 Runtime、Pi 和 Hands 配置相同的 MQ 命名空间。详见[部署指南](cloud-agents/deploy/README.md#云端任务派发)和 [Topic 与消费组配置](cloud-agents/docs/cloud-rocketmq.md)。
 
 ## 客户端与 SDK
 

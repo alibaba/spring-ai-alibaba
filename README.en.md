@@ -1,6 +1,6 @@
 # Agent Runtime
 
-[中文](README.md) · [Documentation](docs/README.md) · [Quickstart](docs/en/quick-start.md) · [Choose an SDK](docs/en/choose.md)
+[中文](README.md) · [Documentation](docs/README.md) · [Quickstart](docs/en/quick-start.md) · [RocketMQ deployment](#rocketmq-deployment-architecture) · [Choose an SDK](docs/en/choose.md)
 
 **Agent Runtime gives agent frameworks and harnesses durable execution.** A request becomes a **Turn** once accepted. Close a browser, restart a worker or wait for human approval. Clients can still find the same Turn, and a compatible worker can continue from the last committed step.
 
@@ -63,9 +63,28 @@ Run a local function in the Agent Worker, connect an existing job service throug
 
 - **[App Server](docs/en/runtime/app-server.md)** runs an embedded TypeScript or Pi worker, supervises a child process, or leaves execution to a separately deployed worker. Use `agentrt server` to connect a real model.
 - **[Shared Runtime](docs/en/runtime/deployment.md)** uses PostgreSQL and independently scalable workers. Integrate [Spring AI](docs/en/runtime/spring-ai.md), [AgentScope Java](docs/en/runtime/agentscope.md), [Pi](docs/en/runtime/pi.md) or [Codex](docs/en/runtime/codex.md). Delegating a task from an outer CLI covers that task only.
-- **[Cloud Agents](cloud-agents/README.md)** hosts published agents with a managed Pi fleet. Gateway routes administration to Control Plane and session traffic to Agent Service. Runtime coordinates Pi and Hands through [RocketMQ and authenticated claims](docs/en/runtime/dispatch.md).
+- **[Cloud Agents](cloud-agents/README.md)** hosts published agents with a managed Pi fleet. Gateway routes administration to Control Plane and session traffic to Agent Service.
 
 ![Cloud Agents routing, authorization and workers](docs/assets/cloud.svg)
+
+## RocketMQ deployment architecture
+
+In a replicated Cloud Agents deployment, **any eligible Pi Worker with a free slot can take a new Turn. Controls for an active Turn must reach its current owner.** Runtime’s [built-in dispatcher](docs/en/runtime/dispatch.md) uses RocketMQ for both delivery patterns and for tool receipts. Scale Pi Workers and Hands Workers independently as demand for inference and tools changes.
+
+![Runtime dispatches through RocketMQ while Pi and Hands claim work over HTTP](docs/assets/dispatch.svg)
+
+| Message path | Topic suffix | Routing |
+| --- | --- | --- |
+| Runtime → Pi | `turn-ready` | Idle replicas compete on a shared Topic, then claim the Turn from Runtime with the `dispatchId` |
+| Runtime → current Pi instance | `turn-owner` | Each instance subscribes to its own LiteTopic by instance ID for steering, pause and cancellation |
+| Runtime → Hands | `hands-commands` and `hands-controls` | Hands correlates commands and cancellations using `executionId` as the LiteTopic key |
+| Hands → Runtime | `hands-updates` | Hands reports progress and results under the same `executionId`. Completion wakes the original Turn |
+
+**Runtime grants execution rights.** Runtime and Pi connect directly to RocketMQ with the Node.js SDK. Hands uses the Java SDK. Pi uses HTTP to claim Turns, renew leases and commit execution state. Hands claims tool calls over HTTP and checks authorization with Agent Service before starting a tool. Hands sends encrypted receipts through RocketMQ and uses HTTP for receipts larger than 1 MiB. Clients submit requests and subscribe to SSE through Gateway.
+
+**Recovery starts from committed state.** Runtime saves task state and pending dispatches in one PostgreSQL transaction. It can resend notifications after a broker outage. If a Pi instance exits, a compatible replica can take over once the lease expires. When a tool receipt is missing, check the original execution ID before retrying an operation with side effects.
+
+The [Compose configuration](cloud-agents/deploy/runtime.yaml) enables `AGENTRT_DISPATCH=rocketmq`. Use a RocketMQ installation with LiteTopic support and the same MQ namespace for Runtime, Pi and Hands within a deployment. See the [deployment guide](cloud-agents/deploy/README.en.md#cloud-dispatch) and [Topics and consumer groups](cloud-agents/docs/cloud-rocketmq.en.md).
 
 ## Build a client
 
