@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: agentic-rag
+  ai:
+    dashscope:
+      api-key: ${AI_DASHSCOPE_API_KEY:}
+
+# Maximum number of retrieval retries requested by the answer quality gate.
+# With the default value of 2, the graph performs at most 3 retrieval rounds.
+agentic-rag.max-retries: 2
+
+# Number of documents returned by each vector similarity search.
+agentic-rag.top-k: 5
+
+# Set to true to run the four agentic RAG demo scenarios on startup.
+agentic-rag.runner.enabled: false
