@@ -1099,9 +1099,22 @@ class ShellSessionManagerTest {
 		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
 				"pwsh", "-Command", "Get-Content C:\\chcp\\65001.txt")));
 		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(List.of("powershell.exe")));
+		// Script text is not launch code-page configuration (single or split argv).
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"powershell.exe", "-Command", "chcp 65001")));
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"powershell.exe", "-Command", "chcp", "65001")));
+		// PowerShell short -c must not be mistaken for cmd /c.
+		assertFalse(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"powershell.exe", "-c", "chcp 65001")));
+		assertEquals("",
+				ShellSessionManager.windowsCmdCommandTail(Arrays.asList(
+						"powershell.exe", "-c", "chcp 65001")));
 
 		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
 				"cmd.exe", "/c", "chcp 65001>nul & powershell.exe -Command -")));
+		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
+				"cmd.exe", "/c", "chcp", "65001>nul", "&", "powershell.exe")));
 		assertTrue(ShellSessionManager.isUtf8CodePageConfigured(Arrays.asList(
 				"chcp", "65001")));
 	}
@@ -1117,6 +1130,51 @@ class ShellSessionManagerTest {
 				"cmd.exe", "/c", "type C:\\logs\\pwsh.txt")));
 		assertTrue(ShellSessionManager.isWindowsShellCommand(Arrays.asList(
 				"cmd.exe", "/c", "echo powershell")));
+
+		// Multi-argv command tail: Windows receives one command line ("echo powershell"),
+		// so the data argument "powershell" must not reset statement position.
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/k", "echo", "powershell")));
+		assertFalse(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "dir", "D:\\powershell")));
+		assertTrue(ShellSessionManager.isWindowsShellCommand(Arrays.asList(
+				"cmd.exe", "/k", "echo", "powershell")));
+
+		// Multi-argv wrap still detects PowerShell after & across argv boundaries.
+		assertTrue(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe", "/c", "chcp", "65001>nul", "&", "powershell.exe", "-Command", "-")));
+		assertTrue(ShellSessionManager.isPowerShellCommand(Arrays.asList(
+				"cmd.exe",
+				"/c",
+				"C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+				"-Command",
+				"-")));
+	}
+
+	@Test
+	void windowsCmdCommandTailJoinsAfterCommandSwitch() {
+		assertEquals("echo powershell",
+				ShellSessionManager.windowsCmdCommandTail(
+						Arrays.asList("cmd.exe", "/k", "echo", "powershell")));
+		assertEquals("chcp 65001>nul & powershell.exe -Command -",
+				ShellSessionManager.windowsCmdCommandTail(Arrays.asList(
+						"cmd.exe", "/d", "/c",
+						"chcp 65001>nul & powershell.exe -Command -")));
+		// Bare & stays unquoted so statementLeadingTokens can split; > triggers quoting.
+		assertEquals("chcp \"65001>nul\" & powershell.exe -Command -",
+				ShellSessionManager.windowsCmdCommandTail(Arrays.asList(
+						"cmd.exe", "/c", "chcp", "65001>nul", "&",
+						"powershell.exe", "-Command", "-")));
+		assertEquals(
+				"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command -",
+				ShellSessionManager.windowsCmdCommandTail(Arrays.asList(
+						"cmd.exe",
+						"/c",
+						"C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+						"-Command",
+						"-")));
+		assertEquals("",
+				ShellSessionManager.windowsCmdCommandTail(List.of("cmd.exe", "/d")));
 	}
 
 	@Test

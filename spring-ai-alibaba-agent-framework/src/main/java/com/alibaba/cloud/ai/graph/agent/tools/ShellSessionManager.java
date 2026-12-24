@@ -440,23 +440,23 @@ public class ShellSessionManager {
 		if (command == null || command.isEmpty()) {
 			return false;
 		}
-		for (String arg : command) {
-			if (arg == null || arg.isEmpty()) {
-				continue;
-			}
-			for (String statement : splitCmdStatements(arg)) {
+		// Prefer the full cmd /c|/k command tail (one logical command line) so
+		// multi-argv tails such as ["chcp", "65001", "&", …] still match.
+		// Do not scan arbitrary argv text (e.g. powershell -Command "chcp 65001") —
+		// that is script content, not launch code-page configuration.
+		String cmdTail = windowsCmdCommandTail(command);
+		if (!cmdTail.isEmpty()) {
+			for (String statement : splitCmdStatements(cmdTail)) {
 				if (isChcpUtf8Statement(statement)) {
 					return true;
 				}
 			}
+			return false;
 		}
-		// Rare separate-argv form: …, "chcp", "65001", …
-		for (int i = 0; i < command.size() - 1; i++) {
-			if (isExecutableNamed(command.get(i), "chcp") && codePageTokenIsUtf8(command.get(i + 1))) {
-				return true;
-			}
-		}
-		return false;
+		// Rare launch-root form: ["chcp", "65001"] — not script args under powershell -Command.
+		return command.size() >= 2
+				&& isExecutableNamed(command.get(0), "chcp")
+				&& codePageTokenIsUtf8(command.get(1));
 	}
 
 	private static boolean isChcpUtf8Statement(String statement) {
@@ -542,7 +542,13 @@ public class ShellSessionManager {
 		}
 		// Wrapper form produced by resolveLaunchCommand / manual chcp setup:
 		// cmd.exe /c "chcp 65001>nul & powershell.exe …"
-		return detectWindowsCmd(command) && containsExecutableNamed(command, 1, "powershell", "pwsh");
+		// Parse the /c|/k command tail as one string — Windows processes receive the
+		// whole command line as a single string, so argv ["echo","powershell"] is still
+		// one statement (`echo powershell`), not a PowerShell launch.
+		if (!detectWindowsCmd(command)) {
+			return false;
+		}
+		return containsExecutableNamedInCmdTail(windowsCmdCommandTail(command), "powershell", "pwsh");
 	}
 
 	/**
@@ -565,18 +571,82 @@ public class ShellSessionManager {
 		return false;
 	}
 
-	private static boolean containsExecutableNamed(List<String> command, int fromIndex, String... names) {
-		for (int i = fromIndex; i < command.size(); i++) {
-			String arg = command.get(i);
-			if (arg == null || arg.isEmpty()) {
+	/**
+	 * Reconstruct the {@code cmd.exe /c} or {@code /k} command string from argv.
+	 * <p>
+	 * A single tail element is returned as-is (already a full cmd fragment, possibly with
+	 * {@code &}/{@code |}). Multiple elements are joined for statement parsing: bare
+	 * statement separators stay unquoted so {@link #splitCmdStatements(String)} still
+	 * splits, while other args use Windows argv quoting so spaced paths remain one token.
+	 * Package visibility for unit tests.
+	 */
+	static String windowsCmdCommandTail(List<String> command) {
+		// Only meaningful for cmd.exe — PowerShell's short -c (= -Command) must not
+		// be treated as a cmd /c command switch.
+		if (!detectWindowsCmd(command) || command.size() < 2) {
+			return "";
+		}
+		int switchAt = -1;
+		for (int i = 1; i < command.size(); i++) {
+			if (isCmdCommandSwitch(command.get(i))) {
+				switchAt = i;
+				break;
+			}
+		}
+		if (switchAt < 0 || switchAt + 1 >= command.size()) {
+			return "";
+		}
+		List<String> tail = command.subList(switchAt + 1, command.size());
+		if (tail.size() == 1) {
+			String only = tail.get(0);
+			return only != null ? only : "";
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < tail.size(); i++) {
+			String arg = tail.get(i);
+			if (arg == null) {
 				continue;
 			}
-			// Only statement-leading tokens: `echo powershell` / `dir D:\powershell` must
-			// not count, while `… & powershell.exe` after cmd.exe /c must.
-			for (String token : statementLeadingTokens(arg)) {
-				if (isExecutableNamed(token, names)) {
-					return true;
-				}
+			if (sb.length() > 0) {
+				sb.append(' ');
+			}
+			// Keep &, |, &&, || bare — ArgvQuote would wrap them and hide statement breaks.
+			if (isCmdStatementSeparator(arg)) {
+				sb.append(arg);
+			}
+			else {
+				sb.append(quoteWindowsCmdArgument(arg));
+			}
+		}
+		return sb.toString();
+	}
+
+	/**
+	 * {@code /c} or {@code /k} (any case). Slash-only — do not treat PowerShell
+	 * {@code -c}/{@code -Command} as a cmd command switch. Longer switches such as
+	 * {@code /d} are ignored.
+	 */
+	private static boolean isCmdCommandSwitch(String arg) {
+		if (arg == null || arg.length() != 2 || arg.charAt(0) != '/') {
+			return false;
+		}
+		char flag = Character.toLowerCase(arg.charAt(1));
+		return flag == 'c' || flag == 'k';
+	}
+
+	private static boolean isCmdStatementSeparator(String arg) {
+		return "&".equals(arg) || "|".equals(arg) || "&&".equals(arg) || "||".equals(arg);
+	}
+
+	private static boolean containsExecutableNamedInCmdTail(String cmdTail, String... names) {
+		if (cmdTail == null || cmdTail.isEmpty()) {
+			return false;
+		}
+		// Only statement-leading tokens: `echo powershell` / `dir D:\powershell` must
+		// not count, while `… & powershell.exe` after cmd.exe /c must.
+		for (String token : statementLeadingTokens(cmdTail)) {
+			if (isExecutableNamed(token, names)) {
+				return true;
 			}
 		}
 		return false;
