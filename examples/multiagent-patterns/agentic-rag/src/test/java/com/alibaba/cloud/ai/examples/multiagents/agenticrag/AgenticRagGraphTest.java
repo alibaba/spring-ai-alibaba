@@ -150,7 +150,7 @@ class AgenticRagGraphTest {
 		ChatModel chatModel = prompt -> {
 			String text = promptText(prompt);
 			if (text.contains(ROUTER_MARKER)) {
-				return response("I am not sure what to do with this question.");
+				return response("This product question cannot be answered directly.");
 			}
 			if (text.contains(GATE_MARKER)) {
 				return response("STATUS: PASS");

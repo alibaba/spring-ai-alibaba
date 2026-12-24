@@ -65,24 +65,16 @@ public class ClassifyNode implements NodeAction {
 	}
 
 	/**
-	 * Parse the classifier output. Unrecognized output defaults to retrieval so that
-	 * factual questions stay grounded in the knowledge base.
+	 * Parse the classifier output. Only an unambiguous leading DIRECT token selects the
+	 * direct route; ambiguous or malformed output defaults to retrieval so that factual
+	 * questions stay grounded in the knowledge base.
 	 */
 	static String parseRoute(String output) {
-		if (output == null) {
+		if (output == null || output.isBlank()) {
 			return AgenticRagState.ROUTE_RETRIEVAL;
 		}
-		String normalized = output.trim().toUpperCase(Locale.ROOT);
-		if (normalized.startsWith("DIRECT")) {
-			return AgenticRagState.ROUTE_DIRECT;
-		}
-		if (normalized.startsWith("RETRIEVE") || normalized.startsWith("RETRIEVAL")) {
-			return AgenticRagState.ROUTE_RETRIEVAL;
-		}
-		if (normalized.contains("RETRIEVE") || normalized.contains("RETRIEVAL")) {
-			return AgenticRagState.ROUTE_RETRIEVAL;
-		}
-		if (normalized.contains("DIRECT")) {
+		String firstToken = output.trim().toUpperCase(Locale.ROOT).split("\\s+")[0].replaceAll("[^A-Z]", "");
+		if ("DIRECT".equals(firstToken)) {
 			return AgenticRagState.ROUTE_DIRECT;
 		}
 		return AgenticRagState.ROUTE_RETRIEVAL;
