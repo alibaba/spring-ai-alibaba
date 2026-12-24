@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" role="img" aria-labelledby="title">
+  <title id="title">Agent Runtime 的两种接入架构</title>
+  <defs>
+    <marker id="tip" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0 7 3.5 0 7Z" fill="#2755ab"/></marker>
+    <marker id="claim" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0 7 3.5 0 7Z" fill="#167569"/></marker>
+  </defs>
+  <rect width="900" height="480" fill="#f5f8ff" rx="16"/>
+  <g font-family="system-ui, sans-serif" font-size="21" text-anchor="middle" fill="#112d55" font-weight="600">
+    <rect x="36" y="18" width="828" height="58" rx="13" fill="#162e57"/>
+    <text x="450" y="55" font-size="23" fill="#fff">CLI   ·   Web Chat   ·   ACP   ·   Client SDK</text>
+    <g transform="translate(18 0)">
+      <rect x="0" y="104" width="420" height="355" fill="#e9f0ff" stroke="#bdd0ef" rx="16"/>
+      <text x="210" y="139" font-size="22">自建 Agent</text>
+      <rect x="26" y="158" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
+      <text x="210" y="193">App Server / 会话 API</text>
+      <path d="M56 76V155" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
+      <path d="M210 214V253" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
+      <rect x="26" y="256" width="368" height="60" rx="11" fill="#0e6b60"/>
+      <text x="210" y="294" font-size="23" fill="#fff">Durable Runtime</text>
+      <rect x="26" y="380" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
+      <text x="210" y="415">自选框架或 Harness</text>
+      <path d="M210 380V320" stroke="#167569" stroke-width="2.4" stroke-dasharray="6 4" marker-end="url(#claim)"/>
+      <text x="226" y="354" text-anchor="start" fill="#126158" font-size="17">认领 / 提交</text>
+    </g>
+    <g transform="translate(462 0)">
+      <rect x="0" y="104" width="420" height="355" fill="#e9f0ff" stroke="#bdd0ef" rx="16"/>
+      <text x="210" y="139" font-size="22">Cloud Agents</text>
+      <rect x="26" y="158" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
+      <text x="210" y="193">Gateway → Agent Service</text>
+      <path d="M56 76V155" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
+      <path d="M210 214V253" stroke="#2755ab" stroke-width="2.4" marker-end="url(#tip)"/>
+      <rect x="26" y="256" width="368" height="60" rx="11" fill="#0e6b60"/>
+      <text x="210" y="294" font-size="23" fill="#fff">Durable Runtime</text>
+      <rect x="26" y="380" width="368" height="56" rx="11" fill="white" stroke="#9fb9e3"/>
+      <text x="210" y="415">平台托管的 Pi Worker</text>
+      <path d="M210 380V320" stroke="#167569" stroke-width="2.4" stroke-dasharray="6 4" marker-end="url(#claim)"/>
+      <text x="226" y="354" text-anchor="start" fill="#126158" font-size="17">认领 / 提交</text>
+    </g>
+  </g>
+</svg>
