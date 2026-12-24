@@ -1102,10 +1102,15 @@ public class ShellSessionManager {
 		/**
 		 * Windows {@code taskkill /F /T} terminates the pid and its entire child tree.
 		 * Used when {@link ProcessHandle} enumeration/destroy is incomplete.
+		 * <p>
+		 * {@link InterruptedException} from {@code waitFor} clears the interrupt flag;
+		 * restore it and destroy the helper so cancellation from
+		 * {@link #stopProcess()} / {@link #awaitProcessExit} is not silently consumed.
 		 */
 		private void taskkillProcessTree(long pid) {
+			Process taskkill = null;
 			try {
-				Process taskkill = new ProcessBuilder(
+				taskkill = new ProcessBuilder(
 						"taskkill.exe", "/F", "/T", "/PID", Long.toString(pid))
 						.redirectErrorStream(true)
 						.redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -1114,6 +1119,13 @@ public class ShellSessionManager {
 					taskkill.destroyForcibly();
 					log.debug("taskkill /T for pid {} did not finish within {} ms", pid, terminationTimeout);
 				}
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				if (taskkill != null) {
+					taskkill.destroyForcibly();
+				}
+				log.debug("taskkill /T for pid {} interrupted", pid);
 			}
 			catch (Exception e) {
 				log.debug("taskkill /T failed for pid {}", pid, e);
