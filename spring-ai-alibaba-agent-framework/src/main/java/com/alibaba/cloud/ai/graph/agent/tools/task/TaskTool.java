@@ -15,7 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools.task;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.tools.ShellSessionManager;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
@@ -107,13 +109,23 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 	}
 
 	private String executeSubAgent(ReactAgent subAgent, String prompt) {
+		// Run each task on a thread of its own, so a sub-agent with a checkpoint saver
+		// does not resume the context of an earlier task.
+		RunnableConfig config = RunnableConfig.builder().threadId("task-" + UUID.randomUUID()).build();
+		// Lets the release below reach a shell call of the task that runs after it.
+		ShellSessionManager.prepareForRelease(config);
 		try {
-			AssistantMessage result = subAgent.call(prompt);
+			AssistantMessage result = subAgent.call(prompt, config);
 			return result != null ? result.getText() : "Sub-agent returned empty response";
 		}
 		catch (Exception e) {
 			logger.warn("Sub-agent execution failed: {}", e.getMessage());
 			return "Error executing sub-agent: " + e.getMessage();
+		}
+		finally {
+			// The thread is discarded with the task: stop a shell session started on it,
+			// and keep a shell call that is still queued from starting one later.
+			ShellSessionManager.releaseSession(config);
 		}
 	}
 
