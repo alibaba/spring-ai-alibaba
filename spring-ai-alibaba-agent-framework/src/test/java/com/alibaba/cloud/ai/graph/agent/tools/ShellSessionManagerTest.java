@@ -26,6 +26,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -887,6 +888,74 @@ class ShellSessionManagerTest {
 			assertTrue(nativeOut.getOutput().contains(UTF8_HELLO_WORLD),
 					() -> "expected PowerShell native UTF-8 stdout, got: " + nativeOut.getOutput()
 							+ " (defaultCharset=" + java.nio.charset.Charset.defaultCharset() + ")");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	// 你好世界 is 12 UTF-8 bytes; +1 newline = 13. With a non-UTF-8 default charset
+	// (e.g. windows-1252), String.getBytes() would count 5 and miss the truncation.
+	private static final long UTF8_HELLO_WORLD_LINE_BYTES =
+			UTF8_HELLO_WORLD.getBytes(StandardCharsets.UTF_8).length + 1L;
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisabledOnOs(OS.WINDOWS)
+	void maxOutputBytesUsesUtf8AccountingOnUnix() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_utf8_bytes_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(10000)
+				.maxOutputBytes(10)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-bytes-unix").build();
+		manager.initialize(cfg);
+		try {
+			ShellSessionManager.CommandResult result = manager.executeCommand(
+					"printf '\\xe4\\xbd\\xa0\\xe5\\xa5\\xbd\\xe4\\xb8\\x96\\xe7\\x95\\x8c\\n'", cfg);
+
+			assertFalse(result.isTimedOut(), "command should not time out");
+			assertEquals(0, result.getExitCode());
+			assertEquals(UTF8_HELLO_WORLD_LINE_BYTES, result.getTotalBytes(),
+					() -> "byte budget must use UTF-8 length, defaultCharset="
+							+ java.nio.charset.Charset.defaultCharset());
+			assertTrue(result.isTruncatedByBytes(),
+					"13 UTF-8 bytes must exceed maxOutputBytes(10)");
+			assertFalse(result.getOutput().contains(UTF8_HELLO_WORLD),
+					"over-budget line must be omitted from output");
+		}
+		finally {
+			manager.cleanup(cfg);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@EnabledOnOs(OS.WINDOWS)
+	void maxOutputBytesUsesUtf8AccountingOnWindows() throws Exception {
+		Path workspace = Files.createTempDirectory("shell_session_utf8_bytes_");
+		ShellSessionManager manager = ShellSessionManager.builder()
+				.workspaceRoot(workspace)
+				.commandTimeout(10000)
+				.maxOutputBytes(10)
+				.build();
+		RunnableConfig cfg = RunnableConfig.builder().threadId("utf8-bytes-win").build();
+		manager.initialize(cfg);
+		try {
+			String command = "$b=[byte[]](0xE4,0xBD,0xA0,0xE5,0xA5,0xBD,0xE4,0xB8,0x96,0xE7,0x95,0x8C,0x0A); "
+					+ "[Console]::OpenStandardOutput().Write($b,0,$b.Length)";
+			ShellSessionManager.CommandResult result = manager.executeCommand(command, cfg);
+
+			assertFalse(result.isTimedOut(), "command should not time out");
+			assertEquals(0, result.getExitCode());
+			assertEquals(UTF8_HELLO_WORLD_LINE_BYTES, result.getTotalBytes(),
+					() -> "byte budget must use UTF-8 length, defaultCharset="
+							+ java.nio.charset.Charset.defaultCharset());
+			assertTrue(result.isTruncatedByBytes(),
+					"13 UTF-8 bytes must exceed maxOutputBytes(10)");
+			assertFalse(result.getOutput().contains(UTF8_HELLO_WORLD),
+					"over-budget line must be omitted from output");
 		}
 		finally {
 			manager.cleanup(cfg);

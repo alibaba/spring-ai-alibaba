@@ -778,7 +778,8 @@ public class ShellSessionManager {
 			totalLines++;
 			// Format line with stderr label if needed
 			String formattedLine = "stderr".equals(source) ? "[stderr] " + line : line;
-			totalBytes += formattedLine.getBytes().length + 1; // +1 for newline
+			// Match UTF-8 process I/O: default charset under-counts CJK (e.g. windows-1252).
+			totalBytes += formattedLine.getBytes(StandardCharsets.UTF_8).length + 1; // +1 for newline
 			if (totalLines <= maxOutputLines) {
 				if (maxOutputBytes == null || totalBytes <= maxOutputBytes) {
 					lines.add(formattedLine);
