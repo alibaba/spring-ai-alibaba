@@ -89,6 +89,8 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.ERROR;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_AFTER;
 import static com.alibaba.cloud.ai.graph.StateGraph.NODE_BEFORE;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_CANCELLED;
+import static com.alibaba.cloud.ai.graph.StateGraph.NODE_ERROR;
 import static com.alibaba.cloud.ai.graph.internal.node.ParallelNode.getExecutor;
 
 /**
@@ -556,12 +558,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
-			var afterNotified = new AtomicBoolean();
-			Runnable notifyAfter = () -> {
-				if (afterNotified.compareAndSet(false, true)) {
-					notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
-				}
-			};
+			// A branch reports exactly one terminal scene. The claim is taken before the
+			// callbacks run, so a sibling that completes while a listener is still being
+			// notified cannot have the aggregation cancel this branch underneath it; the
+			// aggregation also cancels the subscription of the branch it picked after that
+			// branch finished, and that cancellation is not a node outcome.
+			var terminalClaimed = new AtomicBoolean(false);
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
 				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
 				.doOnNext(event -> {
@@ -569,17 +571,35 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
-				.doOnTerminate(notifyAfter)
-				.doOnCancel(notifyAfter);
+				.doOnError(error -> {
+					if (terminalClaimed.compareAndSet(false, true)) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_ERROR, error);
+					}
+				})
+				.doOnComplete(() -> {
+					if (terminalClaimed.compareAndSet(false, true)) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
+					}
+				})
+				.doOnCancel(() -> {
+					if (terminalClaimed.compareAndSet(false, true)) {
+						notifyBranchListener(context, branch.nodeId(), state, config, NODE_CANCELLED);
+					}
+				});
 			return observeNode(invocation, nodeEvents, branchPause::get);
 		});
 	}
 
 	private static void notifyBranchListener(GraphRunnerContext context, String nodeId, OverAllState state,
 			RunnableConfig config, String event) {
+		notifyBranchListener(context, nodeId, state, config, event, null);
+	}
+
+	private static void notifyBranchListener(GraphRunnerContext context, String nodeId, OverAllState state,
+			RunnableConfig config, String event, Throwable error) {
 		LifeListenerUtil.processListenersLIFO(nodeId,
 				new LinkedBlockingDeque<>(context.getCompiledGraph().compileConfig.lifecycleListeners()),
-				state.data(), config, event, null);
+				state.data(), config, event, error);
 	}
 
 	private Flux<GraphResponse<NodeOutput>> streamBranchResult(GraphRunnerContext context, String nodeId,
@@ -615,7 +635,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		return Flux.fromIterable(streams)
 			.concatMap(stream -> {
 				var last = new AtomicReference<Object>();
-				return transformGraphFluxToFlux(context, stream, last)
+				return transformGraphFluxToFlux(context, stream, last, null)
 					.concatMap(event -> {
 						if (event.isError()) {
 							return Mono.fromFuture(event.getOutput()).then(Mono.<GraphResponse<NodeOutput>>empty());
@@ -740,9 +760,26 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
 			GraphRunnerContext context, GraphFlux<?> graphFlux, AtomicReference<Map<String, Object>> mappedResult) {
+		return transformFluxToGraphResponse(context, graphFlux, mappedResult, ERROR);
+	}
+
+	/**
+	 * Transforms a raw Flux to Flux<GraphResponse<NodeOutput>> with embedded flux processing logic.
+	 * This is the core transformation logic extracted from getEmbedFlux for reuse.
+	 * @param context the graph runner context
+	 * @param graphFlux the source and its optional result and chunk mappings
+	 * @param mappedResult last explicit state mapping, kept separate from the streamed outputs
+	 * @param failureScene the lifecycle scene reported when the flux fails, or null when
+	 * the caller reports the failure itself; a parallel branch passes null because the
+	 * error is turned back into a reactive error and reported once at the branch
+	 * boundary, and because that boundary carries the branch state and configuration
+	 * @return Flux of GraphResponse with transformed elements
+	 */
+	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(GraphRunnerContext context,
+			GraphFlux<?> graphFlux, AtomicReference<Map<String, Object>> mappedResult, String failureScene) {
 		return Flux.deferContextual(reactorContext -> {
 			var events = reactorContext.<RunEventContext>getOrDefault(RunEventContext.class, null);
-			return transformFluxToGraphResponse(context, graphFlux, events, mappedResult);
+			return transformFluxToGraphResponse(context, graphFlux, events, mappedResult, failureScene);
 		});
 	}
 
@@ -755,7 +792,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
 			GraphRunnerContext context, GraphFlux<?> graphFlux, RunEventContext scope,
-			AtomicReference<Map<String, Object>> mappedResult) {
+			AtomicReference<Map<String, Object>> mappedResult, String failureScene) {
 		String nodeId = graphFlux.getNodeId();
 		String key = graphFlux.getKey() != null ? graphFlux.getKey() : "result";
 		var lastChatResponseRef = new AtomicReference<ChatResponse>(null);
@@ -799,7 +836,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 				// Handle actual error signals from the Flux
 				log.error("Error signal occurred in embedded Flux stream for key '{}': {}",
 					key, error.getMessage());
-				context.doListeners(ERROR, nodeId, new Exception(error));
+				if (failureScene != null) {
+					context.doListeners(failureScene, nodeId, new Exception(error));
+				}
 				GraphResponse<NodeOutput> errorResponse = GraphResponse.error(error);
 				lastGraphResponseRef.set(errorResponse);
 				return Flux.just(errorResponse);
@@ -1076,8 +1115,25 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformGraphFluxToFlux(GraphRunnerContext context,
 			GraphFlux<?> graphFlux, AtomicReference<Object> resultValue) {
+		return transformGraphFluxToFlux(context, graphFlux, resultValue, ERROR);
+	}
+
+	/**
+	 * Handles GraphFlux processing with combined embedded flux transformation and processing.
+	 * This method applies both getEmbedFlux transformation logic and handleEmbeddedFlux processing logic.
+	 * @param context the graph runner context
+	 * @param graphFlux the GraphFlux to handle
+	 * @param partialState the partial state
+	 * @param resultValue the atomic reference to store the result value
+	 * @param failureScene the lifecycle scene reported when the flux fails, or null when
+	 * the caller reports the failure itself
+	 * @return Flux of GraphResponse with GraphFlux handling result
+	 */
+	private Flux<GraphResponse<NodeOutput>> transformGraphFluxToFlux(GraphRunnerContext context,
+			GraphFlux<?> graphFlux, AtomicReference<Object> resultValue, String failureScene) {
 		var mappedResult = new AtomicReference<Map<String, Object>>();
-		return transformFluxToGraphResponse(context, graphFlux, mappedResult).concatMap(this::markSubGraphOutput)
+		return transformFluxToGraphResponse(context, graphFlux, mappedResult, failureScene)
+			.concatMap(this::markSubGraphOutput)
 			.doOnNext(resultValue::set)
 			.doOnComplete(() -> {
 				// Wait for queued chunks to drain. Emitting an extra done would project partial subgraph state.
@@ -1126,7 +1182,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		AtomicReference<Object> lastDataRef = new AtomicReference<>();
 
 		// Process the GraphFlux stream with preserved node ID
-		Flux<GraphResponse<NodeOutput>> processedFlux = transformGraphFluxToFlux(context, graphFlux, lastDataRef);
+		Flux<GraphResponse<NodeOutput>> processedFlux = transformGraphFluxToFlux(context, graphFlux, lastDataRef, ERROR);
 
 		// Handle completion and result mapping
 		Mono<Void> updateContextMono = Mono.defer(() -> {
@@ -1287,7 +1343,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					AtomicReference<Object> nodeDataRef = new AtomicReference<>();
 					results.add(nodeDataRef);
 
-					return transformGraphFluxToFlux(context, graphFlux, nodeDataRef)
+					return transformGraphFluxToFlux(context, graphFlux, nodeDataRef, ERROR)
 							.subscribeOn(scheduler);
 				}).collect(Collectors.toList());
 		
