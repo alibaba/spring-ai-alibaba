@@ -31,6 +31,7 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -320,6 +321,37 @@ class ModelRetryInterceptorTest {
 				() -> responseFlux.collectList().block(Duration.ofSeconds(2)));
 		assertSame(overflow, actual);
 		assertEquals(2, attempts.get());
+	}
+
+	@Test
+	void cancelledModelCallIsNotRetried() {
+		var cancelled = new CancellationException("connection closed by caller");
+		var retry = ModelRetryInterceptor.builder().maxAttempts(3).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+
+		assertSame(cancelled, assertThrows(CancellationException.class,
+				() -> retry.interceptModel(ModelRequest.builder().build(), request -> {
+					attempts.incrementAndGet();
+					throw cancelled;
+				})));
+		assertEquals(1, attempts.get());
+	}
+
+	@Test
+	void wrappedStreamCancellationBeforeFirstChunkIsNotRetried() {
+		var cancelled = new CancellationException("subscriber cancelled");
+		var failure = new IllegalStateException("I/O error while reading the response", cancelled);
+		var retry = ModelRetryInterceptor.builder().maxAttempts(3).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+
+		var response = retry.interceptModel(ModelRequest.builder().build(), request -> {
+			attempts.incrementAndGet();
+			return ModelResponse.of(Flux.error(failure));
+		});
+		var chunks = assertInstanceOf(Flux.class, response.getMessage());
+		assertSame(cancelled, assertThrows(CancellationException.class,
+				() -> chunks.blockLast(Duration.ofSeconds(2))));
+		assertEquals(1, attempts.get());
 	}
 
 	@Test
