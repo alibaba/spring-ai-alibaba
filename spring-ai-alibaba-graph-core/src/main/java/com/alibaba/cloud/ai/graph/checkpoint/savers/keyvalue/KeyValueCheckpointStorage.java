@@ -273,6 +273,15 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		return history == null ? new History(List.of()) : history;
 	}
 
+	/** Id of the current latest checkpoint of a thread, or null when none is active. */
+	private static String latestId(CheckpointKeyValueDatabase.Txn tx, ThreadHead head) {
+		if (head == null || head.released()) {
+			return null;
+		}
+		var entries = history(tx, head.generation()).entries();
+		return entries.isEmpty() ? null : entries.get(0).id();
+	}
+
 	private static Metadata requireMetadata(CheckpointKeyValueDatabase.Txn tx, String id) {
 		var metadata = tx.get(checkpointKey(id), Metadata.class);
 		if (metadata == null) {
@@ -298,10 +307,24 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 	}
 
 	public RunnableConfig commitDirect(RunnableConfig config, Checkpoint checkpoint) {
-		return commit(new Write(config, checkpoint, Map.of(), 0), null, false);
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, null);
+	}
+
+	/**
+	 * Appends a checkpoint only when the thread's latest checkpoint is still the
+	 * expected one. The guard and the append run in the same transaction.
+	 */
+	public RunnableConfig commitDirectIfLatest(RunnableConfig config, String expectedCheckpointId,
+			Checkpoint checkpoint) {
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, expectedCheckpointId);
 	}
 
 	private RunnableConfig commit(Write write, KeyValueCheckpointBlobStore.ReadLease runLease, boolean strict) {
+		return commit(write, runLease, strict, null);
+	}
+
+	private RunnableConfig commit(Write write, KeyValueCheckpointBlobStore.ReadLease runLease, boolean strict,
+			String expectedCheckpointId) {
 		var prepared = prepare(write);
 		var lease = availableLease(runLease);
 		long started = System.nanoTime();
@@ -312,7 +335,8 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 				saver.fence(tx, config);
 				String thread = saver.threadName(config);
 				var head = importThread(tx, thread);
-				var result = publish(tx, prepared, head, config.checkPointId().orElse(null), strict);
+				var result = publish(tx, prepared, head, config.checkPointId().orElse(null), strict,
+						expectedCheckpointId);
 				pin(tx, prepared.refs(), lease);
 				saver.checkpointsNumRetained(config).ifPresent(count -> pruneHistory(tx, result.generation(), count));
 				return result;
@@ -376,6 +400,11 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 
 	private Registered publish(CheckpointKeyValueDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
 			boolean strict) {
+		return publish(tx, prepared, head, replacing, strict, null);
+	}
+
+	private Registered publish(CheckpointKeyValueDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
+			boolean strict, String expectedCheckpointId) {
 		var write = prepared.write();
 		var checkpoint = write.checkpoint();
 		String id = checkpoint.getId();
@@ -384,6 +413,13 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		long sequence;
 		long revision;
 		if (replacing == null) {
+			if (expectedCheckpointId != null) {
+				String actualLatest = latestId(tx, head);
+				if (!expectedCheckpointId.equals(actualLatest)) {
+					throw new IllegalStateException("checkpoint append rejected: expected latest '" + expectedCheckpointId
+							+ "' but current latest is '" + actualLatest + "'");
+				}
+			}
 			// History cursors are scoped to the thread name, not to a generation.
 			sequence = head == null ? 1 : head.sequence() + 1;
 			String generation = head == null || head.released() ? UUID.randomUUID().toString() : head.generation();

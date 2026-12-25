@@ -570,6 +570,29 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		}
 	}
 
+	@Override
+	public RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint)
+			throws Exception {
+		if (managed != null) {
+			return managed.storage(null).commitDirectIfLatest(config, expectedCheckpointId, checkpoint);
+		}
+		requireCurrentCompatibilityMode();
+		lock.lock();
+		try {
+			String actualLatest = deserializeLatest(getFile(config)).map(Checkpoint::getId).orElse(null);
+			if (!java.util.Objects.equals(expectedCheckpointId, actualLatest)) {
+				throw new IllegalStateException("checkpoint append rejected: expected latest '" + expectedCheckpointId
+						+ "' but current latest is '" + actualLatest + "'");
+			}
+			insertCheckpoint(config, checkpoint);
+			cacheLatest(getThreadId(config), checkpoint);
+			return RunnableConfig.builder(config).checkPointId(checkpoint.getId()).build();
+		}
+		finally {
+			lock.unlock();
+		}
+	}
+
 	/**
 	 * Releases the active thread and returns the released checkpoints.
 	 */
