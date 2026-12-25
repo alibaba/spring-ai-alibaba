@@ -15,7 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph.store;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -271,7 +273,16 @@ public class StoreSearchRequest {
 		 * @return configured search request
 		 */
 		public StoreSearchRequest build() {
-			return request;
+			var result = new StoreSearchRequest();
+			result.setNamespace(new ArrayList<>(request.getNamespace()));
+			result.setExactNamespace(request.isExactNamespace());
+			result.setQuery(request.getQuery());
+			result.setFilter(new HashMap<>(request.getFilter()));
+			result.setSortFields(new ArrayList<>(request.getSortFields()));
+			result.setAscending(request.isAscending());
+			result.setOffset(request.getOffset());
+			result.setLimit(request.getLimit());
+			return result;
 		}
 
 	}
