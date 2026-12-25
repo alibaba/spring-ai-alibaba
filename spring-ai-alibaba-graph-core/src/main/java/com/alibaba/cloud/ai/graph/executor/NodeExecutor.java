@@ -270,6 +270,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 				else {
 					context.checkpointPausedNode();
 				}
+				if (events != null) {
+					events.stateCommitted(writes, context.getCurrentStateData());
+				}
 				context.doListeners(NODE_AFTER, null);
 				resultValue.set(pause.interruption());
 				return Flux.just(context.pauseResponse(pause.interruption()));
