@@ -31,6 +31,7 @@ import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class StateGraphRepresentationTest {
 
@@ -47,6 +48,31 @@ public class StateGraphRepresentationTest {
 	// Dummy condition function that always returns an empty string
 	CompletableFuture<String> dummyCondition(OverAllState state) {
 		return CompletableFuture.completedFuture("");
+	}
+
+	@Test
+	void conditionalDiagramNodesDoNotShadowWorkflowNodes() throws Exception {
+		var workflow = new StateGraph(keyStrategyFactory).addNode("startcondition", this::dummyNodeAction)
+			.addNode("condition1", this::dummyNodeAction)
+			.addNode("condition2", this::dummyNodeAction)
+			.addConditionalEdges(START, this::dummyCondition, Map.of("begin", "startcondition"))
+			.addEdge("startcondition", "condition1")
+			.addConditionalEdges("condition1", this::dummyCondition, Map.of("accept", "condition2"))
+			.addEdge("condition2", END);
+
+		var mermaid = workflow.getGraph(GraphRepresentation.Type.MERMAID, "Review", true).content();
+		assertTrue(mermaid.contains("startcondition1{\"check state\"}"));
+		assertTrue(mermaid.contains("startcondition1:::startcondition1 -.->|begin| startcondition:::startcondition"));
+		assertTrue(mermaid.contains("condition3{\"check state\"}"));
+		assertTrue(mermaid.contains("condition1:::condition1 -.-> condition3:::condition3"));
+		assertTrue(mermaid.contains("condition3:::condition3 -.->|accept| condition2:::condition2"));
+
+		var plantUml = workflow.getGraph(GraphRepresentation.Type.PLANTUML, "Review", true).content();
+		assertTrue(plantUml.contains("hexagon \"check state\" as startcondition1<<Condition>>"));
+		assertTrue(plantUml.contains("\"startcondition1\" .down.> \"startcondition\": \"begin\""));
+		assertTrue(plantUml.contains("hexagon \"check state\" as condition3<<Condition>>"));
+		assertTrue(plantUml.contains("\"condition1\" .down.> \"condition3\""));
+		assertTrue(plantUml.contains("\"condition3\" .down.> \"condition2\": \"accept\""));
 	}
 
 	/**
