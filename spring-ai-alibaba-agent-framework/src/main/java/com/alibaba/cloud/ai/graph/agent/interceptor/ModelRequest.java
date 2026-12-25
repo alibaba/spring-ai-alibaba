@@ -59,7 +59,7 @@ public class ModelRequest {
 			Map<String, Object> context, boolean toolSelectionSpecified, ModelTarget modelTarget,
 			Set<String> contextSourceTools) {
 		this.systemMessage = systemMessage;
-		this.messages = messages;
+		this.messages = messages == null ? null : new ArrayList<>(messages);
 		this.options = options;
 		this.modelTarget = modelTarget;
 		this.tools = tools != null ? tools : List.of();
