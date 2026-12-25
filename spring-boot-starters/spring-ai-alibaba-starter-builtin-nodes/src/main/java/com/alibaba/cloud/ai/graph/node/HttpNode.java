@@ -364,11 +364,14 @@ public class HttpNode implements NodeAction {
 	}
 
 	private String extractFilename(HttpHeaders headers) {
-		if (headers.containsHeader(HttpHeaders.CONTENT_DISPOSITION)) {
-			String cd = headers.getFirst(HttpHeaders.CONTENT_DISPOSITION);
-			if (cd != null && cd.contains("filename=")) {
-				return cd.split("filename=")[1].replace("\"", "");
+		try {
+			String filename = headers.getContentDisposition().getFilename();
+			if (StringUtils.hasText(filename)) {
+				return filename;
 			}
+		}
+		catch (IllegalArgumentException ex) {
+			logger.debug("Ignoring malformed Content-Disposition header: {}", ex.getMessage());
 		}
 		return UUID.randomUUID().toString();
 	}
