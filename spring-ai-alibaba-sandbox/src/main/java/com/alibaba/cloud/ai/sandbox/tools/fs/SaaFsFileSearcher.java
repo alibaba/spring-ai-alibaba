@@ -17,23 +17,22 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.SearchFilesTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsFileSearcher extends BaseSandboxAwareTool<SearchFilesTool, SaaFsFileSearcher.SearchFilesToolRequest, SaaFsFileSearcher.SearchFilesToolResponse> {
+public class SaaFsFileSearcher extends BaseSandboxAwareTool<SaaFsFileSearcher.SearchFilesToolRequest, SaaFsFileSearcher.SearchFilesToolResponse> {
     public SaaFsFileSearcher() {
-        super(new SearchFilesTool());
+        super(SandboxToolDefinitions.FS_SEARCH_FILES);
     }
 
     @Override
     public SearchFilesToolResponse apply(SearchFilesToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_search_files(request.path, request.pattern, request.excludePatterns);
+        String[] excludePatterns = request.excludePatterns == null ? new String[0] : request.excludePatterns;
+        String result = call(arguments("path", request.path, "pattern", request.pattern, "excludePatterns", (Object) excludePatterns));
         return new SearchFilesToolResponse(new Response(result, "Filesystem search_files completed"));
     }
 
@@ -82,23 +81,6 @@ public class SaaFsFileSearcher extends BaseSandboxAwareTool<SearchFilesTool, Saa
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(SearchFilesToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(SearchFilesToolRequest.class);
     }
 }

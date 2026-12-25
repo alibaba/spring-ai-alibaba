@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.ListDirectoryTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsDirectoryLister extends BaseSandboxAwareTool<ListDirectoryTool, SaaFsDirectoryLister.ListDirectoryToolRequest, SaaFsDirectoryLister.ListDirectoryToolResponse> {
+public class SaaFsDirectoryLister extends BaseSandboxAwareTool<SaaFsDirectoryLister.ListDirectoryToolRequest, SaaFsDirectoryLister.ListDirectoryToolResponse> {
     public SaaFsDirectoryLister() {
-        super(new ListDirectoryTool());
+        super(SandboxToolDefinitions.FS_LIST_DIRECTORY);
     }
 
     @Override
     public ListDirectoryToolResponse apply(ListDirectoryToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_list_directory(request.path);
+        String result = call(arguments("path", request.path));
         return new ListDirectoryToolResponse(new Response(result, "Filesystem list_directory completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsDirectoryLister extends BaseSandboxAwareTool<ListDirectoryTool
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ListDirectoryToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ListDirectoryToolRequest.class);
     }
 }

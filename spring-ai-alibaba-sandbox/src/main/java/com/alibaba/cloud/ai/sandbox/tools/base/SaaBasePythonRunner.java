@@ -17,24 +17,22 @@
 package com.alibaba.cloud.ai.sandbox.tools.base;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.base.RunPythonTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBasePythonRunner extends BaseSandboxAwareTool<RunPythonTool, SaaBasePythonRunner.RunPythonToolRequest, SaaBasePythonRunner.RunPythonToolResponse> {
+public class SaaBasePythonRunner extends BaseSandboxAwareTool<SaaBasePythonRunner.RunPythonToolRequest, SaaBasePythonRunner.RunPythonToolResponse> {
 
     public SaaBasePythonRunner() {
-        super(new RunPythonTool());
+        super(SandboxToolDefinitions.RUN_IPYTHON_CELL);
     }
 
     @Override
     public RunPythonToolResponse apply(RunPythonToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.run_ipython_cell(request.code);
+        String result = call(arguments("code", request.code));
         return new RunPythonToolResponse(new Response(result, "Code execution completed"));
     }
 
@@ -76,23 +74,6 @@ public class SaaBasePythonRunner extends BaseSandboxAwareTool<RunPythonTool, Saa
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(RunPythonToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(RunPythonToolRequest.class);
     }
 }

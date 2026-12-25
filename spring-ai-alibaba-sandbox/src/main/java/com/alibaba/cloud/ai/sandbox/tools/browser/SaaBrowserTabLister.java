@@ -17,22 +17,20 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.TabListTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserTabLister extends BaseSandboxAwareTool<TabListTool, SaaBrowserTabLister.TabListToolRequest, SaaBrowserTabLister.TabListToolResponse> {
+public class SaaBrowserTabLister extends BaseSandboxAwareTool<SaaBrowserTabLister.TabListToolRequest, SaaBrowserTabLister.TabListToolResponse> {
     public SaaBrowserTabLister() {
-        super(new TabListTool());
+        super(SandboxToolDefinitions.BROWSER_TAB_LIST);
     }
 
     @Override
     public TabListToolResponse apply(TabListToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_tab_list();
+        String result = call(arguments());
         return new TabListToolResponse(new Response(result, "Browser tab list completed"));
     }
 
@@ -66,23 +64,6 @@ public class SaaBrowserTabLister extends BaseSandboxAwareTool<TabListTool, SaaBr
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(TabListToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(TabListToolRequest.class);
     }
 }

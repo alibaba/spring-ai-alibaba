@@ -17,22 +17,20 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.SnapshotTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserSnapshotTaker extends BaseSandboxAwareTool<SnapshotTool, SaaBrowserSnapshotTaker.SnapshotToolRequest, SaaBrowserSnapshotTaker.SnapshotToolResponse> {
+public class SaaBrowserSnapshotTaker extends BaseSandboxAwareTool<SaaBrowserSnapshotTaker.SnapshotToolRequest, SaaBrowserSnapshotTaker.SnapshotToolResponse> {
     public SaaBrowserSnapshotTaker() {
-        super(new SnapshotTool());
+        super(SandboxToolDefinitions.BROWSER_SNAPSHOT);
     }
 
     @Override
     public SnapshotToolResponse apply(SnapshotToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_snapshot();
+        String result = call(arguments());
         return new SnapshotToolResponse(new Response(result, "Browser snapshot completed"));
     }
 
@@ -66,23 +64,6 @@ public class SaaBrowserSnapshotTaker extends BaseSandboxAwareTool<SnapshotTool, 
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(SnapshotToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(SnapshotToolRequest.class);
     }
 }

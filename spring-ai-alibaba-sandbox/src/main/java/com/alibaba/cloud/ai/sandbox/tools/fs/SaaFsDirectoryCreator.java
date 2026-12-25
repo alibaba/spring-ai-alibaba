@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.CreateDirectoryTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsDirectoryCreator extends BaseSandboxAwareTool<CreateDirectoryTool, SaaFsDirectoryCreator.CreateDirectoryToolRequest, SaaFsDirectoryCreator.CreateDirectoryToolResponse> {
+public class SaaFsDirectoryCreator extends BaseSandboxAwareTool<SaaFsDirectoryCreator.CreateDirectoryToolRequest, SaaFsDirectoryCreator.CreateDirectoryToolResponse> {
     public SaaFsDirectoryCreator() {
-        super(new CreateDirectoryTool());
+        super(SandboxToolDefinitions.FS_CREATE_DIRECTORY);
     }
 
     @Override
     public CreateDirectoryToolResponse apply(CreateDirectoryToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_create_directory(request.path);
+        String result = call(arguments("path", request.path));
         return new CreateDirectoryToolResponse(new Response(result, "Filesystem create_directory completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsDirectoryCreator extends BaseSandboxAwareTool<CreateDirectoryT
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(CreateDirectoryToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(CreateDirectoryToolRequest.class);
     }
 }

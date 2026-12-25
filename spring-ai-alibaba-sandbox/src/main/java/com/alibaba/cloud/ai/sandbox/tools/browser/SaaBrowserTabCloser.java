@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.TabCloseTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserTabCloser extends BaseSandboxAwareTool<TabCloseTool, SaaBrowserTabCloser.TabCloseToolRequest, SaaBrowserTabCloser.TabCloseToolResponse> {
+public class SaaBrowserTabCloser extends BaseSandboxAwareTool<SaaBrowserTabCloser.TabCloseToolRequest, SaaBrowserTabCloser.TabCloseToolResponse> {
     public SaaBrowserTabCloser() {
-        super(new TabCloseTool());
+        super(SandboxToolDefinitions.BROWSER_TAB_CLOSE);
     }
 
     @Override
     public TabCloseToolResponse apply(TabCloseToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_tab_close(request.index);
+        String result = call(arguments("index", request.index));
         return new TabCloseToolResponse(new Response(result, "Browser tab_close completed"));
     }
 
@@ -73,23 +71,6 @@ public class SaaBrowserTabCloser extends BaseSandboxAwareTool<TabCloseTool, SaaB
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(TabCloseToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(TabCloseToolRequest.class);
     }
 }

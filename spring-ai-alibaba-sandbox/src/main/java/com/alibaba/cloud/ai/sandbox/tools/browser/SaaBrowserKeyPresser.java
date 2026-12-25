@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.PressKeyTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserKeyPresser extends BaseSandboxAwareTool<PressKeyTool, SaaBrowserKeyPresser.PressKeyToolRequest, SaaBrowserKeyPresser.PressKeyToolResponse> {
+public class SaaBrowserKeyPresser extends BaseSandboxAwareTool<SaaBrowserKeyPresser.PressKeyToolRequest, SaaBrowserKeyPresser.PressKeyToolResponse> {
 	public SaaBrowserKeyPresser() {
-		super(new PressKeyTool());
+		super(SandboxToolDefinitions.BROWSER_PRESS_KEY);
 	}
 
 	@Override
 	public PressKeyToolResponse apply(PressKeyToolRequest request, ToolContext toolContext) {
-		String result = sandboxTool.browser_press_key(request.key);
+		String result = call(arguments("key", request.key));
 		return new PressKeyToolResponse(new Response(result, "Browser press key completed"));
 	}
 
@@ -72,23 +70,6 @@ public class SaaBrowserKeyPresser extends BaseSandboxAwareTool<PressKeyTool, Saa
 	}
 
 	public RuntimeFunctionToolCallback<?, ?> buildTool() {
-		ObjectMapper mapper = new ObjectMapper();
-		String inputSchema = "";
-		try {
-			inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-		} catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-		}
-
-		return RuntimeFunctionToolCallback
-				.builder(
-						sandboxTool.getName(),
-						this
-				).description(sandboxTool.getDescription())
-				.inputSchema(
-						inputSchema
-				).inputType(PressKeyToolRequest.class)
-				.toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-				.build();
-	}
+        return buildTool(PressKeyToolRequest.class);
+    }
 }

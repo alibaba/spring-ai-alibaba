@@ -19,8 +19,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import com.alibaba.cloud.ai.sandbox.spi.SandboxSession;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxType;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.TabCloseTool;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
 
@@ -61,13 +62,29 @@ class SaaBrowserTabCloserTest {
 		private final List<Integer> indexes = new ArrayList<>();
 
 		RecordingTabCloser() {
-			this.sandboxTool = new TabCloseTool() {
+			setSession(new SandboxSession() {
 				@Override
-				public String browser_tab_close(Integer index) {
-					indexes.add(index);
+				public SandboxType type() {
+					return SandboxType.BROWSER;
+				}
+
+				@Override
+				public String callTool(String name, Map<String, Object> arguments) {
+					assertEquals("browser_tab_close", name);
+					indexes.add((Integer) arguments.get("index"));
 					return "closed";
 				}
-			};
+
+				@Override
+				public Map<String, Object> addMcpServers(Map<String, Object> serverConfigs, boolean overwrite) {
+					throw new UnsupportedOperationException();
+				}
+
+				@Override
+				public Map<String, Object> listTools(String toolType) {
+					throw new UnsupportedOperationException();
+				}
+			});
 		}
 
 	}

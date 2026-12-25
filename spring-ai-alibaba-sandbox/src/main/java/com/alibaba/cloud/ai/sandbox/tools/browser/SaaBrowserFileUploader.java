@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.FileUploadTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserFileUploader extends BaseSandboxAwareTool<FileUploadTool, SaaBrowserFileUploader.FileUploadToolRequest, SaaBrowserFileUploader.FileUploadToolResponse> {
+public class SaaBrowserFileUploader extends BaseSandboxAwareTool<SaaBrowserFileUploader.FileUploadToolRequest, SaaBrowserFileUploader.FileUploadToolResponse> {
     public SaaBrowserFileUploader() {
-        super(new FileUploadTool());
+        super(SandboxToolDefinitions.BROWSER_FILE_UPLOAD);
     }
 
     @Override
     public FileUploadToolResponse apply(FileUploadToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_file_upload(request.paths);
+        String result = call(arguments("paths", (Object) request.paths));
         return new FileUploadToolResponse(new Response(result, "Browser file upload completed"));
     }
 
@@ -72,23 +70,6 @@ public class SaaBrowserFileUploader extends BaseSandboxAwareTool<FileUploadTool,
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(FileUploadToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(FileUploadToolRequest.class);
     }
 }

@@ -16,15 +16,24 @@
 
 package com.alibaba.cloud.ai.sandbox;
 
-import io.agentscope.runtime.sandbox.box.Sandbox;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxSession;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolSchema;
 import org.springframework.ai.chat.model.ToolContext;
 
 import java.util.function.BiFunction;
 
+/**
+ * A Spring AI tool function bound to a sandbox session.
+ *
+ * <p>Implementations talk to the sandbox only through {@link SandboxSession}, so the
+ * callback class path does not depend on any concrete sandbox backend.
+ */
 public interface SandboxAwareTool<Req, Res> extends BiFunction<Req, ToolContext, Res> {
-	Sandbox getSandbox();
 
-	void setSandbox(Sandbox sandbox);
+	SandboxSession getSession();
 
-	Class<?> getSandboxClass();
+	void setSession(SandboxSession session);
+
+	SandboxToolSchema getSchema();
+
 }

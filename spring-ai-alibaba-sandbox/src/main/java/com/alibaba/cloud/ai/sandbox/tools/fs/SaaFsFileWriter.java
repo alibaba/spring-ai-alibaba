@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.WriteFileTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsFileWriter extends BaseSandboxAwareTool<WriteFileTool, SaaFsFileWriter.WriteFileToolRequest, SaaFsFileWriter.WriteFileToolResponse> {
+public class SaaFsFileWriter extends BaseSandboxAwareTool<SaaFsFileWriter.WriteFileToolRequest, SaaFsFileWriter.WriteFileToolResponse> {
     public SaaFsFileWriter() {
-        super(new WriteFileTool());
+        super(SandboxToolDefinitions.FS_WRITE_FILE);
     }
 
     @Override
     public WriteFileToolResponse apply(WriteFileToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_write_file(request.path, request.content);
+        String result = call(arguments("path", request.path, "content", request.content));
         return new WriteFileToolResponse(new Response(result, "Filesystem write_file completed"));
     }
 
@@ -78,23 +76,6 @@ public class SaaFsFileWriter extends BaseSandboxAwareTool<WriteFileTool, SaaFsFi
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(WriteFileToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(WriteFileToolRequest.class);
     }
 }
