@@ -26,6 +26,7 @@ import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -37,6 +38,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import static com.alibaba.cloud.ai.studio.core.rag.RagConstants.*;
@@ -96,6 +98,38 @@ class KnowledgeBaseRetrievalAdvisorTest {
 			.containsEntry("trace", "lesson-request");
 		assertThat(request.context().get(FILE_SEARCH_RESULT)).isEqualTo(hasOldResults ? old : null);
 		assertThat(events.get(2).chatResponse().getResult().getOutput().getText()).isEqualTo("Lesson answer");
+	}
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void shouldAugmentAnIndependentPromptWithoutMutatingTheCaller(boolean mutable) {
+		List<Document> retrieved = List.of(Document.builder().text("Current lesson experiment").build());
+		DocumentRetriever retriever = mock(DocumentRetriever.class);
+		when(retriever.retrieve(any())).thenReturn(retrieved);
+		AgentConfig config = new AgentConfig();
+		config.setFileSearch(new FileSearchOptions());
+		AgentContext context = new AgentContext();
+		context.setConfig(config);
+		KnowledgeBaseRetrievalAdvisor advisor = KnowledgeBaseRetrievalAdvisor.builder()
+			.documentRetriever(retriever)
+			.commonConfig(new CommonConfig())
+			.agentContext(context)
+			.scheduler(Schedulers.immediate())
+			.build();
+		List<Message> original = List.of(new SystemMessage("Use these references: {documents}"),
+				new UserMessage("Explain the experiment"));
+		Prompt prompt = new Prompt(mutable ? new ArrayList<>(original) : original);
+		ChatClientRequest request = ChatClientRequest.builder()
+			.prompt(prompt)
+			.context(Map.of("trace", "lesson-request"))
+			.build();
+		ChatClientRequest advised = advisor.before(request, null);
+		assertThat(advised.prompt().getSystemMessage().getText()).contains("Current lesson experiment");
+		assertThat(advised.prompt().getUserMessage().getText()).isEqualTo("Explain the experiment");
+		assertThat(advised.prompt().getInstructions()).hasSize(2);
+		assertThat(advised.context()).containsEntry(FILE_SEARCH_RESULT, retrieved)
+			.containsEntry("trace", "lesson-request");
+		assertThat(request.prompt().getInstructions()).containsExactlyElementsOf(original);
+		assertThat(request.prompt().getSystemMessage().getText()).isEqualTo("Use these references: {documents}");
 	}
 
 }
