@@ -41,6 +41,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -272,8 +273,39 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		return format("thread-%s", threadId);
 	}
 
+	/**
+	 * Validates that a thread id can be used as a single checkpoint file name element.
+	 * <p>
+	 * The thread id becomes part of the file name of the legacy checkpoint file, so a
+	 * thread id that carries path information would let the checkpoint be written
+	 * outside the target folder.
+	 * </p>
+	 * @param threadId the thread id to validate
+	 */
+	private static void validateThreadId(String threadId) {
+		if (threadId == null || threadId.trim().isEmpty()) {
+			throw new IllegalArgumentException("threadId cannot be null or empty");
+		}
+		Path candidate;
+		try {
+			candidate = Paths.get(threadId);
+		}
+		catch (InvalidPathException ex) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId, ex);
+		}
+		if (candidate.isAbsolute() || candidate.getNameCount() != 1 || ".".equals(threadId) || "..".equals(threadId)) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
+		}
+	}
+
 	private Path getPath(RunnableConfig config) {
-		return Paths.get(targetFolder.toString(), getBaseName(config).concat(EXTENSION));
+		var threadId = config.threadId().orElse(THREAD_ID_DEFAULT);
+		validateThreadId(threadId);
+		Path path = targetFolder.toAbsolutePath().normalize().resolve(getBaseName(config).concat(EXTENSION));
+		if (!path.getParent().equals(targetFolder.toAbsolutePath().normalize())) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
+		}
+		return path;
 	}
 
 	private File getFile(RunnableConfig config) {
