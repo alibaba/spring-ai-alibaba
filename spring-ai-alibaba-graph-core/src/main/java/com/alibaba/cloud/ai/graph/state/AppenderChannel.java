@@ -48,6 +48,16 @@ public class AppenderChannel<T> implements Channel<List<T>> {
 		 */
 		int compareTo(T element, int atIndex);
 
+		/** Returns the position of the element to remove, or -1 if none matches. */
+		default int indexToRemove(List<T> elements) {
+			for (int index = 0; index < elements.size(); index++) {
+				if (compareTo(elements.get(index), index) == 0) {
+					return index;
+				}
+			}
+			return -1;
+		}
+
 	}
 
 
@@ -135,18 +145,16 @@ public class AppenderChannel<T> implements Channel<List<T>> {
 	 * Removes an element from the list that matches the specified identifier.
 	 *
 	 * <p>
-	 * This method iterates over the provided list and removes the first element for which
+	 * This method iterates over the provided list and removes the first matching element in the requested order for which
 	 * the {@link RemoveIdentifier#compareTo} method returns zero.
 	 * </p>
 	 * @param result the list to be modified
 	 * @param removeIdentifier the identifier used to find the element to remove
 	 */
 	private void removeFromList(List<T> result, RemoveIdentifier<T> removeIdentifier) {
-		for (int i = 0; i < result.size(); i++) {
-			if (removeIdentifier.compareTo(result.get(i), i) == 0) {
-				result.remove(i);
-				break;
-			}
+		int index = removeIdentifier.indexToRemove(result);
+		if (index >= 0) {
+			result.remove(index);
 		}
 	}
 
