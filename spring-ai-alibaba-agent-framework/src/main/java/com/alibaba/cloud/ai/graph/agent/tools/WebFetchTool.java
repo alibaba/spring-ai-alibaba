@@ -125,13 +125,19 @@ public class WebFetchTool implements BiFunction<WebFetchTool.Request, ToolContex
 	private final int maxRetries;
 
 	private WebFetchTool(ChatClient chatClient, int maxContentLength, int maxCacheSize, int maxRetries) {
+		this(chatClient, maxContentLength, maxCacheSize, maxRetries,
+				HttpClient.newBuilder()
+					.followRedirects(HttpClient.Redirect.ALWAYS)
+					.connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+					.build());
+	}
+
+	WebFetchTool(ChatClient chatClient, int maxContentLength, int maxCacheSize, int maxRetries,
+			HttpClient httpClient) {
 		this.chatClient = chatClient;
 		this.maxContentLength = maxContentLength;
 		this.maxRetries = maxRetries;
-		this.httpClient = HttpClient.newBuilder()
-			.followRedirects(HttpClient.Redirect.ALWAYS)
-			.connectTimeout(DEFAULT_CONNECT_TIMEOUT)
-			.build();
+		this.httpClient = httpClient;
 		this.htmlToMarkdownConverter = FlexmarkHtmlConverter.builder().build();
 		this.urlCache = Caffeine.newBuilder()
 			.maximumSize(maxCacheSize)
@@ -215,12 +221,14 @@ public class WebFetchTool implements BiFunction<WebFetchTool.Request, ToolContex
 		mdContent = truncate(mdContent);
 
 		// Summarize with AI
-		String summary = summarize(mdContent, prompt);
+		SummarizeResult summary = summarize(mdContent, prompt);
 
-		// Cache the content
-		this.urlCache.put(cacheKey, summary);
+		// Cache only successful summarization results to avoid caching transient errors
+		if (summary.cacheable()) {
+			this.urlCache.put(cacheKey, summary.content());
+		}
 
-		return summary;
+		return summary.content();
 	}
 
 	private String buildCacheKey(String url, String prompt) {
@@ -366,18 +374,24 @@ public class WebFetchTool implements BiFunction<WebFetchTool.Request, ToolContex
 			});
 	}
 
-	private String summarize(String content, String userQuery) {
+	private SummarizeResult summarize(String content, String userQuery) {
 		try {
 			String response = this.chatClient.prompt()
 				.user(u -> u.text(FETCH_SUMMARIZE_PROMPT).param("content", content).param("userQuery", userQuery))
 				.call()
 				.content();
-			return response != null ? response : "Error: Received empty response from AI model";
+			if (response == null) {
+				return new SummarizeResult("Error: Received empty response from AI model", false);
+			}
+			return new SummarizeResult(response, true);
 		}
 		catch (Exception e) {
 			logger.error("Failed to summarize content", e);
-			return "Error summarizing content: " + e.getMessage();
+			return new SummarizeResult("Error summarizing content: " + e.getMessage(), false);
 		}
+	}
+
+	private record SummarizeResult(String content, boolean cacheable) {
 	}
 
 	private String truncate(String content) {
