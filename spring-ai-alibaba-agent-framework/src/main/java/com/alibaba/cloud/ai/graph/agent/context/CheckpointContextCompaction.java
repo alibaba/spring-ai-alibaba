@@ -52,7 +52,8 @@ import org.springframework.util.StringUtils;
  * Summarizes completed conversation turns for model input. The model node stores the
  * summary in checkpoint state and retains the original messages for replay and recovery.
  * The text transcript cannot represent attachments or non-text tool results.
- * These turns stay intact, with adjacent text summarized separately in place.
+ * These turns and turns that exceed the summary input budget stay intact, with
+ * adjacent text summarized separately in place.
  */
 public final class CheckpointContextCompaction {
 
@@ -166,18 +167,28 @@ public final class CheckpointContextCompaction {
 		int first = 0;
 		int last = cutoffs.size() - 1;
 		while (first <= last) {
-			int middle = first + (last - first) / 2;
+			// Find a whole turn that fits before binary-searching for the longest extension.
+			int middle = candidate == null ? first : first + (last - first) / 2;
 			int cutoff = cutoffs.get(middle);
 			Prompt input = summaryInput(history.subList(start, cutoff), summary);
-			if (input != null && this.tokenCounter.countTokens(input.getInstructions()) > this.maxSummaryInputTokens) {
+			if (input == null) {
+				first++;
+			}
+			else if (this.tokenCounter.countTokens(input.getInstructions()) <= this.maxSummaryInputTokens) {
+				candidate = input;
+				boundary = cutoff;
+				first = middle + 1;
+			}
+			else if (candidate != null) {
 				last = middle - 1;
 			}
+			else if (summary != null) {
+				// Keep the saved summary in place and try the new turn on its own.
+				summary = null;
+			}
 			else {
-				if (input != null) {
-					candidate = input;
-					boundary = cutoff;
-				}
-				first = middle + 1;
+				start = cutoff;
+				first++;
 			}
 		}
 		if (candidate == null) {

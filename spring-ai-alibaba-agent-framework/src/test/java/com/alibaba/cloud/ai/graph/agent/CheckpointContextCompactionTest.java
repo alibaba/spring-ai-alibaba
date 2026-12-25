@@ -445,6 +445,85 @@ class CheckpointContextCompactionTest {
 	}
 
 	@Test
+	void compactsAndRestoresLaterTextWhenTheFirstTurnExceedsThePromptBudget() {
+		var prompts = new ArrayList<String>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer("summary");
+		}, 140).maxSummaryInputTokens(700).keepRecentTurns(1).build();
+		List<Message> history = List.of(new UserMessage(EARLY + EARLY), new AssistantMessage("before"),
+				new UserMessage(LATER), new AssistantMessage("after"), new UserMessage("next"));
+
+		var prepared = policy.prepare(history, null);
+		assertThat(prompts).singleElement().asString().contains(LATER, "after").doesNotContain(EARLY, "before", "next");
+		assertThat(prepared.messages()).extracting(Message::getText).containsExactly(EARLY + EARLY, "before",
+				"Summary of earlier conversation:\nsummary", "next");
+		var record = prepared.checkpointUpdate();
+		assertThat(record).containsEntry("version", 2);
+		var restored = policy.prepare(history, record);
+		assertThat(restored.messages()).isEqualTo(prepared.messages());
+		assertThat(restored.checkpointUpdate()).isEmpty();
+		assertThat(prompts).hasSize(1);
+
+		var edited = new ArrayList<>(history);
+		edited.set(0, new UserMessage("edited"));
+		var restoreOnly = CheckpointContextCompaction.builder(prompt -> answer("unused"), Integer.MAX_VALUE).build();
+		assertThat(restoreOnly.prepare(edited, record).messages()).isEqualTo(edited);
+	}
+
+	@Test
+	void skipsOversizedTurnsTogetherWithTheirToolResultsButStopsAtPendingCalls() {
+		var prompts = new ArrayList<String>();
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer("summary");
+		}, 140).maxSummaryInputTokens(700).keepRecentTurns(1).build();
+		var call = new AssistantMessage.ToolCall("lookup", "function", "find", "{}");
+		var assistant = AssistantMessage.builder().toolCalls(List.of(call)).build();
+		var result = ToolResponseMessage.builder()
+			.responses(List.of(new ToolResponseMessage.ToolResponse("lookup", "find", EARLY + EARLY))).build();
+		List<Message> history = List.of(new SystemMessage("instructions"), new UserMessage(EARLY + EARLY),
+				new AssistantMessage("before"), new UserMessage("search"), assistant, result,
+				new UserMessage(LATER), new AssistantMessage("after"), new UserMessage("follow-up"),
+				new AssistantMessage("more"), new UserMessage(EARLY), new AssistantMessage("tail"),
+				new UserMessage("next"));
+
+		var pending = new ArrayList<>(history);
+		pending.remove(result);
+		assertThat(policy.prepare(pending, null).messages()).isEqualTo(pending);
+		assertThat(prompts).isEmpty();
+
+		var prepared = policy.prepare(history, null);
+		assertThat(prompts).singleElement().asString().contains(LATER, "follow-up", "more")
+			.doesNotContain(EARLY, "lookup", "search", "tail");
+		assertThat(prepared.messages()).startsWith(history.subList(0, 6).toArray(Message[]::new));
+		assertThat(prepared.messages()).extracting(Message::getText)
+			.endsWith("Summary of earlier conversation:\nsummary", EARLY, "tail", "next");
+	}
+
+	@Test
+	void retainsThePreviousSummaryWhenOnlyTheNewTurnFitsByItself() {
+		var prompts = new ArrayList<String>();
+		String previous = "previous decision ".repeat(60);
+		var policy = CheckpointContextCompaction.builder(prompt -> {
+			prompts.add(prompt.getUserMessage().getText());
+			return answer(prompts.size() == 1 ? previous : "new summary");
+		}, 140).maxSummaryInputTokens(700).keepRecentTurns(1).build();
+		var history = new ArrayList<Message>(List.of(new UserMessage(EARLY), new AssistantMessage("before"),
+				new UserMessage(LATER)));
+		var first = policy.prepare(history, null);
+		history.addAll(List.of(new AssistantMessage("after"), new UserMessage("next")));
+
+		var second = policy.prepare(history, first.checkpointUpdate());
+		assertThat(prompts).hasSize(2);
+		assertThat(prompts.get(1)).contains(LATER).doesNotContain("previous decision", EARLY);
+		assertThat(second.messages()).extracting(Message::getText).containsExactly(
+				"Summary of earlier conversation:\n" + previous, "Summary of earlier conversation:\nnew summary", "next");
+		assertThat(policy.prepare(history, second.checkpointUpdate()).messages()).isEqualTo(second.messages());
+		assertThat(prompts).hasSize(2);
+	}
+
+	@Test
 	void respectsTheInputBudgetAndStopsAtUnsettledToolsEvenInAnImageTurn() {
 		var prompts = new ArrayList<String>();
 		var policy = CheckpointContextCompaction.builder(prompt -> {
