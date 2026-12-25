@@ -61,9 +61,13 @@ public class MainGraphExecutor extends BaseGraphExecutor {
 				return handleCompletion(context, resultValue);
 			}
 			if (context.isMaxIterationsReached()) {
-				return context.isParallelBranch()
-						? graphError(context, new IllegalStateException("Parallel branch reached the graph recursion limit"))
-						: handleCompletion(context, resultValue);
+				if (context.isParallelBranch()) {
+					return graphError(context, new IllegalStateException("Parallel branch reached the graph recursion limit"));
+				}
+				// END requires no further node execution. Only a truncated run must keep its checkpoint.
+				if (!context.isEndNode()) {
+					return graphError(context, new IllegalStateException("Main graph reached the graph recursion limit"));
+				}
 			}
 
 			final var returnFromEmbed = context.getReturnFromEmbedAndReset();
