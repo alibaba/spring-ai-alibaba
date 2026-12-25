@@ -115,6 +115,26 @@ class MergeStrategyTest {
     }
 
     @Test
+    void testMergePlanWithParentReference() {
+        PlanState oldPlan = new PlanState("Original title", null, null);
+        oldPlan.metrics = new PlanMetrics(4, null);
+        oldPlan.metrics.plan = oldPlan;
+        PlanState newPlan = new PlanState(null, null, "Running");
+        newPlan.metrics = new PlanMetrics(null, 2);
+        newPlan.metrics.plan = newPlan;
+
+        PlanState result = (PlanState) strategy.apply(oldPlan, newPlan);
+
+        assertSame(result, result.metrics.plan);
+        assertEquals("Original title", result.title);
+        assertEquals("Running", result.status);
+        assertEquals(4, result.metrics.totalSteps);
+        assertEquals(2, result.metrics.completedSteps);
+        assertSame(oldPlan, oldPlan.metrics.plan);
+        assertSame(newPlan, newPlan.metrics.plan);
+    }
+
+    @Test
     void testMergeObjectMapFields() {
         PlanState oldPlan = new PlanState("Original title", null, null);
         oldPlan.metadata.put("source", "planner");
@@ -181,6 +201,8 @@ class MergeStrategyTest {
     }
 
     private static class PlanMetrics {
+
+        private PlanState plan;
 
         private Integer totalSteps;
 

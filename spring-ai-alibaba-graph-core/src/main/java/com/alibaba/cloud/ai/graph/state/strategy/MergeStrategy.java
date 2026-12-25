@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,29 +64,44 @@ public class MergeStrategy implements KeyStrategy {
 		}
 
 		if (shouldMergeObjectFields(oldValue.getClass())) {
-			return mergeObjectFields(oldValue, newValue).orElse(newValue);
+			return mergeObjectFields(oldValue, newValue, new IdentityHashMap<>()).orElse(newValue);
 		}
 
 		return newValue;
 	}
 
-	private Optional<Object> mergeObjectFields(Object oldValue, Object newValue) {
+	private Optional<Object> mergeObjectFields(Object oldValue, Object newValue,
+			IdentityHashMap<Object, IdentityHashMap<Object, Object>> active) {
+		// A back reference must point to the result being built for this exact pair.
+		var updates = active.computeIfAbsent(oldValue, key -> new IdentityHashMap<>());
+		Object existing = updates.get(newValue);
+		if (existing != null) {
+			return Optional.of(existing);
+		}
 		try {
 			Object mergedValue = createInstance(oldValue.getClass());
+			updates.put(newValue, mergedValue);
 			for (Field field : mergeableFields(oldValue.getClass())) {
 				field.setAccessible(true);
 				Object oldFieldValue = field.get(oldValue);
 				Object newFieldValue = field.get(newValue);
-				field.set(mergedValue, mergeFieldValue(oldFieldValue, newFieldValue));
+				field.set(mergedValue, mergeFieldValue(oldFieldValue, newFieldValue, active));
 			}
 			return Optional.of(mergedValue);
 		}
 		catch (ReflectiveOperationException | RuntimeException ex) {
 			return Optional.empty();
 		}
+		finally {
+			updates.remove(newValue);
+			if (updates.isEmpty()) {
+				active.remove(oldValue);
+			}
+		}
 	}
 
-	private Object mergeFieldValue(Object oldValue, Object newValue) {
+	private Object mergeFieldValue(Object oldValue, Object newValue,
+			IdentityHashMap<Object, IdentityHashMap<Object, Object>> active) {
 		if (newValue == null) {
 			return oldValue;
 		}
@@ -101,7 +117,7 @@ public class MergeStrategy implements KeyStrategy {
 		}
 
 		if (oldValue.getClass() == newValue.getClass() && shouldMergeObjectFields(oldValue.getClass())) {
-			return mergeObjectFields(oldValue, newValue).orElse(newValue);
+			return mergeObjectFields(oldValue, newValue, active).orElse(newValue);
 		}
 
 		return newValue;
