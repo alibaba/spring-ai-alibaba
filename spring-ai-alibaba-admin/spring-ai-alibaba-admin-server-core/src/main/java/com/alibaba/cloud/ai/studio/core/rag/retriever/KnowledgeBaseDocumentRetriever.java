@@ -101,7 +101,7 @@ public class KnowledgeBaseDocumentRetriever implements DocumentRetriever {
 			List<Document> results = documents.stream()
 				.sorted(Comparator.comparing(Document::getScore, Comparator.nullsLast(Comparator.reverseOrder())))
 				.filter(x -> x.getScore() != null
-						&& (similarityThreshold == null || x.getScore() > similarityThreshold))
+						&& (similarityThreshold == null || x.getScore() >= similarityThreshold))
 				.limit(topK != null ? topK.longValue() : Long.MAX_VALUE)
 				.toList();
 
