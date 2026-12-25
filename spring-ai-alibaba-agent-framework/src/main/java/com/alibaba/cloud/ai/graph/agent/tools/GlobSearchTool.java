@@ -32,9 +32,8 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.List;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.regex.PatternSyntaxException;
@@ -102,22 +101,25 @@ public class GlobSearchTool implements BiFunction<GlobSearchTool.Request, ToolCo
 
 			// Use PathMatcher for glob pattern matching
 			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
-			List<FileInfo> matchingFiles = new ArrayList<>(maxResults + 1);
+			Comparator<FileInfo> newestFirst = Comparator.comparing(FileInfo::modifiedTime).reversed()
+					.thenComparing(FileInfo::path);
+			// Visit order is arbitrary. Evict the lowest-ranked match whenever we exceed the limit.
+			PriorityQueue<FileInfo> matchingFiles = new PriorityQueue<>(newestFirst.reversed());
 			final boolean[] truncated = { false };
 
 			Files.walkFileTree(basePath, new SimpleFileVisitor<>() {
 				@Override
 				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-					if (matchingFiles.size() >= maxResults) {
-						truncated[0] = true;
-						return FileVisitResult.TERMINATE;
-					}
 					Path relativePath = basePath.relativize(file);
 					if (matcher.matches(relativePath)) {
 						try {
 							String virtualPath = "/" + rootPath.relativize(file).toString().replace("\\", "/");
 							Instant modifiedTime = attrs.lastModifiedTime().toInstant();
 							matchingFiles.add(new FileInfo(virtualPath, modifiedTime));
+							if (matchingFiles.size() > maxResults) {
+								matchingFiles.poll();
+								truncated[0] = true;
+							}
 						} catch (Exception e) {
 							// Skip files that can't be processed
 						}
@@ -136,10 +138,8 @@ public class GlobSearchTool implements BiFunction<GlobSearchTool.Request, ToolCo
 				return "No files found";
 			}
 
-			// Sort by modification time (most recent first)
-			matchingFiles.sort(Comparator.comparing(FileInfo::modifiedTime).reversed());
-
 			String result = matchingFiles.stream()
+					.sorted(newestFirst)
 					.map(FileInfo::path)
 					.collect(Collectors.joining("\n"));
 			if (truncated[0]) {
