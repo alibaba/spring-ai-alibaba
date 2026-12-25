@@ -129,15 +129,13 @@ public class ContextEditingInterceptor extends ModelInterceptor {
 	}
 
 	private Message clearToolContent(Message message) {
-		if (message instanceof ToolResponseMessage response
-				&& response.getResults().stream().noneMatch(result -> excludeTools.contains(result.name()))) {
+		if (message instanceof ToolResponseMessage response) {
 			var edited = response.getParts().stream().map(this::clearResult).toList();
 			if (!edited.equals(response.getParts())) {
 				return ToolResponseMessage.builder().parts(edited).metadata(response.getMetadata()).build();
 			}
 		}
-		if (clearToolInputs && message instanceof AssistantMessage assistant
-				&& assistant.getToolCalls().stream().noneMatch(call -> excludeTools.contains(call.name()))) {
+		if (clearToolInputs && message instanceof AssistantMessage assistant) {
 			var edited = assistant.getParts().stream().map(this::clearCall).toList();
 			if (!edited.equals(assistant.getParts())) {
 				return AssistantMessage.builder().parts(edited).properties(assistant.getMetadata()).build();
@@ -147,7 +145,8 @@ public class ContextEditingInterceptor extends ModelInterceptor {
 	}
 
 	private MessagePart clearResult(MessagePart part) {
-		if (part instanceof ToolResultPart result && result.payload() == null && !ToolResultArchive.isArchived(result)) {
+		if (part instanceof ToolResultPart result && !excludeTools.contains(result.name())
+				&& result.payload() == null && !ToolResultArchive.isArchived(result)) {
 			return new ToolResultPart(result.id(), result.name(), List.of(TextPart.of(placeholder)),
 					result.isError(), null, result.attributes());
 		}
@@ -156,7 +155,7 @@ public class ContextEditingInterceptor extends ModelInterceptor {
 
 	private MessagePart clearCall(MessagePart part) {
 		// A provider may verify the payload against the original call.
-		if (part instanceof ToolCallPart call && call.payload() == null) {
+		if (part instanceof ToolCallPart call && !excludeTools.contains(call.toolCall().name()) && call.payload() == null) {
 			var original = call.toolCall();
 			var cleared = new AssistantMessage.ToolCall(original.id(), original.type(), original.name(), "{}");
 			return new ToolCallPart(cleared, null, call.attributes());

@@ -240,6 +240,33 @@ class ContextEditingTest {
 		return messages;
 	}
 
+	@Test
+	void excludedToolDoesNotPreventEditingItsBatchSibling() {
+		var retainedCall = new AssistantMessage.ToolCall("a", "function", "lookup", "{\"key\":\"one\"}");
+		var editableCall = new AssistantMessage.ToolCall("b", "function", "report", "{\"key\":\"two\"}");
+		var calls = AssistantMessage.builder().toolCalls(List.of(retainedCall, editableCall)).build();
+		var results = ToolResponseMessage.builder().responses(List.of(
+				new ToolResponseMessage.ToolResponse("a", "lookup", "keep the lookup result"),
+				new ToolResponseMessage.ToolResponse("b", "report", "r".repeat(400)))).build();
+		var interceptor = ContextEditingInterceptor.builder().trigger(0).keep(0).clearAtLeast(1000)
+				.clearToolInputs(true).excludeTools("lookup").build();
+
+		var observed = new AtomicReference<List<Message>>();
+		interceptor.interceptModel(ModelRequest.builder().messages(List.of(calls, results)).build(), request -> {
+			observed.set(request.getMessages());
+			return ModelResponse.of(new AssistantMessage("done"));
+		});
+
+		var editedCalls = assertInstanceOf(AssistantMessage.class, observed.get().get(0));
+		assertSame(calls.getParts().get(0), editedCalls.getParts().get(0));
+		assertEquals("{}", editedCalls.getToolCalls().get(1).arguments());
+		var editedResults = assertInstanceOf(ToolResponseMessage.class, observed.get().get(1));
+		assertSame(results.getResults().get(0), editedResults.getResults().get(0));
+		assertEquals("b", editedResults.getResults().get(1).id());
+		assertEquals(List.of(TextPart.of(PLACEHOLDER)), editedResults.getResults().get(1).content());
+		assertEquals(editableCall.arguments(), calls.getToolCalls().get(1).arguments());
+	}
+
 	private ToolResponseMessage toolResponse(String id, String name, String data) {
 		return ToolResponseMessage.builder()
 				.responses(List.of(new ToolResponseMessage.ToolResponse(id, name, data)))
