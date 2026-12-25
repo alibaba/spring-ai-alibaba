@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.store.stores.RedisStore;
 
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -71,6 +72,30 @@ public class StoreIntegrationTest {
 		testNamespaceOperations(store);
 
 		store.clear();
+	}
+
+	@Test
+	void nullFilterMatchesOnlyItemsWithAnExplicitNullValue() {
+		List<Store> stores = Arrays.asList(new MemoryStore(), new FileSystemStore(tempDir), createDatabaseStore(),
+				new RedisStore(), new MongoStore());
+		List<String> namespace = List.of("tasks");
+		StoreSearchRequest request = StoreSearchRequest.builder()
+			.namespace(namespace)
+			.filter(Collections.singletonMap("completedAt", null))
+			.build();
+
+		for (Store store : stores) {
+			store.putItem(StoreItem.of(namespace, "pending", Collections.singletonMap("completedAt", null)));
+			store.putItem(StoreItem.of(namespace, "done", Map.of("completedAt", "2026-01-01")));
+			store.putItem(StoreItem.of(namespace, "note", Map.of("text", "hello")));
+
+			StoreSearchResult result = store.searchItems(request);
+			assertThat(result.getItems()).as(store.getClass().getSimpleName())
+				.extracting(StoreItem::getKey)
+				.containsExactly("pending");
+			assertThat(result.getTotalCount()).isEqualTo(1);
+			store.clear();
+		}
 	}
 
 	@Test
