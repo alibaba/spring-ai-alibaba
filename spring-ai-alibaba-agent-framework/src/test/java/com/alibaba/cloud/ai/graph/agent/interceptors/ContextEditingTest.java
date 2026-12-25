@@ -267,6 +267,52 @@ class ContextEditingTest {
 		assertEquals(editableCall.arguments(), calls.getToolCalls().get(1).arguments());
 	}
 
+	@Test
+	void retainedResultsDoNotSpendTheClearingBudget() {
+		var retained = new ToolResponseMessage.ToolResponse("a", "lookup", "x".repeat(8000));
+		var editable = new ToolResponseMessage.ToolResponse("b", "report", "s".repeat(40));
+		var mixed = ToolResponseMessage.builder().responses(List.of(retained, editable)).build();
+		var later = toolResponse("c", "report", "y".repeat(4000));
+		var tail = toolResponse("d", "report", "z".repeat(4000));
+
+		var interceptor = ContextEditingInterceptor.builder().trigger(0).keep(0).clearAtLeast(1000)
+				.excludeTools("lookup").build();
+		var observed = new AtomicReference<List<Message>>();
+		interceptor.interceptModel(ModelRequest.builder().messages(List.of(mixed, later, tail)).build(), request -> {
+			observed.set(request.getMessages());
+			return ModelResponse.of(new AssistantMessage("done"));
+		});
+
+		var first = assertInstanceOf(ToolResponseMessage.class, observed.get().get(0));
+		assertSame(mixed.getResults().get(0), first.getResults().get(0));
+		assertEquals(List.of(TextPart.of(PLACEHOLDER)), first.getResults().get(1).content());
+		var second = assertInstanceOf(ToolResponseMessage.class, observed.get().get(1));
+		assertEquals(List.of(TextPart.of(PLACEHOLDER)), second.getResults().get(0).content());
+		assertSame(tail, observed.get().get(2));
+	}
+
+	@Test
+	void retainedCallArgumentsDoNotSpendTheClearingBudget() {
+		var retained = new AssistantMessage.ToolCall("a", "function", "lookup", "x".repeat(8000));
+		var editable = new AssistantMessage.ToolCall("b", "function", "report", "s".repeat(40));
+		var mixed = AssistantMessage.builder().toolCalls(List.of(retained, editable)).build();
+		var later = assistantToolCall("c", "report", "y".repeat(4000));
+		var interceptor = ContextEditingInterceptor.builder().trigger(0).keep(0).clearAtLeast(1000)
+				.clearToolInputs(true).excludeTools("lookup").build();
+
+		var observed = new AtomicReference<List<Message>>();
+		interceptor.interceptModel(ModelRequest.builder().messages(List.of(mixed, later)).build(), request -> {
+			observed.set(request.getMessages());
+			return ModelResponse.of(new AssistantMessage("done"));
+		});
+
+		var first = assertInstanceOf(AssistantMessage.class, observed.get().get(0));
+		assertEquals(retained, first.getToolCalls().get(0));
+		assertEquals("{}", first.getToolCalls().get(1).arguments());
+		var second = assertInstanceOf(AssistantMessage.class, observed.get().get(1));
+		assertEquals("{}", second.getToolCalls().get(0).arguments());
+	}
+
 	private ToolResponseMessage toolResponse(String id, String name, String data) {
 		return ToolResponseMessage.builder()
 				.responses(List.of(new ToolResponseMessage.ToolResponse(id, name, data)))

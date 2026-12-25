@@ -122,10 +122,23 @@ public class ContextEditingInterceptor extends ModelInterceptor {
 			Message original = messages.get(i);
 			Message replacement = clearToolContent(original);
 			if (replacement != original) {
-				candidates.add(new ClearableToolMessage(i, replacement, tokenCounter.countTokens(List.of(original))));
+				candidates.add(new ClearableToolMessage(i, replacement, clearingCredit(original, replacement)));
 			}
 		}
 		return candidates.subList(0, Math.max(0, candidates.size() - keep));
+	}
+
+	private int clearingCredit(Message original, Message replacement) {
+		int tokens = tokenCounter.countTokens(List.of(original));
+		if (excludeTools.isEmpty()) {
+			return tokens;
+		}
+		boolean hasExcludedTool = original instanceof ToolResponseMessage response
+				? response.getResults().stream().anyMatch(result -> excludeTools.contains(result.name()))
+				: original instanceof AssistantMessage assistant
+						&& assistant.getToolCalls().stream().anyMatch(call -> excludeTools.contains(call.name()));
+		// An excluded sibling stays in the prompt. Only credit the reduction from editing this batch.
+		return hasExcludedTool ? Math.max(0, tokens - tokenCounter.countTokens(List.of(replacement))) : tokens;
 	}
 
 	private Message clearToolContent(Message message) {
