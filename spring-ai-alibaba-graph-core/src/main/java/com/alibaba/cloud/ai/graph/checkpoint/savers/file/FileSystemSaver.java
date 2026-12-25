@@ -278,13 +278,18 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	 * <p>
 	 * The thread id becomes part of the file name of the legacy checkpoint file, so a
 	 * thread id that carries path information would let the checkpoint be written
-	 * outside the target folder.
+	 * outside the target folder. Both separators are rejected explicitly, because a
+	 * backslash is a valid file name character on POSIX systems and would otherwise
+	 * only be rejected on Windows.
 	 * </p>
 	 * @param threadId the thread id to validate
 	 */
 	private static void validateThreadId(String threadId) {
 		if (threadId == null || threadId.trim().isEmpty()) {
 			throw new IllegalArgumentException("threadId cannot be null or empty");
+		}
+		if (threadId.indexOf('/') >= 0 || threadId.indexOf('\\') >= 0) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
 		}
 		Path candidate;
 		try {
@@ -301,8 +306,9 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	private Path getPath(RunnableConfig config) {
 		var threadId = config.threadId().orElse(THREAD_ID_DEFAULT);
 		validateThreadId(threadId);
-		Path path = targetFolder.toAbsolutePath().normalize().resolve(getBaseName(config).concat(EXTENSION));
-		if (!path.getParent().equals(targetFolder.toAbsolutePath().normalize())) {
+		Path folder = targetFolder.toAbsolutePath();
+		Path path = folder.resolve(getBaseName(config).concat(EXTENSION));
+		if (!path.getParent().equals(folder)) {
 			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
 		}
 		return path;

@@ -44,10 +44,20 @@ public class FileSystemSaverThreadIdTraversalTest {
 	Path root;
 
 	@ParameterizedTest
-	@ValueSource(strings = { "../escaped", "x/../../escaped", "../../escaped", "..", ".", "a/b/c", "a\\b" })
+	@ValueSource(strings = { "../escaped", "x/../../escaped", "../../escaped", "..", ".", "a/b/c" })
 	public void threadIdCannotEscapeTheTargetFolder(String threadId) throws Exception {
 		FileSystemSaver saver = saver();
 		RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+
+		assertThrows(IllegalArgumentException.class, () -> saver.put(config, checkpoint()));
+
+		assertNoFileOutsideTargetFolder();
+	}
+
+	@Test
+	public void backslashInThreadIdIsRejectedOnEveryPlatform() throws Exception {
+		FileSystemSaver saver = saver();
+		RunnableConfig config = RunnableConfig.builder().threadId("a\\b").build();
 
 		assertThrows(IllegalArgumentException.class, () -> saver.put(config, checkpoint()));
 
