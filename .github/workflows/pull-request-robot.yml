@@ -28,9 +28,11 @@ on:
 jobs:
   labeler:
     if: github.event.workflow_run.event == 'pull_request'
-    # Serialize labeler runs per head branch: actions/labeler reads and writes labels.
+    # Serialize labeler runs per head commit. Keying by head repository and branch would
+    # make unrelated fork PRs with the same branch name share a group; GitHub replaces a
+    # previously pending run in that group even when cancel-in-progress is false.
     concurrency:
-      group: pull-request-robot-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: pull-request-robot-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     permissions:
       contents: read
