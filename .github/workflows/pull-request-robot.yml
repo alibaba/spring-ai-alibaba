@@ -15,17 +15,73 @@
 #
 name: 🚀 Pull Request Robot
 on:
-  - pull_request_target
+  # GitHub blocks pull_request_target by default in public repositories since 2026-12-02,
+  # unless the repository's Actions event policy explicitly allows it.
+  # Run the labeler after the dedicated trigger workflow; workflow_run provides the
+  # write token on the default branch. First-time contributors still need approval
+  # before the triggering pull_request workflow runs.
+  workflow_run:
+    workflows:
+      - PR Labeler Trigger
+    types:
+      - completed
 jobs:
   labeler:
+    if: github.event.workflow_run.event == 'pull_request'
+    # Serialize labeler runs per head commit. Keying by head repository and branch would
+    # make unrelated fork PRs with the same branch name share a group; GitHub replaces a
+    # previously pending run in that group even when cancel-in-progress is false.
+    concurrency:
+      group: pull-request-robot-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write
     runs-on: ubuntu-22.04
     steps:
+      # workflow_run runs from the default branch; never check out the triggering pull request here.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/labeler@v5
         with:
-          repo-token: "${{secrets.GITHUB_TOKEN}}"
+          sparse-checkout: |
+            tools/ci-config/labeler.yml
+          sparse-checkout-cone-mode: false
+      - name: Reject unsupported branch rules
+        run: |
+          # actions/labeler reads head/base branch names from payload.pull_request, which
+          # workflow_run does not provide. Fail loudly instead of silently skipping labels.
+          if grep -nE '^[[:space:]]*(-[[:space:]]*)?(head-branch|base-branch):' tools/ci-config/labeler.yml; then
+            echo "::error file=tools/ci-config/labeler.yml::head-branch/base-branch rules do not work under workflow_run; remove them or change the labeler trigger"
+            exit 1
+          fi
+      - name: Resolve pull requests
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$HEAD_SHA" ]; then
+            echo "workflow_run payload has no head SHA; skipping."
+            exit 0
+          fi
+
+          # workflow_run.head_repository can point at the base repository for a fork PR,
+          # so resolve by head SHA. The commit-pulls endpoint returns nothing for fork
+          # SHAs, so scan open pull requests and match the head commit instead.
+          numbers=$(gh api --method GET --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.state == "open" and .head.sha == env.HEAD_SHA) | .number')
+
+          if [ -n "$numbers" ]; then
+            {
+              echo "numbers<<EOF"
+              echo "$numbers"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pr.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          repo-token: "${{ secrets.GITHUB_TOKEN }}"
           configuration-path: tools/ci-config/labeler.yml
+          pr-number: ${{ steps.pr.outputs.numbers }}
           sync-labels: true
