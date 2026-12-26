@@ -20,6 +20,8 @@ import com.alibaba.cloud.ai.graph.store.StoreItem;
 import com.alibaba.cloud.ai.graph.store.StoreSearchRequest;
 import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -234,6 +236,59 @@ class MemoryStoreTest {
 		assertThat(retrieved).isPresent();
 		assertThat(retrieved.get().getValue()).isEqualTo(updatedValue);
 		assertThat(memoryStore.size()).isEqualTo(1); // Should still be 1 item
+	}
+
+	@Test
+	void reusingAnItemDoesNotChangeItsPreviousEntry() {
+		List<String> namespace = new ArrayList<>(List.of("recipes"));
+		Map<String, Object> value = new LinkedHashMap<>();
+		value.put("version", 1);
+		StoreItem item = new StoreItem(namespace, "first", value, 10L, 20L);
+		memoryStore.putItem(item);
+
+		namespace.set(0, "drafts");
+		item.setKey("second");
+		value.put("version", 2);
+		memoryStore.putItem(item);
+
+		StoreItem first = memoryStore.getItem(List.of("recipes"), "first").orElseThrow();
+		assertThat(first.getNamespace()).containsExactly("recipes");
+		assertThat(first.getKey()).isEqualTo("first");
+		assertThat(first.getValue()).containsEntry("version", 1);
+		assertThat(first.getCreatedAt()).isEqualTo(10L);
+		assertThat(first.getUpdatedAt()).isEqualTo(20L);
+		assertThat(memoryStore.getItem(List.of("drafts"), "second").orElseThrow().getValue()).containsEntry("version", 2);
+	}
+
+	@Test
+	void editingALookupDoesNotMoveAnItemToAnotherNamespace() {
+		List<String> namespace = List.of("recipes");
+		memoryStore.putItem(StoreItem.of(namespace, "title", Map.of("name", "rice")));
+		StoreItem result = memoryStore.getItem(namespace, "title").orElseThrow();
+		result.setKey("other");
+		result.setNamespace(List.of("drafts"));
+		result.setValue(Map.of("name", "soup"));
+
+		StoreSearchRequest request = StoreSearchRequest.builder().namespace(namespace).exactNamespace(true).build();
+		StoreSearchResult page = memoryStore.searchItems(request);
+		assertThat(page.getTotalCount()).isEqualTo(1);
+		assertThat(page.getItems()).extracting(StoreItem::getKey).containsExactly("title");
+		assertThat(page.getItems().get(0).getValue()).containsEntry("name", "rice");
+	}
+
+	@Test
+	void editingASearchResultDoesNotChangeTheStoredItem() {
+		List<String> namespace = List.of("recipes");
+		memoryStore.putItem(new StoreItem(namespace, "title", null, 10L, 20L));
+		StoreSearchRequest request = StoreSearchRequest.builder().namespace(namespace).limit(1).build();
+		StoreItem result = memoryStore.searchItems(request).getItems().get(0);
+		result.setKey("other");
+		result.setUpdatedAt(30L);
+
+		StoreItem saved = memoryStore.getItem(namespace, "title").orElseThrow();
+		assertThat(saved.getKey()).isEqualTo("title");
+		assertThat(saved.getValue()).isNull();
+		assertThat(saved.getUpdatedAt()).isEqualTo(20L);
 	}
 
 	private void setupTestData() {
