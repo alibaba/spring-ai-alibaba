@@ -949,11 +949,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			var nodeResultValue = data.resultValue();
 
 			if (nodeResultValue.orElse(null) instanceof InterruptionMetadata interruption) {
-				return Mono.fromCallable(() -> {
-					context.checkpointPausedSubgraph(context.childCheckpoint(data).orElse(null));
-					context.setReturnFromEmbedWithValue(interruption);
-					return null;
-				});
+				return pauseEmbeddedGraph(context, data, interruption);
 			}
 
 			Map<String, Object> partialStateWithoutFlux = partialState.entrySet()
@@ -1094,6 +1090,15 @@ public class NodeExecutor extends BaseGraphExecutor {
 			});
 	}
 
+	private Mono<Void> pauseEmbeddedGraph(GraphRunnerContext context, GraphResponse<?> response,
+			InterruptionMetadata interruption) {
+		return Mono.fromCallable(() -> {
+			context.checkpointPausedSubgraph(context.childCheckpoint(response).orElse(null));
+			context.setReturnFromEmbedWithValue(interruption);
+			return null;
+		});
+	}
+
 	private Mono<GraphResponse<NodeOutput>> markSubGraphOutput(GraphResponse<NodeOutput> response) {
 		if (response.getOutput() == null || response.isError()) {
 			return Mono.just(response);
@@ -1136,6 +1141,11 @@ public class NodeExecutor extends BaseGraphExecutor {
 				log.error("No data returned from last streaming node execution '{}', will goto END node directly.", context.getCurrentNodeId());
 				context.setNextNodeId(END);
 				return Mono.empty();
+			}
+
+			if (lastData instanceof GraphResponse<?> response
+					&& response.resultValue().orElse(null) instanceof InterruptionMetadata interruption) {
+				return pauseEmbeddedGraph(context, response, interruption);
 			}
 
 			// Resolve the final GraphFlux result into a graph state update.
@@ -1297,6 +1307,19 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 		// Handle completion and result mapping for all nodes
 		Mono<Void> updateContextMono = Mono.defer(() -> {
+			// Inspect the streams in declaration order before committing any part of the step.
+			var pauses = new ArrayList<InterruptionMetadata>();
+			for (var result : results) {
+				if (result.get() instanceof GraphResponse<?> response
+						&& response.resultValue().orElse(null) instanceof InterruptionMetadata pause) {
+					pauses.add(pause);
+				}
+			}
+			if (!pauses.isEmpty()) {
+				context.setReturnFromEmbedWithValue(ParallelStepJournal.combineInterruptions(pauses).orElseThrow());
+				return Mono.empty();
+			}
+
 			var updates = new ArrayList<Map<String, Object>>();
 			for (int index = 0; index < results.size(); index++) {
 				updates.add(graphFluxResultState(parallelGraphFlux.getGraphFluxes().get(index), results.get(index).get()));
