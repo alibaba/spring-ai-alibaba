@@ -23,8 +23,11 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.TaskAttemptEvent;
 import com.alibaba.cloud.ai.graph.TaskAttemptEvent.Phase;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
 import com.alibaba.cloud.ai.graph.internal.ParallelBranchPath;
+import com.alibaba.cloud.ai.graph.internal.node.ConditionalParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
+import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
 import com.alibaba.cloud.ai.graph.streaming.ParallelGraphFlux;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
@@ -44,11 +47,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 
-final class NodeExecution {
+public final class NodeExecution {
 
 	private static final Logger log = LoggerFactory.getLogger(NodeExecution.class);
 
@@ -57,10 +62,25 @@ final class NodeExecution {
 
 	static Mono<Map<String, Object>> run(GraphRunnerContext context, String nodeId, String taskId,
 			AsyncNodeActionWithConfig action, OverAllState state, RunnableConfig config) {
+		if (context.commandPolicy(nodeId).isPresent()) {
+			// The placeholder has no work of its own. Track attempts only when the command runs.
+			return Mono.just(Map.of());
+		}
+		if (action instanceof ConditionalParallelNode.Action parallel
+				&& config.metadata(ParallelNode.RESTORED_DISPATCH_KEY).isEmpty()) {
+			var commandPolicy = context.commandPolicy(parallel.sourceNodeId());
+			if (commandPolicy.isPresent()) {
+				return runCommand(context, parallel.sourceNodeId(), parallel.condition().multiAction(), commandPolicy.get())
+						.switchIfEmpty(Mono.error(() -> RunnableErrors.executionError.exception(
+								"Parallel route from node '" + parallel.sourceNodeId() + "' returned no command")))
+						.map(command -> parallel.dispatch(command, config, false));
+			}
+		}
 		var policy = context.getCompiledGraph().compileConfig.nodePolicy(nodeId);
-		var trace = taskTrace(context, nodeId, taskId, config);
+		var trace = taskTrace(context, nodeId, taskId, config, !nodeId.equals(context.getCurrentNodeId()));
 		if (policy.isPresent() && !(action instanceof ParallelBranchPath.Action)) {
-			return configured(context, nodeId, taskId, action, state, config, policy.get(), trace);
+			return configured(context, taskId, action, state, config, policy.get(), trace)
+					.map(result -> prepareStreams(result.value(), nodeId, result.started(), policy.get()));
 		}
 		var taskConfig = taskConfig(context, config, taskId, trace);
 		var result = Mono.defer(() -> Mono.fromFuture(action.apply(state, taskConfig)))
@@ -69,6 +89,33 @@ final class NodeExecution {
 			result = result.doOnNext(update -> copyContext(taskConfig, config));
 		}
 		return track(trace, 1, taskConfig, result);
+	}
+
+	/** Apply the policy to the decision only. Mapping targets and dispatching workers happen downstream. */
+	public static <T> Mono<T> runCommand(GraphRunnerContext context, String nodeId,
+			BiFunction<OverAllState, RunnableConfig, CompletableFuture<T>> action, NodeExecutionPolicy policy) {
+		return Mono.deferContextual(view -> {
+			var taskId = context.branchTaskId(0, nodeId);
+			var config = context.getConfig();
+			// A deferred edge or a parallel dispatcher runs outside the source node's event scope.
+			var active = view.<RunEventContext>getOrEmpty(RunEventContext.class)
+					.filter(events -> taskId.equals(events.scope().taskId()));
+			var events = active.orElseGet(() -> nodeEvents(context, config, nodeId, taskId));
+			var scoped = events == null ? config : config.withEventContext(events);
+			var trace = taskTrace(context, nodeId, taskId, scoped, false);
+			var result = configured(context, taskId, action, context.getOverallState(), scoped, policy, trace)
+					.map(AttemptResult::value);
+			return events != null && active.isEmpty() ? result.doFinally(signal -> events.close()) : result;
+		});
+	}
+
+	static RunEventContext nodeEvents(GraphRunnerContext context, RunnableConfig config, String nodeId, String taskId) {
+		return config.eventContext().map(events -> {
+			for (String name : context.getCompiledGraph().inlineGraphPath(nodeId)) {
+				events = events.child(RunEvent.ScopeKind.INLINE_GRAPH, name);
+			}
+			return events.node(nodeId, taskId);
+		}).orElse(null);
 	}
 
 	private static RunnableConfig taskConfig(GraphRunnerContext context, RunnableConfig config, String taskId, TaskTrace trace) {
@@ -88,14 +135,14 @@ final class NodeExecution {
 		return builder.build();
 	}
 
-	private static Mono<Map<String, Object>> configured(GraphRunnerContext context, String nodeId, String taskId,
-			AsyncNodeActionWithConfig action, OverAllState state, RunnableConfig config, NodeExecutionPolicy policy,
-			TaskTrace trace) {
+	private static <T> Mono<AttemptResult<T>> configured(GraphRunnerContext context, String taskId,
+			BiFunction<OverAllState, RunnableConfig, CompletableFuture<T>> action, OverAllState state,
+			RunnableConfig config, NodeExecutionPolicy policy, TaskTrace trace) {
 		return Mono.defer(() -> {
 			var journal = new ParallelStepJournal(context);
 			var attempts = new AtomicInteger(journal.attempts(taskId));
 			var failed = new AtomicReference<DeferredNodeFailure>();
-			Mono<AttemptResult> execute = Mono.defer(() -> {
+			Mono<AttemptResult<T>> execute = Mono.defer(() -> {
 				int attempt = attempts.incrementAndGet();
 				journal.saveAttempt(taskId, attempt);
 				var builder = RunnableConfig.builder(config)
@@ -127,7 +174,7 @@ final class NodeExecution {
 				if (policy.maxAttempts() > 1) {
 					invocation = invocation.onErrorMap(policy.retryOn(), ActionFailure::new);
 				}
-				return invocation.map(update -> new AttemptResult(update, attemptConfig, started));
+				return invocation.map(update -> new AttemptResult<>(update, attemptConfig, started));
 			});
 			if (policy.maxAttempts() > 1) {
 				execute = execute.retryWhen(Retry.fixedDelay(policy.maxAttempts() - 1, policy.retryDelay())
@@ -137,10 +184,7 @@ final class NodeExecution {
 			return execute.onErrorMap(error -> {
 				var last = failed.get();
 				return last != null && last.getCause() == error ? checkpointFailure(context, last) : error;
-			}).map(result -> {
-				copyContext(result.config(), config);
-				return prepareStreams(result.update(), nodeId, result.started(), policy);
-			});
+			}).doOnNext(result -> copyContext(result.config(), config));
 		});
 	}
 
@@ -165,8 +209,7 @@ final class NodeExecution {
 		target.context().putAll(source.context());
 	}
 
-	private static Mono<Map<String, Object>> track(TaskTrace trace, int attempt,
-			RunnableConfig config, Mono<Map<String, Object>> result) {
+	private static <T> Mono<T> track(TaskTrace trace, int attempt, RunnableConfig config, Mono<T> result) {
 		var events = config.eventContext().map(scope -> scope.attempt(attempt)).orElse(null);
 		if (trace == null && events == null) {
 			return result;
@@ -190,7 +233,8 @@ final class NodeExecution {
 		}
 	}
 
-	private static TaskTrace taskTrace(GraphRunnerContext context, String nodeId, String taskId, RunnableConfig config) {
+	private static TaskTrace taskTrace(GraphRunnerContext context, String nodeId, String taskId, RunnableConfig config,
+			boolean branch) {
 		var graph = context.getCompiledGraph();
 		var localListeners = graph.compileConfig.lifecycleListeners();
 		var enclosing = context.getConfig().metadata(RunnableConfig.TASK_TRACE_METADATA_KEY)
@@ -209,7 +253,7 @@ final class NodeExecution {
 		listeners.addAll(localListeners);
 		String graphName = Objects.toString(graph.stateGraph.getName(), "");
 		path.add(graphName);
-		if (!nodeId.equals(context.getCurrentNodeId())) {
+		if (branch) {
 			path.add(context.getCurrentNodeId());
 			parent = context.branchTaskId(0, context.getCurrentNodeId());
 		}
@@ -236,7 +280,7 @@ final class NodeExecution {
 
 	}
 
-	private record AttemptResult(Map<String, Object> update, RunnableConfig config, long started) {
+	private record AttemptResult<T>(T value, RunnableConfig config, long started) {
 	}
 
 	private static final class ActionFailure extends RuntimeException {
