@@ -443,6 +443,30 @@ class TemplateTransformNodeTest {
 	}
 
 	@Test
+	void testNestedJsonArrayStringParsing() {
+		String body = "[{\"name\":\"Apple\"}, {\"name\":\"Banana\"}]";
+		OverAllState state = new OverAllState(Map.of("http_response", Map.of("body", body)));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("{{http_response.body[1].name ?: 'missing'}} | {{http_response.body}}")
+			.build();
+
+		assertEquals("Banana | " + body, node.apply(state).get("result"));
+	}
+
+	@Test
+	void testNestedJsonArrayStringFallback() {
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("{{http_response.body[0].name ?: 'missing'}}")
+			.build();
+
+		for (String body : List.of("[]", "[invalid]", "null", "plain text")) {
+			OverAllState state = new OverAllState(Map.of("http_response", Map.of("body", body)));
+			assertEquals("missing", node.apply(state).get("result"), body);
+		}
+	}
+
+	@Test
 	void testMixedNestedAccessWithJsonAndPojo() {
 		String jsonData = "{\"product\": \"Keyboard\", \"quantity\": 5}";
 		TestUser user = new TestUser("Grace", "grace@example.com", 29);
