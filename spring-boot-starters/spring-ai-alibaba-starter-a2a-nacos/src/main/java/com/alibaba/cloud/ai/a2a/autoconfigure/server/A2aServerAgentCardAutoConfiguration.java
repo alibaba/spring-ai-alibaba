@@ -83,8 +83,10 @@ public class A2aServerAgentCardAutoConfiguration {
 	}
 
 	private String getDescription(Agent rootAgent, A2aServerAgentCardProperties a2AServerAgentCardProperties) {
-		return StringUtils.hasLength(a2AServerAgentCardProperties.getDescription())
-				? a2AServerAgentCardProperties.getDescription() : rootAgent.name();
+		if (StringUtils.hasLength(a2AServerAgentCardProperties.getDescription())) {
+			return a2AServerAgentCardProperties.getDescription();
+		}
+		return StringUtils.hasLength(rootAgent.description()) ? rootAgent.description() : rootAgent.name();
 	}
 
 	private List<String> getDefaultInputModes(Agent rootAgent,

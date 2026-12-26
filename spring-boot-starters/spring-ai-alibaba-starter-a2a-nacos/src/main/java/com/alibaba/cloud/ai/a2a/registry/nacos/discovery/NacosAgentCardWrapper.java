@@ -65,7 +65,7 @@ public class NacosAgentCardWrapper extends AgentCardWrapper {
 		if (1 == agentInterfaces.size()) {
 			return agentInterfaces.get(0).url();
 		}
-		int index = pollingIndex.incrementAndGet() % agentInterfaces.size();
+		int index = Math.floorMod(pollingIndex.getAndIncrement(), agentInterfaces.size());
 		return agentInterfaces.get(index).url();
 	}
 
