@@ -23,12 +23,16 @@ import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import com.alibaba.cloud.ai.graph.streaming.StreamWriter;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.part.StreamingParts;
+import org.springframework.ai.chat.messages.part.ToolCallPart;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import reactor.core.publisher.Flux;
@@ -58,6 +62,38 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RunEventTest {
 
 	private static final Duration TIMEOUT = Duration.ofSeconds(5);
+
+	@Test
+	void unindexedToolCallsInSeparateChunksHaveIndependentArgumentDeltas() {
+		var events = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(toolChunk("a", "{"), toolChunk("b", "{"), toolChunk("b", "{}"),
+					toolChunk("a", "{\"x\":1}")).concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument()).collectList().block(TIMEOUT);
+
+		assertThat(events).extracting(RunEvent.ToolArgument::id).containsExactly("a", "b", "b", "a");
+		assertThat(events).extracting(RunEvent.ToolArgument::index).containsExactly(0, 1, 1, 0);
+		assertThat(events).extracting(RunEvent.ToolArgument::arguments).containsExactly("{", "{", "}", "\"x\":1}");
+	}
+
+	@Test
+	void explicitPartIndexDoesNotDisplaceAFreePositionalIndex() {
+		var call = new AssistantMessage.ToolCall("indexed", "function", "lookup", "{}");
+		var part = new ToolCallPart(call, null, Map.of());
+		var indexed = AssistantMessage.builder().parts(List.of(StreamingParts.complete(part, 4))).build();
+		var deltas = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(indexed, toolChunk("first", "{}"), toolChunk("second", "{}")).concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument()).collectList().block(TIMEOUT);
+
+		assertThat(deltas).extracting(RunEvent.ToolArgument::index).containsExactly(4, 0, 1);
+		assertThat(deltas).extracting(RunEvent.ToolArgument::arguments).containsExactly("{}", "{}", "{}");
+	}
+
+	private static AssistantMessage toolChunk(String id, String arguments) {
+		var call = new AssistantMessage.ToolCall(id, "function", "lookup", arguments);
+		return AssistantMessage.builder().toolCalls(List.of(call)).build();
+	}
 
 	@Test
 	void rootEventStreamKeepsCheckpointsAndRequestedStateSnapshots() throws Exception {
