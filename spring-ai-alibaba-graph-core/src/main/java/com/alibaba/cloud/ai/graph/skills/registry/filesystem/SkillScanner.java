@@ -292,12 +292,13 @@ public class SkillScanner {
 	}
 
 	private static int nextLineBreak(String content, int fromIndex) {
-		int lf = content.indexOf('\n', fromIndex);
-		int cr = content.indexOf('\r', fromIndex);
-		if (lf == -1) {
-			return cr;
+		for (int i = fromIndex; i < content.length(); i++) {
+			char c = content.charAt(i);
+			if (c == '\n' || c == '\r') {
+				return i;
+			}
 		}
-		return (cr == -1) ? lf : Math.min(lf, cr);
+		return -1;
 	}
 
 	private static int skipLineBreak(String content, int lineBreakIndex) {
