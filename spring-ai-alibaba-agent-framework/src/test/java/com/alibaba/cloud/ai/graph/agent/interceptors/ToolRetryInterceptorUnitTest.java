@@ -20,11 +20,13 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 
 import java.util.HashMap;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -120,6 +122,54 @@ class ToolRetryInterceptorUnitTest {
 					throw new IllegalArgumentException("not retryable");
 				}));
 		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void excludedToolPassesThroughErrorResponseWithoutRetrying() {
+		ToolRetryInterceptor interceptor = builder(3).excludedToolNames(Set.of("t")).build();
+		ToolCallResponse error = ToolCallResponse.error("id-1", "t", "unknown outcome");
+		AtomicInteger calls = new AtomicInteger();
+
+		ToolCallResponse result = interceptor.interceptToolCall(request(), r -> {
+			calls.incrementAndGet();
+			return error;
+		});
+
+		assertSame(error, result);
+		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void exclusionOverridesExplicitInclusionAndPropagatesOriginalException() {
+		ToolRetryInterceptor interceptor = builder(3).excludedToolNames(Set.of("t")).toolName("t").build();
+		IllegalStateException failure = new IllegalStateException("unknown outcome");
+		AtomicInteger calls = new AtomicInteger();
+
+		IllegalStateException thrown = assertThrows(IllegalStateException.class,
+				() -> interceptor.interceptToolCall(request(), r -> {
+					calls.incrementAndGet();
+					throw failure;
+				}));
+
+		assertSame(failure, thrown);
+		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void otherToolsStillRetryWhenExclusionsAreConfigured() {
+		ToolRetryInterceptor interceptor = builder(3).excludedToolNames(Set.of("send_email")).build();
+		AtomicInteger calls = new AtomicInteger();
+		ToolCallResponse success = ToolCallResponse.success("id-1", "t", "ok");
+
+		ToolCallResponse result = interceptor.interceptToolCall(request(), r -> {
+			if (calls.incrementAndGet() == 1) {
+				throw new IllegalStateException("temporary failure");
+			}
+			return success;
+		});
+
+		assertSame(success, result);
+		assertEquals(2, calls.get());
 	}
 
 	@Test
