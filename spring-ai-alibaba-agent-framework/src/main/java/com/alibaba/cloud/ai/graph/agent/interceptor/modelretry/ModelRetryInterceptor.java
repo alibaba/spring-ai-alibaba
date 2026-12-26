@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
@@ -131,9 +132,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return modelResponse;
 
 			} catch (Exception e) {
-				RuntimeException limit = findLimitException(e);
-				if (limit != null) {
-					throw limit;
+				RuntimeException terminal = findTerminalException(e);
+				if (terminal != null) {
+					throw terminal;
 				}
 				lastException = e;
 				log.warn("Model call failed (attempted {}/{}): {}", attempt, maxAttempts, e.getMessage());
@@ -185,9 +186,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
-		RuntimeException limit = findLimitException(error);
-		if (limit != null) {
-			return Flux.error(limit);
+		RuntimeException terminal = findTerminalException(error);
+		if (terminal != null) {
+			return Flux.error(terminal);
 		}
 		Exception exception = toException(error);
 		log.warn("Streaming model call failed (attempted {}/{}): {}", failedAttempt, maxAttempts, exception.getMessage());
@@ -251,10 +252,11 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		return Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
 	}
 
-	// Advisors can wrap a terminal limit failure before it reaches the retry policy.
-	private static RuntimeException findLimitException(Throwable error) {
+	// Advisors can wrap cancellation or an exhausted budget before it reaches the retry policy.
+	private static RuntimeException findTerminalException(Throwable error) {
 		for (Throwable cause : ExceptionUtils.getThrowableList(error)) {
-			if (cause instanceof ContextWindowExceededException || cause instanceof ModelCallLimitExceededException) {
+			if (cause instanceof CancellationException || cause instanceof ContextWindowExceededException
+					|| cause instanceof ModelCallLimitExceededException) {
 				return (RuntimeException) cause;
 			}
 		}
