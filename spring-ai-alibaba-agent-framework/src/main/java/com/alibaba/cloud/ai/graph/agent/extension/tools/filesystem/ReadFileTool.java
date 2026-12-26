@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.filesystem;
 
+import com.alibaba.cloud.ai.graph.agent.extension.file.internal.FileContentFormatter;
 import com.alibaba.cloud.ai.graph.agent.extension.interceptor.FilesystemInterceptor;
 
 import org.springframework.ai.chat.model.ToolContext;
@@ -38,8 +39,6 @@ import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 public class ReadFileTool implements BiFunction<ReadFileTool.ReadFileRequest, ToolContext, String> {
 
 	private static final String EMPTY_CONTENT_WARNING = "System reminder: File exists but has empty contents";
-	private static final int MAX_LINE_LENGTH = 10000;
-	private static final int LINE_NUMBER_WIDTH = 6;
 
 	public static final String DESCRIPTION = """
 Reads a file from the filesystem. You can access any file directly by using this tool.
@@ -53,7 +52,7 @@ Usage:
   - Read more sections: read_file(path, offset=100, limit=200) for next 200 lines
   - Only omit limit (read full file) when necessary for editing
 - Specify offset and limit: read_file(path, offset=0, limit=100) reads first 100 lines
-- Any lines longer than 2000 characters will be truncated
+- Long lines are split into numbered continuations (for example, 2.1 and 2.2 for line 2)
 - Results are returned using cat -n format, with line numbers starting at 1
 - You have the capability to call multiple tools in a single response. It is always better to speculatively read multiple files as a batch that are potentially useful.
 - If you read a file that exists but has empty contents you will receive a system reminder warning in place of file contents.
@@ -116,7 +115,7 @@ Usage:
 			}
 
 			String[] selectedLines = Arrays.copyOfRange(lines, startIdx, endIdx);
-			return formatContentWithLineNumbers(selectedLines, startIdx + 1);
+			return FileContentFormatter.withLineNumbers(selectedLines, startIdx + 1);
 		}
 		catch (IOException e) {
 			return "Error reading file '" + filePath + "': " + e.getMessage();
@@ -131,43 +130,6 @@ Usage:
 			return EMPTY_CONTENT_WARNING;
 		}
 		return null;
-	}
-
-	/**
-	 * Format lines with line numbers (cat -n format).
-	 * Handles long lines by splitting them into chunks.
-	 */
-	private static String formatContentWithLineNumbers(String[] lines, int startLine) {
-		StringBuilder result = new StringBuilder();
-		for (int i = 0; i < lines.length; i++) {
-			String line = lines[i];
-			int lineNum = i + startLine;
-
-			if (line.length() <= MAX_LINE_LENGTH) {
-				result.append(String.format("%" + LINE_NUMBER_WIDTH + "d\t%s\n", lineNum, line));
-			}
-			else {
-				// Split long line into chunks with continuation markers
-				int numChunks = (line.length() + MAX_LINE_LENGTH - 1) / MAX_LINE_LENGTH;
-				for (int chunkIdx = 0; chunkIdx < numChunks; chunkIdx++) {
-					int start = chunkIdx * MAX_LINE_LENGTH;
-					int end = Math.min(start + MAX_LINE_LENGTH, line.length());
-					String chunk = line.substring(start, end);
-					if (chunkIdx == 0) {
-						result.append(String.format("%" + LINE_NUMBER_WIDTH + "d\t%s\n", lineNum, chunk));
-					}
-					else {
-						String continuationMarker = lineNum + "." + chunkIdx;
-						result.append(String.format("%" + LINE_NUMBER_WIDTH + "s\t%s\n", continuationMarker, chunk));
-					}
-				}
-			}
-		}
-		// Remove trailing newline
-		if (!result.isEmpty() && result.charAt(result.length() - 1) == '\n') {
-			result.setLength(result.length() - 1);
-		}
-		return result.toString();
 	}
 
 	public static ToolCallback createReadFileToolCallback(String description) {

@@ -102,7 +102,7 @@ public class FileSystemTools {
 		  - Read more sections: read_file(path, offset=100, limit=200) for next 200 lines
 		  - Only omit limit (read full file) when necessary for editing
 		- Specify offset and limit: read_file(path, offset=0, limit=100) reads first 100 lines
-		- Any lines longer than 10000 characters will be truncated
+		- Long lines are split into numbered continuations (for example, 2.1 and 2.2 for line 2)
 		- Results are returned using cat -n format, with line numbers starting at 1
 		- You have the capability to call multiple tools in a single response. It is always better to speculatively read multiple files as a batch that are potentially useful.
 		- If you read a file that exists but has empty contents you will receive a system reminder warning in place of file contents.
