@@ -16,6 +16,10 @@
 package com.alibaba.cloud.ai.graph.node;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -61,7 +65,47 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import static java.lang.String.format;
 
+/**
+ * Sends an HTTP request and returns the response as a map with the keys {@code status}
+ * and {@code headers} and, when the response has a body, either {@code body} (text or
+ * parsed JSON) or {@code files}. A response whose {@code Content-Type} header cannot be
+ * parsed, for example because it names an unsupported charset, makes the node throw an
+ * exception after the configured retries.
+ *
+ * <p>
+ * A response is a file in three cases: its {@code Content-Disposition} header starts
+ * with {@code attachment} or contains a file name; its content type is {@code image/*},
+ * {@code audio/*} or {@code video/*}; or its content type is {@code application/*},
+ * does not contain {@code json}, {@code xml}, {@code javascript},
+ * {@code x-www-form-urlencoded} or {@code yaml}, and its body is valid text neither as
+ * UTF-8 nor in the charset the content type declares. Every other response is returned
+ * as text, whatever its bytes are. The node stores the bytes of a file response with
+ * {@link InMemoryFileStorage#save} and returns the id under {@code files}; the content
+ * is read with {@link InMemoryFileStorage#get}.
+ *
+ * <p>
+ * Text is decoded as UTF-8 when the body is valid UTF-8, even if the content type
+ * declares another charset, and in the declared charset otherwise. One case differs: a
+ * body with NUL bytes that is valid in a declared UTF-16 or UTF-32 charset is decoded in
+ * that charset. A body returned as text that is valid in neither is decoded in the
+ * declared charset, or UTF-8 when none is declared, with replacement characters.
+ *
+ * <p>
+ * <b>Ownership of stored files.</b> {@link InMemoryFileStorage} is shared by the whole
+ * JVM and never evicts, and the node cannot tell when the last reader of a file is done.
+ * The node therefore does not release the files itself: they belong to the caller that
+ * consumes the response. That caller must pass the response to
+ * {@link #releaseFiles(Map)} once nothing needs its files any more; a caller that has no
+ * use for the files must release them as well. Otherwise the bytes stay in memory for
+ * the lifetime of the JVM. Releasing one response does not affect the files of any other
+ * response.
+ */
 public class HttpNode implements NodeAction {
+
+	/**
+	 * Key of the response map under which the ids of the stored files are returned.
+	 */
+	private static final String FILES_KEY = "files";
 
 	private static final Logger logger = LoggerFactory.getLogger(HttpNode.class);
 
@@ -348,10 +392,14 @@ public class HttpNode implements NodeAction {
 
 			InMemoryFileStorage.FileRecord record = InMemoryFileStorage.save(body, mimeType, filename);
 
-			result.put("files", Collections.singletonList(record.getId()));
+			result.put(FILES_KEY, Collections.singletonList(record.getId()));
 		}
 		else {
-			String text = new String(body, StandardCharsets.UTF_8);
+			String text = decodeText(body, responseEntity.getHeaders());
+			if (text == null) {
+				// Not valid text, but not a file response either: replace what is malformed.
+				text = new String(body, charsetOf(responseEntity.getHeaders()));
+			}
 			try {
 				Map<String, Object> map = this.mapper.readValue(text, Map.class);
 				result.put("body", map);
@@ -361,6 +409,28 @@ public class HttpNode implements NodeAction {
 			}
 		}
 		return result;
+	}
+
+	/**
+	 * Releases the files that this node stored for one response. This is the release
+	 * point of a file response: the caller that consumes the response calls it once
+	 * nothing needs the files any more. Only the files listed in the given response are
+	 * removed from {@link InMemoryFileStorage}; files of other responses stay available.
+	 * A response without files, or one that was already released, is left as it is.
+	 * @param httpResponse the response map this node returned, that is, the value it
+	 * puts into its result under {@code messages} and under the output key. A state key
+	 * with an append strategy holds a list that contains this map; the caller passes the
+	 * map, not the list
+	 */
+	public static void releaseFiles(Map<String, Object> httpResponse) {
+		Object files = httpResponse != null ? httpResponse.get(FILES_KEY) : null;
+		if (files instanceof Iterable<?> fileIds) {
+			for (Object fileId : fileIds) {
+				if (fileId != null) {
+					InMemoryFileStorage.remove(fileId.toString());
+				}
+			}
+		}
 	}
 
 	private String extractFilename(HttpHeaders headers) {
@@ -392,15 +462,83 @@ public class HttpNode implements NodeAction {
 					return false;
 				}
 			}
-			try {
-				new String((byte[]) Objects.requireNonNull(response.getBody()), StandardCharsets.UTF_8);
-				return false;
-			}
-			catch (Exception ex) {
+			// A body that is not valid text is treated as binary.
+			return decodeText((byte[]) Objects.requireNonNull(response.getBody()), headers) == null;
+		}
+		return contentType.startsWith("image/") || contentType.startsWith("audio/") || contentType.startsWith("video/");
+	}
+
+	/**
+	 * Decodes the body as text, or returns null when it is valid text neither as UTF-8
+	 * nor in the charset declared in the Content-Type header.
+	 *
+	 * <p>
+	 * UTF-8 is tried first, whatever charset is declared: a server may declare a charset
+	 * it does not send, and text with non-ASCII characters in another charset is rarely
+	 * valid UTF-8. The declared charset is used for a body that is not valid UTF-8.
+	 *
+	 * <p>
+	 * UTF-16 and UTF-32 text without a byte order mark can be valid UTF-8 as well, because
+	 * these charsets write an ASCII character as its ASCII byte next to NUL bytes. So when
+	 * the declared charset writes ASCII with NUL bytes and the body contains a NUL byte,
+	 * the declared charset is used if the body is valid in it. Such text without any ASCII
+	 * character has no NUL byte and is read as UTF-8 when it is valid UTF-8. A byte order
+	 * mark is never valid UTF-8.
+	 */
+	private static String decodeText(byte[] body, HttpHeaders headers) {
+		Charset declared = charsetOf(headers);
+		String utf8 = decodeStrictly(body, StandardCharsets.UTF_8);
+		if (declared.equals(StandardCharsets.UTF_8)) {
+			return utf8;
+		}
+		if (utf8 != null && (utf8.indexOf('\0') < 0 || !writesAsciiWithNulBytes(declared))) {
+			return utf8;
+		}
+		String inDeclared = decodeStrictly(body, declared);
+		return inDeclared != null ? inDeclared : utf8;
+	}
+
+	/**
+	 * Decodes the bytes in the charset, or returns null when they are not valid in it.
+	 * Unlike {@code new String(bytes, charset)}, which replaces malformed input, this
+	 * reports it.
+	 */
+	private static String decodeStrictly(byte[] bytes, Charset charset) {
+		try {
+			return charset.newDecoder()
+				.onMalformedInput(CodingErrorAction.REPORT)
+				.onUnmappableCharacter(CodingErrorAction.REPORT)
+				.decode(ByteBuffer.wrap(bytes))
+				.toString();
+		}
+		catch (CharacterCodingException ex) {
+			return null;
+		}
+	}
+
+	/**
+	 * Whether the charset writes ASCII characters with NUL bytes, as UTF-16 and UTF-32
+	 * do.
+	 */
+	private static boolean writesAsciiWithNulBytes(Charset charset) {
+		if (!charset.canEncode()) {
+			return false;
+		}
+		for (byte b : "a".getBytes(charset)) {
+			if (b == 0) {
 				return true;
 			}
 		}
-		return contentType.startsWith("image/") || contentType.startsWith("audio/") || contentType.startsWith("video/");
+		return false;
+	}
+
+	/**
+	 * The charset declared in the Content-Type header, or UTF-8 when it declares none.
+	 */
+	private static Charset charsetOf(HttpHeaders headers) {
+		MediaType contentType = headers.getContentType();
+		Charset charset = contentType != null ? contentType.getCharset() : null;
+		return charset != null ? charset : StandardCharsets.UTF_8;
 	}
 
 	public static Builder builder() {
