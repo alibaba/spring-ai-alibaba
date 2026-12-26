@@ -234,7 +234,7 @@ public class SkillScanner {
 			return null;
 		}
 
-		int endIndex = content.indexOf("---", 3);
+		int endIndex = closingDelimiterIndex(content);
 		if (endIndex == -1) {
 			return null;
 		}
@@ -257,12 +257,37 @@ public class SkillScanner {
 			return content;
 		}
 
-		int endIndex = content.indexOf("---", 3);
+		int endIndex = closingDelimiterIndex(content);
 		if (endIndex == -1) {
 			return content;
 		}
 
-		return content.substring(endIndex + 3).trim();
+		return bodyAfterDelimiter(content, endIndex);
+	}
+
+	/**
+	 * Finds the frontmatter closing delimiter. Only a line that contains nothing but
+	 * {@code ---} closes the frontmatter, so dashes inside a value stay part of it.
+	 * @return index where the closing delimiter line starts, or -1 if there is none
+	 */
+	private static int closingDelimiterIndex(String content) {
+		int lineEnd = content.indexOf('\n', 3);
+		while (lineEnd != -1) {
+			int lineStart = lineEnd + 1;
+			int nextLineEnd = content.indexOf('\n', lineStart);
+			String line = (nextLineEnd == -1) ? content.substring(lineStart)
+					: content.substring(lineStart, nextLineEnd);
+			if (line.stripTrailing().equals("---")) {
+				return lineStart;
+			}
+			lineEnd = nextLineEnd;
+		}
+		return -1;
+	}
+
+	private static String bodyAfterDelimiter(String content, int delimiterIndex) {
+		int lineEnd = content.indexOf('\n', delimiterIndex);
+		return (lineEnd == -1) ? "" : content.substring(lineEnd + 1).trim();
 	}
 
 	private List<String> normalizeAllowedTools(Object allowedToolsValue) {

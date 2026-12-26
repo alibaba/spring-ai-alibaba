@@ -53,6 +53,25 @@ class AgentSpecLoaderTest {
 	}
 
 	@Test
+	@DisplayName("Should parse description containing dashes")
+	void shouldParseDescriptionContainingDashes() {
+		String markdown = """
+				---
+				name: Explore
+				description: "Use --- to separate sections"
+				---
+
+				You are a file search specialist.
+				""";
+
+		AgentSpec spec = AgentSpecLoader.parse(markdown);
+
+		assertThat(spec).isNotNull();
+		assertThat(spec.description()).isEqualTo("Use --- to separate sections");
+		assertThat(spec.systemPrompt()).contains("You are a file search specialist");
+	}
+
+	@Test
 	@DisplayName("Should parse tool names from YAML list")
 	void shouldParseToolNamesFromYamlList() {
 		String markdown = """

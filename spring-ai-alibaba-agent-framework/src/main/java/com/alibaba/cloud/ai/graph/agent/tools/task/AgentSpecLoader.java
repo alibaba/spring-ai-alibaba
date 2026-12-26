@@ -132,14 +132,14 @@ public final class AgentSpecLoader {
 			return null;
 		}
 
-		int endIndex = markdown.indexOf("---", 3);
+		int endIndex = closingDelimiterIndex(markdown);
 		if (endIndex == -1) {
 			logger.warn("Agent spec front matter not properly closed with ---");
 			return null;
 		}
 
 		String frontMatterStr = markdown.substring(3, endIndex).trim();
-		String content = markdown.substring(endIndex + 3).trim();
+		String content = bodyAfterDelimiter(markdown, endIndex);
 
 		Map<String, Object> frontMatter;
 		try {
@@ -172,6 +172,31 @@ public final class AgentSpecLoader {
 		String model = getString(frontMatter, "model");
 
 		return new AgentSpec(name, description, content, toolNames, model);
+	}
+
+	/**
+	 * Finds the frontmatter closing delimiter. Only a line that contains nothing but
+	 * {@code ---} closes the frontmatter, so dashes inside a value stay part of it.
+	 * @return index where the closing delimiter line starts, or -1 if there is none
+	 */
+	private static int closingDelimiterIndex(String content) {
+		int lineEnd = content.indexOf('\n', 3);
+		while (lineEnd != -1) {
+			int lineStart = lineEnd + 1;
+			int nextLineEnd = content.indexOf('\n', lineStart);
+			String line = (nextLineEnd == -1) ? content.substring(lineStart)
+					: content.substring(lineStart, nextLineEnd);
+			if (line.stripTrailing().equals("---")) {
+				return lineStart;
+			}
+			lineEnd = nextLineEnd;
+		}
+		return -1;
+	}
+
+	private static String bodyAfterDelimiter(String content, int delimiterIndex) {
+		int lineEnd = content.indexOf('\n', delimiterIndex);
+		return (lineEnd == -1) ? "" : content.substring(lineEnd + 1).trim();
 	}
 
 	private static String getString(Map<String, Object> map, String key) {
