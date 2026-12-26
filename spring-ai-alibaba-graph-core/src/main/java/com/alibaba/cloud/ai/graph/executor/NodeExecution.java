@@ -62,10 +62,6 @@ public final class NodeExecution {
 
 	static Mono<Map<String, Object>> run(GraphRunnerContext context, String nodeId, String taskId,
 			AsyncNodeActionWithConfig action, OverAllState state, RunnableConfig config) {
-		if (context.commandPolicy(nodeId).isPresent()) {
-			// The placeholder has no work of its own. Track attempts only when the command runs.
-			return Mono.just(Map.of());
-		}
 		if (action instanceof ConditionalParallelNode.Action parallel
 				&& config.metadata(ParallelNode.RESTORED_DISPATCH_KEY).isEmpty()) {
 			var commandPolicy = context.commandPolicy(parallel.sourceNodeId());
@@ -79,6 +75,10 @@ public final class NodeExecution {
 		var policy = context.getCompiledGraph().compileConfig.nodePolicy(nodeId);
 		var trace = taskTrace(context, nodeId, taskId, config, !nodeId.equals(context.getCurrentNodeId()));
 		if (policy.isPresent() && !(action instanceof ParallelBranchPath.Action)) {
+			// A branch path shares its entry node's ID. Only skip the command placeholder inside the path.
+			if (context.commandPolicy(nodeId).isPresent()) {
+				return Mono.just(Map.of());
+			}
 			return configured(context, taskId, action, state, config, policy.get(), trace)
 					.map(result -> prepareStreams(result.value(), nodeId, result.started(), policy.get()));
 		}

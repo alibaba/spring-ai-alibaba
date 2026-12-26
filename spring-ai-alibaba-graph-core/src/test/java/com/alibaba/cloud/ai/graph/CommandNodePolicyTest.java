@@ -168,7 +168,39 @@ class CommandNodePolicyTest {
 		assertEquals(1, calls.get());
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void runsTheWholeBranchWhenItsEntryIsACommandNode(boolean multi) throws Exception {
+		var attempts = new CopyOnWriteArrayList<Integer>();
+		var siblings = new AtomicInteger();
+		var joins = new AtomicInteger();
+		var graph = route(multi, run -> {
+			attempts.add(run.taskAttempt().orElseThrow());
+			return attempts.size() == 1 ? failedFuture(new IllegalStateException("transient")) : completedFuture("ok");
+		}, "join").addNode("sibling", (state, run) -> {
+			siblings.incrementAndGet();
+			return completedFuture(Map.of());
+		}).addNode("join", (state, run) -> {
+			joins.incrementAndGet();
+			return completedFuture(Map.of());
+		}).addEdge(START, "sibling").addEdge("sibling", "join").addEdge("join", END)
+				.addParallelJoin(START, "join")
+				.compile(CompileConfig.builder().nodePolicy("route", RETRY).build());
+
+		var result = graph.stream(Map.of(), config).blockLast(Duration.ofSeconds(5));
+		assertEquals(List.of(1, 2), attempts);
+		assertEquals(1, workers.get());
+		assertEquals(1, siblings.get());
+		assertEquals(1, joins.get());
+		assertEquals(END, result.node());
+	}
+
 	private StateGraph route(boolean multi, Function<RunnableConfig, CompletableFuture<String>> decide) throws Exception {
+		return route(multi, decide, END);
+	}
+
+	private StateGraph route(boolean multi, Function<RunnableConfig, CompletableFuture<String>> decide,
+			String next) throws Exception {
 		var graph = new StateGraph(() -> Map.of("log", new AppendStrategy()));
 		var mapping = Map.of("ok", "worker");
 		Map<String, Object> update = Map.of("log", "chosen");
@@ -184,7 +216,7 @@ class CommandNodePolicyTest {
 		return graph.addNode("worker", (state, run) -> {
 			workers.incrementAndGet();
 			return completedFuture(Map.of("log", "ran"));
-		}).addEdge(START, "route").addEdge("worker", END);
+		}).addEdge(START, "route").addEdge("worker", next);
 	}
 
 }
