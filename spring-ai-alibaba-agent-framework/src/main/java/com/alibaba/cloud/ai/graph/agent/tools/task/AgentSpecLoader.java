@@ -177,13 +177,14 @@ public final class AgentSpecLoader {
 	/**
 	 * Finds the frontmatter closing delimiter. Only a line that contains nothing but
 	 * {@code ---} closes the frontmatter, so dashes inside a value stay part of it.
+	 * LF, CRLF and CR-only line endings are all recognized.
 	 * @return index where the closing delimiter line starts, or -1 if there is none
 	 */
 	private static int closingDelimiterIndex(String content) {
-		int lineEnd = content.indexOf('\n', 3);
+		int lineEnd = nextLineBreak(content, 3);
 		while (lineEnd != -1) {
-			int lineStart = lineEnd + 1;
-			int nextLineEnd = content.indexOf('\n', lineStart);
+			int lineStart = skipLineBreak(content, lineEnd);
+			int nextLineEnd = nextLineBreak(content, lineStart);
 			String line = (nextLineEnd == -1) ? content.substring(lineStart)
 					: content.substring(lineStart, nextLineEnd);
 			if (line.stripTrailing().equals("---")) {
@@ -195,9 +196,27 @@ public final class AgentSpecLoader {
 	}
 
 	private static String bodyAfterDelimiter(String content, int delimiterIndex) {
-		int lineEnd = content.indexOf('\n', delimiterIndex);
-		return (lineEnd == -1) ? "" : content.substring(lineEnd + 1).trim();
+		int lineEnd = nextLineBreak(content, delimiterIndex);
+		return (lineEnd == -1) ? "" : content.substring(skipLineBreak(content, lineEnd)).trim();
 	}
+
+	private static int nextLineBreak(String content, int fromIndex) {
+		int lf = content.indexOf('\n', fromIndex);
+		int cr = content.indexOf('\r', fromIndex);
+		if (lf == -1) {
+			return cr;
+		}
+		return (cr == -1) ? lf : Math.min(lf, cr);
+	}
+
+	private static int skipLineBreak(String content, int lineBreakIndex) {
+		if (content.charAt(lineBreakIndex) == '\r' && lineBreakIndex + 1 < content.length()
+				&& content.charAt(lineBreakIndex + 1) == '\n') {
+			return lineBreakIndex + 2;
+		}
+		return lineBreakIndex + 1;
+	}
+
 
 	private static String getString(Map<String, Object> map, String key) {
 		Object v = map.get(key);

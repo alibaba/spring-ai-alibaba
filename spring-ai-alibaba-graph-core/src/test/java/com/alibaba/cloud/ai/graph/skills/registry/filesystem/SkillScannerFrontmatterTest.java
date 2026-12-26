@@ -86,6 +86,18 @@ class SkillScannerFrontmatterTest {
 	}
 
 	@Test
+	void crOnlyFrontmatterStillLoads() throws Exception {
+		Path skillDir = writeSkill("cr-helper",
+				"---\rname: cr-helper\rdescription: \"Use --- here\"\r---\r\rBody text.\r");
+
+		SkillMetadata metadata = new SkillScanner().loadSkill(skillDir);
+
+		assertNotNull(metadata);
+		assertEquals("Use --- here", metadata.getDescription());
+		assertEquals("Body text.", metadata.getFullContent());
+	}
+
+	@Test
 	void missingClosingDelimiterDoesNotLoad() throws Exception {
 		Path skillDir = writeSkill("unclosed-helper", """
 				---
