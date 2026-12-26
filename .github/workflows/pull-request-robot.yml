@@ -15,16 +15,25 @@
 #
 name: 🚀 Pull Request Robot
 on:
-  # pull_request_target is blocked by default in public repositories since 2026-12-02.
-  # Run the labeler after Lint PR; workflow_run provides the write token on the default branch.
+  # GitHub blocks pull_request_target by default in public repositories since 2026-12-02,
+  # unless the repository's Actions event policy explicitly allows it.
+  # Run the labeler after the dedicated trigger workflow; workflow_run provides the
+  # write token on the default branch. First-time contributors still need approval
+  # before the triggering pull_request workflow runs.
   workflow_run:
     workflows:
-      - 🤔 Lint PR
+      - PR Labeler Trigger
     types:
       - completed
 jobs:
   labeler:
-    if: github.event.workflow_run.event == 'pull_request'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository != null
+    # Serialize labeler runs per head branch: actions/labeler reads and writes labels.
+    concurrency:
+      group: pull-request-robot-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write
@@ -32,15 +41,40 @@ jobs:
     steps:
       # workflow_run runs from the default branch; never check out the triggering pull request here.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Resolve pull request
+        with:
+          sparse-checkout: |
+            tools/ci-config/labeler.yml
+          sparse-checkout-cone-mode: false
+      - name: Reject unsupported branch rules
+        run: |
+          # actions/labeler reads head/base branch names from payload.pull_request, which
+          # workflow_run does not provide. Fail loudly instead of silently skipping labels.
+          if grep -nE '^[[:space:]]*(-[[:space:]]*)?(head-branch|base-branch):' tools/ci-config/labeler.yml; then
+            echo "::error file=tools/ci-config/labeler.yml::head-branch/base-branch rules do not work under workflow_run; remove them or change the labeler trigger"
+            exit 1
+          fi
+      - name: Resolve pull requests
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO_FULL_NAME: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          # workflow_run.pull_requests is empty for fork PRs; match the open PR by its head commit.
-          numbers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
-            --jq '.[] | select(.head.sha == env.HEAD_SHA) | .number')
+          if [ -z "$HEAD_REPO_FULL_NAME" ] || [ -z "$HEAD_BRANCH" ]; then
+            echo "workflow_run payload has no head repository or branch; skipping."
+            exit 0
+          fi
+
+          head_owner="${HEAD_REPO_FULL_NAME%%/*}"
+          # Query only this head repository and branch instead of scanning all open PRs.
+          # gh's --jq runs jq; env.HEAD_SHA and env.HEAD_REPO_FULL_NAME read the variables above.
+          numbers=$(gh api --method GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f state=open \
+            -f "head=${head_owner}:${HEAD_BRANCH}" \
+            -f per_page=100 \
+            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO_FULL_NAME) | .number')
+
           if [ -n "$numbers" ]; then
             {
               echo "numbers<<EOF"
@@ -49,9 +83,9 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
       - if: steps.pr.outputs.numbers != ''
-        uses: actions/labeler@v5
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
-          repo-token: "${{secrets.GITHUB_TOKEN}}"
+          repo-token: "${{ secrets.GITHUB_TOKEN }}"
           configuration-path: tools/ci-config/labeler.yml
           pr-number: ${{ steps.pr.outputs.numbers }}
           sync-labels: true
