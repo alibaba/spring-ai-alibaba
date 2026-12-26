@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.file;
 
+import com.alibaba.cloud.ai.graph.agent.extension.file.internal.FileContentFormatter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -63,8 +64,6 @@ import java.util.stream.Stream;
  */
 public class LocalFilesystemBackend implements FilesystemBackend {
 	private static final String EMPTY_CONTENT_WARNING = "System reminder: File exists but has empty contents";
-	private static final int MAX_LINE_LENGTH = 10000;
-	private static final int LINE_NUMBER_WIDTH = 6;
 
 	private final Path cwd;
 	private final boolean virtualMode;
@@ -253,7 +252,7 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			}
 
 			String[] selectedLines = Arrays.copyOfRange(lines, startIdx, endIdx);
-			return formatContentWithLineNumbers(selectedLines, startIdx + 1);
+			return FileContentFormatter.withLineNumbers(selectedLines, startIdx + 1);
 		} catch (IllegalArgumentException e) {
 			return "Error: " + e.getMessage();
 		} catch (IOException e) {
@@ -591,37 +590,6 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 		}
 
 		return results;
-	}
-
-	private String formatContentWithLineNumbers(String[] lines, int startLine) {
-		StringBuilder result = new StringBuilder();
-		for (int i = 0; i < lines.length; i++) {
-			String line = lines[i];
-			int lineNum = i + startLine;
-
-			if (line.length() <= MAX_LINE_LENGTH) {
-				result.append(String.format("%" + LINE_NUMBER_WIDTH + "d\t%s\n", lineNum, line));
-			} else {
-				// Split long line into chunks with continuation markers
-				int numChunks = (line.length() + MAX_LINE_LENGTH - 1) / MAX_LINE_LENGTH;
-				for (int chunkIdx = 0; chunkIdx < numChunks; chunkIdx++) {
-					int start = chunkIdx * MAX_LINE_LENGTH;
-					int end = Math.min(start + MAX_LINE_LENGTH, line.length());
-					String chunk = line.substring(start, end);
-					if (chunkIdx == 0) {
-						result.append(String.format("%" + LINE_NUMBER_WIDTH + "d\t%s\n", lineNum, chunk));
-					} else {
-						String continuationMarker = lineNum + "." + chunkIdx;
-						result.append(String.format("%" + LINE_NUMBER_WIDTH + "s\t%s\n", continuationMarker, chunk));
-					}
-				}
-			}
-		}
-		// Remove trailing newline
-		if (result.length() > 0 && result.charAt(result.length() - 1) == '\n') {
-			result.setLength(result.length() - 1);
-		}
-		return result.toString();
 	}
 
 	private String checkEmptyContent(String content) {
