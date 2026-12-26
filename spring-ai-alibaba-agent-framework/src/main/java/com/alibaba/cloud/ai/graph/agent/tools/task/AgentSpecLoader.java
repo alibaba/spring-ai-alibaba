@@ -132,14 +132,14 @@ public final class AgentSpecLoader {
 			return null;
 		}
 
-		int endIndex = markdown.indexOf("---", 3);
+		int endIndex = closingDelimiterIndex(markdown);
 		if (endIndex == -1) {
 			logger.warn("Agent spec front matter not properly closed with ---");
 			return null;
 		}
 
 		String frontMatterStr = markdown.substring(3, endIndex).trim();
-		String content = markdown.substring(endIndex + 3).trim();
+		String content = bodyAfterDelimiter(markdown, endIndex);
 
 		Map<String, Object> frontMatter;
 		try {
@@ -173,6 +173,51 @@ public final class AgentSpecLoader {
 
 		return new AgentSpec(name, description, content, toolNames, model);
 	}
+
+	/**
+	 * Finds the frontmatter closing delimiter. Only a line that contains nothing but
+	 * {@code ---} closes the frontmatter, so dashes inside a value stay part of it.
+	 * LF, CRLF and CR-only line endings are all recognized.
+	 * @return index where the closing delimiter line starts, or -1 if there is none
+	 */
+	private static int closingDelimiterIndex(String content) {
+		int lineEnd = nextLineBreak(content, 3);
+		while (lineEnd != -1) {
+			int lineStart = skipLineBreak(content, lineEnd);
+			int nextLineEnd = nextLineBreak(content, lineStart);
+			String line = (nextLineEnd == -1) ? content.substring(lineStart)
+					: content.substring(lineStart, nextLineEnd);
+			if (line.stripTrailing().equals("---")) {
+				return lineStart;
+			}
+			lineEnd = nextLineEnd;
+		}
+		return -1;
+	}
+
+	private static String bodyAfterDelimiter(String content, int delimiterIndex) {
+		int lineEnd = nextLineBreak(content, delimiterIndex);
+		return (lineEnd == -1) ? "" : content.substring(skipLineBreak(content, lineEnd)).trim();
+	}
+
+	private static int nextLineBreak(String content, int fromIndex) {
+		for (int i = fromIndex; i < content.length(); i++) {
+			char c = content.charAt(i);
+			if (c == '\n' || c == '\r') {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static int skipLineBreak(String content, int lineBreakIndex) {
+		if (content.charAt(lineBreakIndex) == '\r' && lineBreakIndex + 1 < content.length()
+				&& content.charAt(lineBreakIndex + 1) == '\n') {
+			return lineBreakIndex + 2;
+		}
+		return lineBreakIndex + 1;
+	}
+
 
 	private static String getString(Map<String, Object> map, String key) {
 		Object v = map.get(key);
