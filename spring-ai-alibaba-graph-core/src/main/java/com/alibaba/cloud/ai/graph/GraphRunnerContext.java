@@ -25,6 +25,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
+import com.alibaba.cloud.ai.graph.executor.NodeExecution;
 import com.alibaba.cloud.ai.graph.executor.ParallelStepJournal;
 import com.alibaba.cloud.ai.graph.checkpoint.InterruptionCheckpointCodec;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
@@ -334,6 +335,12 @@ public class GraphRunnerContext {
 		return resolveNextNode(compiledGraph.getEdge(nodeId), state, nodeId);
 	}
 
+	/** Only commands registered as nodes inherit the source node's policy. */
+	public Optional<NodeExecutionPolicy> commandPolicy(String nodeId) {
+		return compiledGraph.nodeFactories.get(nodeId) == StateGraph.COMMAND_NODE
+				? compiledGraph.compileConfig.nodePolicy(nodeId) : Optional.empty();
+	}
+
 	private Mono<Command> resolveNextNode(EdgeValue route, Map<String, Object> state, String nodeId) {
 		return Mono.defer(() -> {
 			if (route == null) {
@@ -349,7 +356,9 @@ public class GraphRunnerContext {
 			if (condition.isMultiCommand()) {
 				return Mono.just(new Command(ParallelNode.formatNodeId(nodeId), state));
 			}
-			return Mono.fromFuture(condition.singleAction().apply(overallState, config))
+			return commandPolicy(nodeId)
+					.map(policy -> NodeExecution.runCommand(this, nodeId, condition.singleAction(), policy))
+					.orElseGet(() -> Mono.fromFuture(condition.singleAction().apply(overallState, config)))
 					.switchIfEmpty(Mono.error(RunnableErrors.executionError.exception(
 							format("Conditional edge from node '%s' returned no command", nodeId))))
 					.handle((command, sink) -> {
