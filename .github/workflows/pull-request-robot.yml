@@ -27,9 +27,7 @@ on:
       - completed
 jobs:
   labeler:
-    if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository != null
+    if: github.event.workflow_run.event == 'pull_request'
     # Serialize labeler runs per head branch: actions/labeler reads and writes labels.
     concurrency:
       group: pull-request-robot-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
@@ -58,22 +56,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_REPO_FULL_NAME: ${{ github.event.workflow_run.head_repository.full_name }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          if [ -z "$HEAD_REPO_FULL_NAME" ] || [ -z "$HEAD_BRANCH" ]; then
-            echo "workflow_run payload has no head repository or branch; skipping."
+          if [ -z "$HEAD_SHA" ]; then
+            echo "workflow_run payload has no head SHA; skipping."
             exit 0
           fi
 
-          head_owner="${HEAD_REPO_FULL_NAME%%/*}"
-          # Query only this head repository and branch instead of scanning all open PRs.
-          # gh's --jq runs jq; env.HEAD_SHA and env.HEAD_REPO_FULL_NAME read the variables above.
-          numbers=$(gh api --method GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" \
-            -f state=open \
-            -f "head=${head_owner}:${HEAD_BRANCH}" \
-            -f per_page=100 \
-            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO_FULL_NAME) | .number')
+          # workflow_run.head_repository can point at the base repository for a fork PR,
+          # so resolve by head SHA. The commit-pulls endpoint returns nothing for fork
+          # SHAs, so scan open pull requests and match the head commit instead.
+          numbers=$(gh api --method GET --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.state == "open" and .head.sha == env.HEAD_SHA) | .number')
 
           if [ -n "$numbers" ]; then
             {
