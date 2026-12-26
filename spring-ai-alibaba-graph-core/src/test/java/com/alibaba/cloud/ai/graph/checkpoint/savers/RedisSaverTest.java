@@ -162,6 +162,49 @@ class RedisSaverTest {
 	}
 
 	@Test
+	void contendedReadsMustNotStartWithEmptyCheckpointState() throws Exception {
+		var otherClient = Redisson.create(new Config(redisson.getConfig()));
+		try {
+			var successor = RedisSaver.builder().managedCheckpoints(false).redisson(otherClient)
+					.stateSerializer(serializer).build();
+			var starts = new AtomicInteger();
+			var definition = new StateGraph()
+					.addNode("prepare", node_async(state -> Map.of("attempt", starts.incrementAndGet())))
+					.addNode("finish", node_async(state -> Map.of("done", true)))
+					.addEdge(START, "prepare").addEdge("prepare", "finish").addEdge("finish", END);
+			var first = definition.compile(CompileConfig.builder(durableConfig(redisSaver))
+					.interruptBefore("finish").build());
+			var graph = definition.compile(durableConfig(successor));
+			String thread = "contended-read-" + UUID.randomUUID();
+			var run = RunnableConfig.builder().threadId(thread).build();
+			first.stream(Map.of(), run).blockLast(Duration.ofSeconds(5));
+			var previous = redisSaver.get(run).orElseThrow();
+			assertEquals("finish", previous.getNextNodeId());
+
+			// Hold the same lock as an in-flight checkpoint operation on another worker.
+			var lock = redisson.getLock("graph:checkpoint:lock:" + thread);
+			lock.lock();
+			try {
+				var timeout = assertThrows(IllegalStateException.class, () -> graph.getInitialState(Map.of(), run));
+				assertTrue(timeout.getMessage().contains(thread));
+				assertThrows(IllegalStateException.class, () -> successor.list(run));
+			}
+			finally {
+				lock.unlock();
+			}
+
+			assertEquals(1, graph.getInitialState(Map.of(), run).get("attempt"));
+			assertEquals(previous.getId(), successor.list(run).iterator().next().getId());
+			var result = graph.stream(Map.of(), run.withResume()).blockLast(Duration.ofSeconds(5));
+			assertEquals(true, result.state().value("done").orElseThrow());
+			assertEquals(1, starts.get());
+		}
+		finally {
+			otherClient.shutdown();
+		}
+	}
+
+	@Test
 	void anExpiredRedisLeaseCannotCommitOrReleaseItsSuccessor() throws Exception {
 		var otherClient = Redisson.create(new Config(redisson.getConfig()));
 		try {
