@@ -92,11 +92,28 @@ public class IterationNode {
 
 		@Override
 		public Map<String, Object> apply(OverAllState state) throws Exception {
+			return advance(state, false);
+		}
+
+		private NodeAction forBatches(String outputArrayJsonKey) {
+			return state -> {
+				// The back edge only returns to Start while there are still items to process.
+				// An exhausted cursor here belongs to a previous visit to the loop.
+				if (state.value(this.taskIndexListKey, List.class).map(List::isEmpty).orElse(false)) {
+					var updates = new HashMap<>(advance(state, true));
+					updates.put(outputArrayJsonKey, "[]");
+					return updates;
+				}
+				return apply(state);
+			};
+		}
+
+		private Map<String, Object> advance(OverAllState state, boolean restart) throws Exception {
 			try {
 				List<ElementInput> list;
 				List<Integer> indexes;
 				// First iteration initialization, convert JSON string to List
-				if (state.value(this.inputArrayKey, List.class).orElse(null) == null) {
+				if (restart || state.value(this.inputArrayKey, List.class).isEmpty()) {
 					Object inputs = state.value(this.inputArrayJsonKey).orElse(null);
 					if (inputs == null) {
 						return Map.of(this.outputStartIterationKey, false);
@@ -464,7 +481,8 @@ public class IterationNode {
 							.taskIndexListKey(this.tempIndexKey)
 							.outputItemKey(this.iteratorItemKey)
 							.outputStartIterationKey(this.tempStartFlagKey)
-							.build()))
+							.build()
+							.forBatches(this.outputArrayJsonKey)))
 				.addNode("iteration", subGraph)
 				.addNode("iteration_end",
 						node_async(IterationNode.<ElementInput, ElementOutput>end()
@@ -513,7 +531,8 @@ public class IterationNode {
 							.inputArrayKey(this.tempArrayKey)
 							.outputItemKey(this.iteratorItemKey)
 							.outputStartIterationKey(this.tempStartFlagKey)
-							.build()))
+							.build()
+							.forBatches(this.outputArrayJsonKey)))
 				.addNode(iterationName + "iteration_end",
 						node_async(IterationNode.<ElementInput, ElementOutput>end()
 							.taskIndexListKey(this.tempIndexKey)
