@@ -15,11 +15,14 @@
 #
 name: 🤔 Lint PR
 on:
-  pull_request_target:
+  # pull_request_target is blocked by default in public repositories since 2026-12-02.
+  # This check only needs read access; synchronize also lets Pull Request Robot relabel on new commits.
+  pull_request:
     types:
       - opened
       - edited
       - reopened
+      - synchronize
 jobs:
   main:
     name: Validate PR title

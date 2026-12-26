@@ -15,17 +15,43 @@
 #
 name: 🚀 Pull Request Robot
 on:
-  - pull_request_target
+  # pull_request_target is blocked by default in public repositories since 2026-12-02.
+  # Run the labeler after Lint PR; workflow_run provides the write token on the default branch.
+  workflow_run:
+    workflows:
+      - 🤔 Lint PR
+    types:
+      - completed
 jobs:
   labeler:
+    if: github.event.workflow_run.event == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
     runs-on: ubuntu-22.04
     steps:
+      # workflow_run runs from the default branch; never check out the triggering pull request here.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/labeler@v5
+      - name: Resolve pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # workflow_run.pull_requests is empty for fork PRs; match the open PR by its head commit.
+          numbers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.sha == env.HEAD_SHA) | .number')
+          if [ -n "$numbers" ]; then
+            {
+              echo "numbers<<EOF"
+              echo "$numbers"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pr.outputs.numbers != ''
+        uses: actions/labeler@v5
         with:
           repo-token: "${{secrets.GITHUB_TOKEN}}"
           configuration-path: tools/ci-config/labeler.yml
+          pr-number: ${{ steps.pr.outputs.numbers }}
           sync-labels: true
