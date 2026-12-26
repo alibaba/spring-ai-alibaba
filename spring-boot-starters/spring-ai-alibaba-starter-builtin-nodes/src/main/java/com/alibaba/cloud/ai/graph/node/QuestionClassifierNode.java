@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -31,7 +33,9 @@ import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,6 +84,13 @@ public class QuestionClassifierNode implements NodeAction {
 			""";
 
 	private static final Pattern VAR_TEMPLATE_PATTERN = Pattern.compile("\\{(\\w+)}");
+
+	// Finds the category_name field. When its value is a string, group 1 is its JSON body,
+	// which ends at the first unescaped quote, and group 2 is the text up to the first quote.
+	private static final Pattern CATEGORY_NAME_PATTERN = Pattern
+		.compile("\"category_name\"\\s*:\\s*(?=(?:\"((?:[^\"\\\\]|\\\\.)*+)\")?)(?:\"([^\"]*)\")?");
+
+	private static final ObjectMapper JSON = new ObjectMapper();
 
 	private final SystemPromptTemplate systemPromptTemplate;
 
@@ -135,8 +146,9 @@ public class QuestionClassifierNode implements NodeAction {
 	public Map<String, Object> apply(OverAllState state) throws Exception {
 		String inputText = state.<String>value(inputTextKey)
 				.orElseThrow(() -> new IllegalArgumentException("Missing classifier input: " + inputTextKey));
-		Map<String, String> renderedCategories = categories.entrySet().stream()
-				.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> renderTemplate(state, e.getValue())));
+		// Keep the declared order of the categories.
+		Map<String, String> renderedCategories = new LinkedHashMap<>();
+		categories.forEach((id, name) -> renderedCategories.put(id, renderTemplate(state, name)));
 		List<String> renderedInstructions = renderTemplates(state, classificationInstructions);
 		if (decisionModel != null) {
 			return classifyWithDecisionModel(state, inputText, renderedCategories, renderedInstructions);
@@ -170,11 +182,7 @@ public class QuestionClassifierNode implements NodeAction {
 				.getOutput()
 				.getText())
 			.orElseThrow(() -> new RuntimeException("chat response text is null"));
-		String result = renderedCategories.entrySet()
-			.stream()
-			.filter(entry -> output.contains(entry.getValue()))
-			.map(Map.Entry::getKey)
-			.findFirst()
+		String result = matchCategory(output, renderedCategories)
 			.orElseThrow(() -> new RuntimeException(
 					"chatClient returns [" + output + "], but it does not belong to the given category."));
 
@@ -184,6 +192,72 @@ public class QuestionClassifierNode implements NodeAction {
 		}
 
 		return updatedState;
+	}
+
+	/**
+	 * Finds the category the model chose. The answer carries it in a
+	 * {@code category_name} field, next to keywords that may name other categories, so
+	 * when the field is present it alone decides, and a value that names no single
+	 * category gives an empty result. Only an answer without the field is searched as
+	 * text; there the longest category name found wins, so that "Pre-Sales" is not read
+	 * as "Sales".
+	 */
+	private static Optional<String> matchCategory(String output, Map<String, String> categories) {
+		Matcher matcher = CATEGORY_NAME_PATTERN.matcher(output);
+		if (matcher.find()) {
+			// The first key with a string value (group 2 set) decides; a key without one,
+			// such as a mention in prose, gives way to the next. If none has one, nothing matches.
+			do {
+				if (matcher.group(2) != null) {
+					// The decoded value decides; if it is invalid or names no category, the raw text does.
+					return matchCategoryName(decodeJsonString(matcher.group(1)), categories)
+						.or(() -> matchCategoryName(matcher.group(2), categories));
+				}
+			}
+			while (matcher.find());
+			return Optional.empty();
+		}
+		return categories.entrySet()
+			.stream()
+			.filter(entry -> StringUtils.hasText(entry.getValue()) && output.contains(entry.getValue()))
+			.max(Comparator.comparingInt(entry -> entry.getValue().length()))
+			.map(Map.Entry::getKey);
+	}
+
+	// Decodes the body of a JSON string; a missing or invalid body gives null.
+	private static String decodeJsonString(String body) {
+		try {
+			return body == null ? null : JSON.readValue("\"" + body + "\"", String.class);
+		}
+		catch (JsonProcessingException ex) {
+			return null;
+		}
+	}
+
+	/**
+	 * Resolves the value of the {@code category_name} field: the one category with
+	 * exactly that name, or else the one category with that name ignoring case. A value
+	 * that is not a string ({@code null} here), is blank, is unknown, or fits several
+	 * categories at the same level resolves to nothing.
+	 */
+	private static Optional<String> matchCategoryName(String chosen, Map<String, String> categories) {
+		if (!StringUtils.hasText(chosen)) {
+			return Optional.empty();
+		}
+		String chosenName = chosen.trim();
+		List<String> sameName = new ArrayList<>();
+		List<String> sameIgnoringCase = new ArrayList<>();
+		for (Map.Entry<String, String> entry : categories.entrySet()) {
+			String name = entry.getValue() == null ? null : entry.getValue().trim();
+			if (chosenName.equals(name)) {
+				sameName.add(entry.getKey());
+			}
+			else if (chosenName.equalsIgnoreCase(name)) {
+				sameIgnoringCase.add(entry.getKey());
+			}
+		}
+		List<String> matches = sameName.isEmpty() ? sameIgnoringCase : sameName;
+		return matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty();
 	}
 
 	private Map<String, Object> classifyWithDecisionModel(OverAllState state, String inputText,
