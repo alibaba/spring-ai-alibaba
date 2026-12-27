@@ -18,6 +18,8 @@ package com.alibaba.cloud.ai.graph.state.strategy;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -130,6 +132,25 @@ class MergeStrategyTest {
     }
 
     @Test
+    void testMergeObjectWithLinkedHashMapField() {
+        OrderedPlanState oldPlan = new OrderedPlanState();
+        oldPlan.title = "Original title";
+        oldPlan.metadata.put("source", "planner");
+        oldPlan.metadata.put("status", "running");
+        OrderedPlanState update = new OrderedPlanState();
+        update.metadata.put("status", "completed");
+        update.metadata.put("owner", "worker");
+
+        OrderedPlanState result = (OrderedPlanState) strategy.apply(oldPlan, update);
+
+        assertEquals("Original title", result.title);
+        assertEquals(List.of("source", "status", "owner"), List.copyOf(result.metadata.keySet()));
+        assertEquals(Map.of("source", "planner", "status", "completed", "owner", "worker"), result.metadata);
+        assertEquals(Map.of("source", "planner", "status", "running"), oldPlan.metadata);
+        assertEquals(Map.of("status", "completed", "owner", "worker"), update.metadata);
+    }
+
+    @Test
     void testKeepReplacementForObjectsWithoutNoArgsConstructor() {
         ImmutablePlanState oldPlan = new ImmutablePlanState("Original title");
         ImmutablePlanState newPlan = new ImmutablePlanState("Updated title");
@@ -177,6 +198,14 @@ class MergeStrategyTest {
             this.thought = thought;
             this.status = status;
         }
+
+    }
+
+    private static class OrderedPlanState {
+
+        private String title;
+
+        private LinkedHashMap<String, String> metadata = new LinkedHashMap<>();
 
     }
 
