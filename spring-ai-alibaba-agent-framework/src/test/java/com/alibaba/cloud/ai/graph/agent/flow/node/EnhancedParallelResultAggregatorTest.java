@@ -207,6 +207,36 @@ class EnhancedParallelResultAggregatorTest {
 		assertTrue(result.containsKey("merged_output"));
 	}
 
+	@Test
+	void extraStateFromSubAgentShouldNotOverwriteMergeOutputKey() throws Exception {
+		BaseAgent agent1 = mockAgent("agent1", "out1");
+		BaseAgent agent2 = mockAgent("agent2", "out2");
+
+		EnhancedParallelResultAggregator aggregator = new EnhancedParallelResultAggregator(
+				"summary",
+				List.of(agent1, agent2),
+				null,
+				2);
+
+		Map<String, Object> subState1 = new HashMap<>();
+		subState1.put("out1", "new-result-1");
+		subState1.put("summary", "stale-summary");
+		subState1.put("extraKey", "extra-value");
+
+		Map<String, Object> subState2 = new HashMap<>();
+		subState2.put("out2", "new-result-2");
+
+		OverAllState state = new OverAllState(Map.of(
+				"out1", GraphResponse.done(subState1),
+				"out2", GraphResponse.done(subState2)
+		));
+
+		Map<String, Object> result = aggregator.apply(state);
+
+		assertEquals("extra-value", result.get("extraKey"));
+		assertEquals(Map.of("out1", "new-result-1", "out2", "new-result-2"), result.get("summary"));
+	}
+
 	private static BaseAgent mockAgent(String name, String outputKey) {
 		BaseAgent agent = mock(BaseAgent.class);
 		when(agent.name()).thenReturn(name);

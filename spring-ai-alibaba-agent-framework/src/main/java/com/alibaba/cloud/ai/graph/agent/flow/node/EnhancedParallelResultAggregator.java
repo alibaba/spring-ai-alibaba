@@ -98,8 +98,11 @@ public class EnhancedParallelResultAggregator implements NodeAction {
 		// Collect extra state data written by tools via ToolContext in sub-agent graphs
 		Map<String, Object> extraStateFromSubAgents = new HashMap<>();
 
-		// Collect all sub-agent output keys for filtering extra state
+		// Collect all sub-agent output keys (and the aggregator's own outputKey) for filtering extra state
 		Set<String> allOutputKeys = new HashSet<>();
+		if (outputKey != null && !outputKey.trim().isEmpty()) {
+			allOutputKeys.add(outputKey);
+		}
 		for (BaseAgent subAgent : subAgents) {
 			if (subAgent.getOutputKey() != null) {
 				allOutputKeys.add(subAgent.getOutputKey());
