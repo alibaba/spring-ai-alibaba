@@ -324,13 +324,20 @@ class SpringAIApiClient {
           if (line.trim().startsWith('data:')) {
             const data = line.slice(5).trim();
             if (data) {
+              let parsed: GraphRunResponse & { error?: boolean | string; errorMessage?: string };
               try {
-                const parsed = JSON.parse(data) as GraphRunResponse & { error?: boolean };
-                if (parsed?.error) continue;
-                yield parsed as GraphRunResponse;
+                parsed = JSON.parse(data);
               } catch {
                 // skip invalid JSON
+                continue;
               }
+              if (parsed?.error) {
+                throw new Error(
+                  parsed.errorMessage ||
+                    (typeof parsed.error === 'string' ? parsed.error : 'Graph run failed')
+                );
+              }
+              yield parsed;
             }
           }
         }
