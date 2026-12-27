@@ -124,6 +124,31 @@ class LongTermMemoryToolsTest {
 	}
 
 	@Test
+	void findsAReadableKeyAfterALargePrefixWithoutRepeatedSmallRefills() {
+		var namespace = List.of("profiles", "alice");
+		var matches = new ArrayList<StoreItem>();
+		for (int i = 10_000; i < 20_000; i++) {
+			matches.add(StoreItem.of(namespace, "archive/" + i, Map.of()));
+		}
+		matches.add(StoreItem.of(namespace, "preference", Map.of()));
+		var searches = new AtomicInteger();
+		var store = new MemoryStore() {
+			@Override
+			public StoreSearchResult searchItems(StoreSearchRequest request) {
+				searches.incrementAndGet();
+				int start = request.getOffset();
+				int end = Math.min(start + request.getLimit(), matches.size());
+				return StoreSearchResult.of(matches.subList(start, end), matches.size(), start, request.getLimit());
+			}
+		};
+		var tools = LongTermMemoryTools.builder().store(store).namespace(config -> namespace)
+				.maxSearchResults(1).build().tools();
+
+		assertThat(tools.get(0).call("{}", context(RunnableConfig.builder().build()))).isEqualTo("[\"preference\"]");
+		assertThat(searches.get()).isLessThanOrEqualTo(16);
+	}
+
+	@Test
 	void stopsRefillingWhenTheStoreReturnsAnEmptyPage() {
 		var namespace = List.of("profiles", "alice");
 		var offsets = new ArrayList<Integer>();

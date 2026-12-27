@@ -60,7 +60,7 @@ record ScopedMemory(Store store, List<String> namespace) {
 		while (offset < end) {
 			var request = StoreSearchRequest.builder().namespace(this.namespace).exactNamespace(true)
 					.query(query).sortFields(List.of("key")).offset(offset)
-					.limit((int) Math.min(pageSize, end - offset)).build();
+					.limit(pageSize).build();
 			var page = this.store.searchItems(request);
 			for (var item : page.getItems()) {
 				if (item != null && this.namespace.equals(item.getNamespace()) && usableKey(item.getKey())) {
@@ -77,8 +77,8 @@ record ScopedMemory(Store store, List<String> namespace) {
 				break;
 			}
 			offset = (int) next;
-			// A tiny output limit should not require one Store search per rejected candidate.
-			pageSize = Math.max(limit, 100);
+			// Store implementations may rescan the whole collection for each page.
+			pageSize = (int) Math.min(end - offset, Math.max(100L, 2L * pageSize));
 		}
 		return List.copyOf(keys);
 	}
