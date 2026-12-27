@@ -28,6 +28,8 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.toolselection.ToolSelectionI
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextConstants;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.store.StoreItem;
+import com.alibaba.cloud.ai.graph.store.StoreSearchRequest;
+import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 import com.alibaba.cloud.ai.graph.store.stores.FileSystemStore;
 import com.alibaba.cloud.ai.graph.store.stores.MemoryStore;
 
@@ -98,8 +100,69 @@ class LongTermMemoryToolsTest {
 		var config = RunnableConfig.builder().threadId("fresh-session").store(store).addMetadata("user", "alice").build();
 
 		assertThat(agent.call("Retrieve my preference", config).getText()).isEqualTo("memory retrieved");
+		verify(store).searchItems(any());
 		assertThat(pages).hasSizeGreaterThan(1);
 		assertThat(JSON.fromJsonToMap(String.join("", pages))).containsExactlyEntriesOf(Map.of("preference", "tea 📚"));
+	}
+
+	@Test
+	void findsReadableKeysBeyondTheFirstPageOfMatchingMemories() {
+		var store = new MemoryStore();
+		var namespace = List.of("profiles", "alice");
+		store.putItem(StoreItem.of(namespace, "archive/old", Map.of("topic", "tea")));
+		store.putItem(StoreItem.of(namespace, "a".repeat(257), Map.of("topic", "tea")));
+		store.putItem(StoreItem.of(namespace, "menu", Map.of("topic", "coffee")));
+		store.putItem(StoreItem.of(namespace, "preference", Map.of("topic", "tea")));
+		store.putItem(StoreItem.of(namespace, "recipe", Map.of("topic", "tea")));
+		store.putItem(StoreItem.of(List.of("profiles", "alice", "child"), "b", Map.of("topic", "tea")));
+		var tools = LongTermMemoryTools.builder().store(store).namespace(config -> namespace)
+				.maxSearchResults(1).build().tools();
+		var context = context(RunnableConfig.builder().build());
+
+		assertThat(tools.get(0).call("{\"query\":\"tea\"}", context)).isEqualTo("[\"preference\"]");
+		assertThat(tools.get(1).call("{\"key\":\"preference\"}", context)).contains("tea");
+	}
+
+	@Test
+	void stopsRefillingWhenTheStoreReturnsAnEmptyPage() {
+		var namespace = List.of("profiles", "alice");
+		var offsets = new ArrayList<Integer>();
+		var store = new MemoryStore() {
+			@Override
+			public StoreSearchResult searchItems(StoreSearchRequest request) {
+				offsets.add(request.getOffset());
+				return switch (request.getOffset()) {
+					case 0 -> StoreSearchResult.of(List.of(StoreItem.of(namespace, "archive/old", Map.of())), 3, 0, 2);
+					case 1 -> StoreSearchResult.of(List.of(), 3, 1, 2);
+					default -> throw new AssertionError("Unexpected offset: " + request.getOffset());
+				};
+			}
+		};
+		var tools = LongTermMemoryTools.builder().store(store).namespace(config -> namespace)
+				.maxSearchResults(2).build().tools();
+
+		assertThat(tools.get(0).call("{}", context(RunnableConfig.builder().build()))).isEqualTo("[]");
+		assertThat(offsets).containsExactly(0, 1);
+	}
+
+	@Test
+	void doesNotFollowAnIncreasingMatchCountDuringRefill() {
+		var namespace = List.of("profiles", "alice");
+		var store = new MemoryStore() {
+			@Override
+			public StoreSearchResult searchItems(StoreSearchRequest request) {
+				var item = StoreItem.of(namespace, "archive/" + request.getOffset(), Map.of());
+				return switch (request.getOffset()) {
+					case 0 -> StoreSearchResult.of(List.of(item), 2, 0, 1);
+					case 1 -> StoreSearchResult.of(List.of(item), 3, 1, 1);
+					default -> throw new AssertionError("Searched beyond the original match count");
+				};
+			}
+		};
+		var tools = LongTermMemoryTools.builder().store(store).namespace(config -> namespace)
+				.maxSearchResults(1).build().tools();
+
+		assertThat(tools.get(0).call("{}", context(RunnableConfig.builder().build()))).isEqualTo("[]");
 	}
 
 	@Test
