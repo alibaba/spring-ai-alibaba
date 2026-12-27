@@ -30,6 +30,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DateUtilsTests {
 
 	@Test
+	void getDateTime14FormatsTimestampAsCompactDateTime() {
+		Date timestamp = new Date(1_709_175_845_123L);
+		String expected = new SimpleDateFormat("yyyyMMddHHmmss").format(timestamp);
+		assertThat(DateUtils.getDateTime14(timestamp.getTime())).isEqualTo(expected);
+	}
+
+	@Test
 	void parseDateStringReturnsDateWhenFormatMatches() throws Exception {
 		String time = "Wed Sep 11 12:00:00 GMT 2024";
 		Date expected = new SimpleDateFormat("EEE MMM dd HH:mm:ss zzz yyyy", Locale.ENGLISH).parse(time);
