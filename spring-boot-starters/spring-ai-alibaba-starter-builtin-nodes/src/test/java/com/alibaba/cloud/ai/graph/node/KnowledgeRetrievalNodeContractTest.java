@@ -21,9 +21,16 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
+import com.alibaba.cloud.ai.document.DocumentWithScore;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.model.RerankModel;
+import com.alibaba.cloud.ai.model.RerankRequest;
+import com.alibaba.cloud.ai.model.RerankResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.rag.Query;
+import org.springframework.ai.rag.postretrieval.document.DocumentPostProcessor;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
@@ -32,6 +39,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class KnowledgeRetrievalNodeContractTest {
@@ -53,6 +62,68 @@ class KnowledgeRetrievalNodeContractTest {
 		var state = new OverAllState(Map.of("question", "What is covered?"));
 		assertThat(node.apply(state)).containsExactlyEntriesOf(Map.of("evidence", List.of(document)));
 		assertThat(state.value("question", String.class)).contains("What is covered?");
+	}
+
+	@Test
+	void rerankPostProcessorRetainsOriginalEvidenceInTheModelRankedOrder() throws Exception {
+		var first = Document.builder().id("manual:1").text("Warranty").metadata(Map.of("page", 1)).build();
+		var second = Document.builder().id("manual:2").text("Returns").metadata(Map.of("page", 2)).build();
+		var documents = List.of(first, second);
+		var query = new Query("Returns");
+		var options = DashScopeRerankOptions.builder().topN(2).build();
+		var model = mock(RerankModel.class);
+		when(model.call(any(RerankRequest.class))).thenAnswer(invocation -> {
+			RerankRequest request = invocation.getArgument(0);
+			assertThat(request.getQuery()).isEqualTo(query.text());
+			assertThat(request.getInstructions()).containsExactly(first, second);
+			assertThat(request.getOptions()).isSameAs(options);
+			return new RerankResponse(List.of(
+					rankedDocument("manual:2", 0.9), rankedDocument("manual:1", 0.3)));
+		});
+
+		DocumentPostProcessor ranker = new KnowledgeRetrievalNode.KnowledgeRetrievalDocumentRanker(model, options);
+		var ranked = ranker.process(query, documents);
+		assertThat(ranked).containsExactly(second, first);
+		assertThat(ranker.apply(query, documents)).containsExactly(second, first);
+		var composed = ranker.andThen(List::copyOf).apply(query, documents);
+		assertThat(composed).containsExactly(second, first);
+		assertThat(composed.get(0)).isSameAs(second);
+		assertThat(composed.get(1)).isSameAs(first);
+		assertThat(composed.get(0).getMetadata()).containsEntry("page", 2);
+
+		var node = KnowledgeRetrievalNode.builder()
+			.inputKey("question")
+			.outputKey("evidence")
+			.documentRetriever(ignored -> documents)
+			.enableRanker(true)
+			.rerankModel(model)
+			.rerankOptions(options)
+			.augmentPrompt(false)
+			.build();
+		assertThat(node.apply(new OverAllState(Map.of("question", query.text()))))
+			.containsExactlyEntriesOf(Map.of("evidence", ranked));
+		verify(model, times(4)).call(any(RerankRequest.class));
+	}
+
+	@Test
+	void rerankPostProcessorApplyPreservesEvidenceOnModelFailure() {
+		var documents = List.of(new Document("Warranty"), new Document("Returns"));
+		var query = new Query("Returns");
+		var model = mock(RerankModel.class);
+		when(model.call(any(RerankRequest.class))).thenThrow(new IllegalStateException("reranker unavailable"));
+		DocumentPostProcessor ranker = new KnowledgeRetrievalNode.KnowledgeRetrievalDocumentRanker(model,
+				DashScopeRerankOptions.builder().build());
+
+		assertThat(ranker.process(query, documents)).isSameAs(documents);
+		assertThat(ranker.apply(query, documents)).isSameAs(documents);
+		verify(model, times(2)).call(any(RerankRequest.class));
+	}
+
+	private static DocumentWithScore rankedDocument(String id, double score) {
+		var ranked = new DocumentWithScore();
+		ranked.setDocument(Document.builder().id(id).text("Reranker output").build());
+		ranked.setScore(score);
+		return ranked;
 	}
 
 	@Test
