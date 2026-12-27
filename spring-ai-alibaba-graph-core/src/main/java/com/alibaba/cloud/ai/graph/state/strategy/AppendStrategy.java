@@ -110,8 +110,11 @@ public class AppendStrategy implements KeyStrategy {
 		else {
 			ArrayList<Object> arrayResult = new ArrayList<>();
 			if (list != null) {
-				list.stream().filter(value -> !(value instanceof AppenderChannel.RemoveIdentifier<?>))
-					.forEach(arrayResult::add);
+				var values = list.stream().filter(value -> !(value instanceof AppenderChannel.RemoveIdentifier<?>));
+				if (!allowDuplicate) {
+					values = values.distinct();
+				}
+				values.forEach(arrayResult::add);
 			}
 			else {
 				arrayResult.add(newValue);
