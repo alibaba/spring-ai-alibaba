@@ -24,6 +24,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -229,7 +230,21 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 						new RuntimeException(message.getText()));
 			}
 			if (message instanceof AssistantMessage assistantMessage) {
-				return Flux.just(new ChatResponse(List.of(new Generation(assistantMessage))));
+				var generations = List.of(new Generation(assistantMessage));
+				var providerResponse = modelResponse.getChatResponse();
+				if (providerResponse != null) {
+					var metadata = providerResponse.getMetadata();
+					// Keep the interceptor's selected message, not the original provider output.
+					// Preserve response attribution and usage without replaying raw provider payloads.
+					var attributed = ChatResponseMetadata.builder()
+							.id(metadata.getId())
+							.model(metadata.getModel());
+					if (metadata.getUsage() != null) {
+						attributed.usage(metadata.getUsage());
+					}
+					return Flux.just(new ChatResponse(generations, attributed.build()));
+				}
+				return Flux.just(new ChatResponse(generations));
 			}
 		}
 		return Flux.error(new IllegalStateException(
