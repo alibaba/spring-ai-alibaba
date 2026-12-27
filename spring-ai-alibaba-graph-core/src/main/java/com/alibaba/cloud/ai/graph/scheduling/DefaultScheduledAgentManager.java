@@ -76,12 +76,13 @@ public class DefaultScheduledAgentManager implements ScheduledAgentManager {
 	 */
 	@Override
 	public String registerTask(ScheduledAgentTask task) {
-		if (shutdown) {
-			throw new IllegalStateException("Default Scheduled Agent Manager is shut down");
-		}
-		String taskId = String.format("agent-task-%s-%d", task.getName(), taskIdGenerator.getAndIncrement());
+		String taskName = task.getName();
 		lock.writeLock().lock();
 		try {
+			if (shutdown) {
+				throw new IllegalStateException("Default Scheduled Agent Manager is shut down");
+			}
+			String taskId = String.format("agent-task-%s-%d", taskName, taskIdGenerator.getAndIncrement());
 			activeTasks.put(taskId, task);
 			log.debug("Registered scheduled agent task: {}", taskId);
 			return taskId;
