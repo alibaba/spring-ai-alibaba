@@ -357,6 +357,7 @@ public class KnowledgeRetrievalNode implements NodeAction {
 		 * similarity threshold and filter settings must be configured on the retriever.
 		 * @param documentRetriever the retriever to call with the resolved prompt
 		 * @return this builder
+		 * @see com.alibaba.cloud.ai.graph.node.retrieval.ReciprocalRankFusionDocumentRetriever
 		 */
 		public Builder documentRetriever(DocumentRetriever documentRetriever) {
 			Assert.notNull(documentRetriever, "documentRetriever cannot be null");
