@@ -19,19 +19,27 @@ import java.util.List;
 import java.util.Map;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.resolution.ToolCallbackResolver;
 
+import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -185,6 +193,31 @@ public class ToolNodeTest {
 
 		ToolResponseMessage message = (ToolResponseMessage) result.get("messages");
 		assertEquals("3", message.getResponses().get(0).responseData());
+	}
+
+	@Test
+	public void testConsumesSingleAssistantMessageFromLlmNode() throws Exception {
+		ToolCallback calculator = toolCallback("calculator", "3");
+		AssistantMessage response = messageWithToolCalls(
+				new AssistantMessage.ToolCall("call_1", "function", "calculator", "{}"));
+		ChatModel model = prompt -> new ChatResponse(List.of(new Generation(response)));
+		LlmNode llm = LlmNode.builder()
+			.chatClient(ChatClient.builder(model).build())
+			.userPromptTemplate("Calculate")
+			.build();
+		ToolNode tools = ToolNode.builder().toolCallbacks(List.of(calculator)).build();
+
+		var graph = new StateGraph(() -> Map.of("messages", new ReplaceStrategy()))
+			.addNode("llm", node_async(llm))
+			.addNode("tools", node_async(tools))
+			.addEdge(START, "llm")
+			.addEdge("llm", "tools")
+			.addEdge("tools", END)
+			.compile();
+
+		var state = graph.invoke(Map.of()).orElseThrow();
+		var result = (ToolResponseMessage) state.value("messages").orElseThrow();
+		assertEquals(List.of(new ToolResponseMessage.ToolResponse("call_1", "calculator", "3")), result.getResponses());
 	}
 
 	@Test

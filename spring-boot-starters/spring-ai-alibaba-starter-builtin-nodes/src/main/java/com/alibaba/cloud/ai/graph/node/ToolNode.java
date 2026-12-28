@@ -24,7 +24,6 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
@@ -67,9 +66,9 @@ public class ToolNode implements NodeAction {
 		}
 
 		this.assistantMessage = (AssistantMessage) state.value(this.llmResponseKey).orElseGet(() -> {
-			// if key not set, use 'messages' as default
-			List<Message> messages = (List<Message>) state.value("messages").orElseThrow();
-			return messages.get(messages.size() - 1);
+			// The graph can store the latest message or append it to a history.
+			Object messages = state.value("messages").orElseThrow();
+			return messages instanceof List<?> history ? history.get(history.size() - 1) : messages;
 		});
 
 		ToolResponseMessage toolResponseMessage = executeFunction(assistantMessage, state);
