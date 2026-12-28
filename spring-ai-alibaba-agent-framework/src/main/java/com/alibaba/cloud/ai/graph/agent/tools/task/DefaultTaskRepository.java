@@ -72,18 +72,21 @@ public class DefaultTaskRepository implements TaskRepository {
 	public BackgroundTask putTask(String taskId, Supplier<String> taskExecution) {
 		CompletableFuture<String> future = CompletableFuture.supplyAsync(taskExecution, this.executor);
 		BackgroundTask backgroundTask = new BackgroundTask(taskId, future);
-		this.backgroundTasks.put(taskId, backgroundTask);
+		BackgroundTask previous = this.backgroundTasks.put(taskId, backgroundTask);
+		cancelIfRunning(previous);
 		return backgroundTask;
 	}
 
 	@Override
 	public void removeTask(String taskId) {
-		this.backgroundTasks.remove(taskId);
+		cancelIfRunning(this.backgroundTasks.remove(taskId));
 	}
 
 	@Override
 	public void clear() {
-		this.backgroundTasks.clear();
+		for (String taskId : this.backgroundTasks.keySet()) {
+			removeTask(taskId);
+		}
 	}
 
 	/**
@@ -91,6 +94,12 @@ public class DefaultTaskRepository implements TaskRepository {
 	 */
 	public void clearCompletedTasks() {
 		this.backgroundTasks.entrySet().removeIf(entry -> entry.getValue().isCompleted());
+	}
+
+	private static void cancelIfRunning(BackgroundTask task) {
+		if (task != null && !task.isCompleted()) {
+			task.cancel(true);
+		}
 	}
 
 	/**
