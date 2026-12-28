@@ -182,11 +182,6 @@ public class KnowledgeRetrievalNode implements NodeAction {
 			this.rerankOptions = rerankOptions;
 		}
 
-		@Override
-		public List<Document> apply(Query query, List<Document> documents) {
-			return List.of();
-		}
-
 		@NonNull
 		@Override
 		public List<Document> process(@Nullable Query query, @Nullable List<Document> documents) {
