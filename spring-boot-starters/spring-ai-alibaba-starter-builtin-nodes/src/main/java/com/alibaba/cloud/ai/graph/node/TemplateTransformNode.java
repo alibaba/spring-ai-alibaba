@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashMap;
@@ -268,7 +269,8 @@ public class TemplateTransformNode implements NodeAction {
 	}
 
 	/**
-	 * Get an element from an array or list
+	 * Get an element from an array or list. Supports {@link List}, reference arrays
+	 * (e.g. {@code Integer[]}), and primitive arrays (e.g. {@code int[]}, {@code long[]}).
 	 * @param obj the array or list object
 	 * @param index the index
 	 * @return the element or null if index out of bounds
@@ -290,18 +292,12 @@ public class TemplateTransformNode implements NodeAction {
 		}
 
 		if (obj.getClass().isArray()) {
-			try {
-				Object[] array = (Object[]) obj;
-				if (index >= 0 && index < array.length) {
-					return array[index];
-				}
-				else {
-					logger.debug("Index {} out of bounds for array of length {}", index, array.length);
-					return null;
-				}
+			int length = Array.getLength(obj);
+			if (index >= 0 && index < length) {
+				return Array.get(obj, index);
 			}
-			catch (ClassCastException e) {
-				logger.debug("Primitive array access not fully supported");
+			else {
+				logger.debug("Index {} out of bounds for array of length {}", index, length);
 				return null;
 			}
 		}
