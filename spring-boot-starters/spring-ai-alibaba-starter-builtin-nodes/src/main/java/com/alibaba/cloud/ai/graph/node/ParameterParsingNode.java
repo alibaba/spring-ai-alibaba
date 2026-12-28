@@ -189,9 +189,13 @@ public class ParameterParsingNode implements NodeAction {
 				.getResult()
 				.getOutput()
 				.getText();
-			// Remove Markdown markers
+			// Remove only the outer Markdown fence, not backticks in JSON values.
 			if (rawJson != null) {
-				rawJson = rawJson.replace("```json", "").replace("```", "").trim();
+				rawJson = rawJson.trim();
+				if (rawJson.length() >= 6 && rawJson.startsWith("```") && rawJson.endsWith("```")) {
+					int start = rawJson.startsWith("```json") ? 7 : 3;
+					rawJson = rawJson.substring(start, rawJson.length() - 3).trim();
+				}
 			}
 
 			Map<String, Object> result = new HashMap<>();
