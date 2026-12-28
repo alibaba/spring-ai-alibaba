@@ -276,6 +276,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			}
 		}
 		requestBuilder.availableTools(toolNames).contextSourceTools(contextSourceTools).toolDescriptions(toolDescriptions);
+		if (initialOptions == null) {
+			requestBuilder.registeredToolCallbacks(configuredCallbacks);
+		}
 
 		if (StringUtils.hasLength(this.systemPrompt)) {
 			requestBuilder.systemMessage(new SystemMessage(this.systemPrompt));

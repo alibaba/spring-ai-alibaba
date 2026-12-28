@@ -97,7 +97,8 @@ public class ToolSelectionInterceptor extends ModelInterceptor {
 		}
 
 		var options = request.getOptions();
-		var callbacks = ToolCallbackUtils.deduplicateByName(options == null ? null : options.getToolCallbacks(), dynamic);
+		var registered = options == null ? request.getRegisteredToolCallbacks() : options.getToolCallbacks();
+		var callbacks = ToolCallbackUtils.deduplicateByName(registered, dynamic);
 		Map<String, ToolDefinition> definitions = new LinkedHashMap<>();
 		callbacks.forEach(tool -> definitions.put(tool.getToolDefinition().name(), tool.getToolDefinition()));
 		var context = request.getContext();

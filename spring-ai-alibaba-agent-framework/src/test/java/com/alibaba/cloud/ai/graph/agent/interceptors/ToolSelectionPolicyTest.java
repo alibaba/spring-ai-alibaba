@@ -84,6 +84,25 @@ class ToolSelectionPolicyTest {
 	}
 
 	@Test
+	void budgetsRegisteredCallbacksBeforeDynamicToolsUnlessOptionsReplaceThem() {
+		var large = tool("lookup", 800);
+		var small = tool("lookup", 20);
+		var other = tool("other", 20);
+		int budget = (int) ToolCallbackUtils.estimateSchemaTokens(small.getToolDefinition());
+		var selection = ToolSelectionInterceptor.builder().maxToolSchemaTokens(budget)
+			.selectionModel(prompt -> answer("{\"tools\":[\"lookup\",\"other\"]}")).build();
+		var original = request().availableTools(List.of("lookup")).registeredToolCallbacks(List.of(large))
+			.dynamicToolCallbacks(List.of(small, other)).build();
+
+		assertThat(selected(selection, ModelRequest.builder(original).build())).containsExactly("other");
+		assertThat(selected(selection, ModelRequest.builder(original).tools(List.of("lookup")).build())).isEmpty();
+		var replacement = ToolCallingChatOptions.builder().toolCallbacks(small).build();
+		var replaced = ModelRequest.builder(original).options(replacement)
+			.dynamicToolCallbacks(List.of(large, other)).build();
+		assertThat(selected(selection, replaced)).containsExactly("lookup");
+	}
+
+	@Test
 	void skipsLargeDefinitionsAndKeepsRequiredToolsWithinTheEstimatedBudget() {
 		var required = tool("required", 20);
 		var compact = tool("compact", 20);
