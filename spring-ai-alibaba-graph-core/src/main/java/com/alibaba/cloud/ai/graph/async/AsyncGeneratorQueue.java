@@ -19,6 +19,9 @@ import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static java.util.concurrent.ForkJoinPool.commonPool;
@@ -36,9 +39,17 @@ public class AsyncGeneratorQueue {
 	 */
 	public static class Generator<E> implements AsyncGenerator<E> {
 
-		Data<E> isEnd = null;
+		private static final long POLL_INTERVAL_MILLIS = 10L;
+
+		volatile Data<E> isEnd = null;
 
 		final BlockingQueue<Data<E>> queue;
+
+		private final AtomicBoolean producerFinished = new AtomicBoolean(false);
+
+		private final AtomicReference<Data<E>> terminalError = new AtomicReference<>();
+
+		private final AtomicReference<Data<E>> terminalDone = new AtomicReference<>();
 
 		/**
 		 * Constructs a Generator with the specified queue.
@@ -52,12 +63,21 @@ public class AsyncGeneratorQueue {
 			return queue;
 		}
 
+		void markError(Data<E> errorData) {
+			this.terminalError.compareAndSet(null, errorData);
+		}
+
+		void markDone(Data<E> doneData) {
+			this.terminalDone.compareAndSet(null, doneData != null ? doneData : Data.done());
+			this.producerFinished.set(true);
+		}
+
 		/**
 		 * Retrieves the next element from the queue asynchronously.
 		 * @return the next element from the queue
 		 */
 		@Override
-		public Data<E> next() {
+		public synchronized Data<E> next() {
 			while (isEnd == null) {
 				Data<E> value = queue.poll();
 				if (value != null) {
@@ -65,6 +85,29 @@ public class AsyncGeneratorQueue {
 						isEnd = value;
 					}
 					return value;
+				}
+				if (producerFinished.get()) {
+					Data<E> error = terminalError.getAndSet(null);
+					if (error != null) {
+						return error;
+					}
+					Data<E> done = terminalDone.get();
+					isEnd = done != null ? done : Data.done();
+					return isEnd;
+				}
+				try {
+					Data<E> awaited = queue.poll(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+					if (awaited != null) {
+						if (awaited.isDone()) {
+							isEnd = awaited;
+						}
+						return awaited;
+					}
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+					isEnd = Data.done();
+					return isEnd;
 				}
 			}
 			return isEnd;
@@ -100,6 +143,7 @@ public class AsyncGeneratorQueue {
 		Objects.requireNonNull(executor);
 		Objects.requireNonNull(consumer);
 
+		Generator<E> generator = new Generator<>(queue);
 		executor.execute(() -> {
 			try {
 				consumer.accept(queue);
@@ -107,15 +151,14 @@ public class AsyncGeneratorQueue {
 			catch (Throwable ex) {
 				CompletableFuture<E> error = new CompletableFuture<>();
 				error.completeExceptionally(ex);
-				queue.add(AsyncGenerator.Data.of(error));
+				generator.markError(AsyncGenerator.Data.of(error));
 			}
 			finally {
-				queue.add(AsyncGenerator.Data.done());
+				generator.markDone(AsyncGenerator.Data.done());
 			}
-
 		});
 
-		return new Generator<>(queue);
+		return generator;
 	}
 
 }
