@@ -850,14 +850,9 @@ public class IteratorExecuteProcessor extends AbstractExecuteProcessor {
 					return false;
 
 				case "isNotNull":
-					if ("string".equalsIgnoreCase(leftType)) {
+					if ("string".equalsIgnoreCase(leftType) || "number".equalsIgnoreCase(leftType)
+							|| "boolean".equalsIgnoreCase(leftType)) {
 						return !StringUtils.isEmpty(leftValue);
-					}
-					else if ("number".equalsIgnoreCase(leftType)) {
-						return true;
-					}
-					else if ("boolean".equalsIgnoreCase(leftType)) {
-						return true;
 					}
 					else if (leftType.toLowerCase().startsWith("array")) {
 						return !CollectionUtils.isEmpty(JsonUtils.fromJsonToList(leftValue, Object.class));
