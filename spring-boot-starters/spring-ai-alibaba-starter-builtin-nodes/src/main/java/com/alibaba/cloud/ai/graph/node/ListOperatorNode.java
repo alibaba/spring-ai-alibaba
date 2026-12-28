@@ -115,7 +115,7 @@ public class ListOperatorNode<T> implements NodeAction {
 			Object output = switch (mode) {
 				case JSON_STR -> objectMapper.writeValueAsString(listElements);
 				case LIST -> listElements;
-				case ARRAY -> listElements.toArray();
+				case ARRAY -> listElements.toArray(Arrays.copyOf((Object[]) inputObject, 0));
 			};
 
 			return Map.of(outputKey, output);
