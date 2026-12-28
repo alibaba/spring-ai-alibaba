@@ -17,12 +17,19 @@ package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.state.AppenderChannel;
 import com.alibaba.cloud.ai.graph.state.RemoveByValue;
+import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
+import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -40,6 +47,48 @@ class AppendStrategyMutationRegressionTest {
         var channel = AppenderChannel.of(() -> new ArrayList<>(List.of("BB", "Aa")));
         assertEquals(List.of("BB"), channel.update("items", null, remove));
         assertEquals(List.of("BB", "new"), channel.update("items", null, List.of(remove, "new")));
+    }
+
+    @Test
+    void initialBatchPreservesFirstOccurrencesJustLikeAppendingToAnEmptyList() {
+        var strategy = new AppendStrategy(false);
+        var batch = List.of("doc2", "doc1", "doc2", "doc3", "doc1");
+        var expected = List.of("doc2", "doc1", "doc3");
+
+        assertEquals(expected, strategy.apply(List.of(), batch));
+        assertEquals(expected, strategy.apply(null, batch));
+        assertEquals(expected, strategy.apply(null, new ArrayDeque<>(batch)));
+        assertEquals(expected, strategy.apply(null, batch.toArray()));
+        assertEquals(List.of(), strategy.apply(null, List.of()));
+    }
+
+    @Test
+    void initialBatchFiltersRemovalCommandsButRespectsExplicitReplacement() {
+        var batch = new ArrayList<>(List.of("doc1", "doc1"));
+        var strategy = new AppendStrategy(false);
+
+        assertEquals(List.of("doc1"), strategy.apply(null, List.of("doc1", RemoveByValue.of("doc1"), "doc1")));
+        assertEquals(List.of("doc1"), strategy.apply(null, batch));
+        assertEquals(List.of("doc1", "doc1"), batch);
+        assertEquals(batch, new AppendStrategy().apply(null, batch));
+        assertEquals(batch, strategy.apply(null, ReplaceAllWith.of(batch)));
+    }
+
+    @Test
+    void duplicateSearchHitsDoNotMeetTheTwoSourceThreshold() throws Exception {
+        var graph = new StateGraph(() -> Map.of("sources", new AppendStrategy(false)))
+                .addNode("search", node_async(state -> Map.of("sources", List.of("doc1", "doc1"))))
+                .addNode("retrieveMore", node_async(state -> Map.of("sources", List.of("doc2"))))
+                .addEdge(START, "search")
+                .addConditionalEdges("search", edge_async(state ->
+                        state.<List<String>>value("sources").orElseThrow().size() >= 2 ? "answer" : "more"),
+                        Map.of("answer", END, "more", "retrieveMore"))
+                .addEdge("retrieveMore", END)
+                .compile();
+
+        var result = graph.invoke(Map.of()).orElseThrow();
+
+        assertEquals(List.of("doc1", "doc2"), result.value("sources").orElseThrow());
     }
 
     // https://github.com/alibaba/spring-ai-alibaba/issues/4757
