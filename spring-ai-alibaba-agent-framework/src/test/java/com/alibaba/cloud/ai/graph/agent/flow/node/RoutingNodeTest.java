@@ -22,6 +22,8 @@ import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.LlmRoutingAgent;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -33,14 +35,35 @@ import reactor.core.publisher.Flux;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class RoutingNodeTest {
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void propagatesCancellationWithoutRetryingOrRoutingToFallback(boolean wrapped) {
+		AtomicInteger modelCalls = new AtomicInteger();
+		var cancellation = new CancellationException("caller cancelled");
+		ChatModel chatModel = prompt -> {
+			modelCalls.incrementAndGet();
+			throw wrapped ? new IllegalStateException("model failed", cancellation) : cancellation;
+		};
+		Agent writerAgent = mockAgent();
+		LlmRoutingAgent routingAgent = routingAgent(chatModel, writerAgent, "writer_agent");
+		RoutingNode node = new RoutingNode(chatModel, routingAgent, List.of(writerAgent));
+		OverAllState state = new OverAllState(Map.of("messages", List.of(new UserMessage("write a summary"))));
+
+		assertSame(cancellation, assertThrows(CancellationException.class,
+				() -> node.apply(state, RunnableConfig.builder().build())));
+		assertEquals(1, modelCalls.get());
+	}
 
 	@Test
 	void routesToConfiguredFallbackAfterInvalidDecisions() throws Exception {
