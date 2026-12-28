@@ -140,7 +140,7 @@ export interface GraphRunResponse {
   tokenUsage: Usage | null;
   chunk: string | null;
   /** Current overall state after this node execution. */
-  state?: Record<string, unknown>;
+  state?: Record<string, unknown> | null;
 }
 
 export interface NodeOutput {

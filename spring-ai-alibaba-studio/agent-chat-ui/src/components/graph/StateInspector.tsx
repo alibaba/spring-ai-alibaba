@@ -8,13 +8,9 @@ export function StateInspector() {
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
 
   const selectedOutput = selectedNodeIndex != null ? nodeOutputs[selectedNodeIndex] : null;
-  const stateToShow =
-    (selectedOutput?.state && Object.keys(selectedOutput.state).length > 0
-      ? selectedOutput.state
-      : null) ??
-    currentState ??
-    (nodeOutputs.length > 0 ? (nodeOutputs[nodeOutputs.length - 1] as { state?: Record<string, unknown> }).state : null) ??
-    null;
+  const stateToShow = selectedOutput
+    ? selectedOutput.state
+    : currentState ?? nodeOutputs[nodeOutputs.length - 1]?.state;
 
   const title =
     selectedOutput != null
@@ -24,9 +20,15 @@ export function StateInspector() {
   if (!stateToShow || Object.keys(stateToShow).length === 0) {
     return (
       <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-        {nodeOutputs.length === 0
-          ? "State will appear here as the graph runs."
-          : "Click a node in the timeline to view its state."}
+        {selectedOutput
+          ? stateToShow == null
+            ? `No state snapshot was reported for ${selectedOutput.node}.`
+            : `The state after ${selectedOutput.node} is empty.`
+          : nodeOutputs.length === 0
+            ? "State will appear here as the graph runs."
+            : stateToShow == null
+              ? "No current state snapshot was reported."
+              : "The current state is empty."}
       </div>
     );
   }
