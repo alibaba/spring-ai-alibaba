@@ -25,6 +25,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
@@ -89,6 +90,44 @@ class AppendStrategyMutationRegressionTest {
         var result = graph.invoke(Map.of()).orElseThrow();
 
         assertEquals(List.of("doc1", "doc2"), result.value("sources").orElseThrow());
+    }
+
+    @Test
+    void appendingAfterStrategyRegistrationPreservesPreloadedScalar() {
+        var state = new OverAllState(Map.of("messages", "first"));
+        state.registerKeyAndStrategy("messages", new AppendStrategy());
+
+        state.updateState(Map.of("messages", "second"));
+
+        assertEquals(List.of("first", "second"), state.value("messages").orElseThrow());
+    }
+
+    @Test
+    void removalTreatsPreloadedScalarAsOneElement() {
+        var strategy = new AppendStrategy();
+        var remove = RemoveByValue.of("first");
+
+        assertEquals(List.of(), strategy.apply("first", remove));
+        assertEquals(List.of("other"), strategy.apply("other", remove));
+        assertEquals(List.of("second"), strategy.apply("first", List.of(remove, "second")));
+        assertNull(strategy.apply(Optional.empty(), remove));
+    }
+
+    @Test
+    void batchUpdatesPreservePreloadedScalarUnlessExplicitlyReplaced() {
+        var strategy = new AppendStrategy(false);
+
+        assertEquals(List.of("first"), strategy.apply("first", List.of()));
+        assertEquals(List.of("first", "second"),
+                strategy.apply(Optional.of("first"), List.of("first", "second")));
+        assertEquals("first", strategy.apply("first", null));
+        assertEquals(List.of("second"), strategy.apply("first", ReplaceAllWith.of("second")));
+    }
+
+    @Test
+    void scalarPairHonorsDuplicatePolicy() {
+        assertEquals(List.of("first", "first"), new AppendStrategy().apply("first", "first"));
+        assertEquals(List.of("first"), new AppendStrategy(false).apply("first", "first"));
     }
 
     // https://github.com/alibaba/spring-ai-alibaba/issues/4757

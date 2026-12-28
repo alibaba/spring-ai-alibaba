@@ -71,8 +71,8 @@ public class DefaultKeyStrategyTest {
 		state.updateState(updates);
 
 		// Verify different strategies were applied
-		// APPEND strategy creates a list when oldValue is not already a List
-		assertEquals(List.of("_appended"), state.data().get("append_key")); // APPEND used
+		// APPEND keeps the preloaded scalar as the first element.
+		assertEquals(List.of("original", "_appended"), state.data().get("append_key")); // APPEND used
 		assertEquals("replaced", state.data().get("replace_key")); // REPLACE used
 		// (default)
 	}
