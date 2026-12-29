@@ -6,6 +6,7 @@ This module collects runnable Graph Engineering examples for Spring AI Alibaba.
 
 | Example | Main class | Requires API key | Purpose |
 | --- | --- | --- | --- |
+| AgentScope refund review | `AgentScopeRefundGraphExample` | No | Pass a private classification from ReActAgent to HarnessAgent and decode a typed decision |
 | AgentScope RepoOps issue | `AgentScopeRepoOpsIssueGraphExample` | Yes | Read a local issue JSON file or GitHub issue URL, then run RepoOps triage/planning/review/audit |
 
 ## Startup Classes
@@ -161,18 +162,31 @@ flowchart LR
 
 ## Build
 
+Install the local starter and BOM from the repository root.
+
 ```bash
+./mvnw -pl :spring-ai-alibaba-starter-agentscope,:spring-ai-alibaba-bom -am -DskipTests install
 cd examples/graphengineering
 ../../mvnw -DskipTests compile
+```
+
+## Review a refund offline
+
+The [refund example](src/main/java/com/alibaba/cloud/ai/examples/graphengineering/AgentScopeRefundGraphExample.java) runs both native agents with deterministic models in a temporary workspace. Run it in a separate JVM so AgentScope can finish its shutdown hooks. The expected result is `Decision[orderId=order-42, eligible=true]`. It performs no payment. The default AgentScope version is 2.0.5. To run the beta, add `-Dagentscope.version=2.1.0-beta2`.
+
+```bash
+../../mvnw compile -Dexec.executable=java \
+  -Dexec.args="-classpath %classpath com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRefundGraphExample" \
+  exec:exec
 ```
 
 ## Validate Topology Contract
 
 ```bash
 ../../mvnw -DskipTests \
-  -Dexec.mainClass=com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample \
-  -Dexec.args=--validate-topology \
-  org.codehaus.mojo:exec-maven-plugin:3.5.0:java
+  -Dexec.executable=java \
+  -Dexec.args="-classpath %classpath com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample --validate-topology" \
+  org.codehaus.mojo:exec-maven-plugin:3.5.0:exec
 ```
 
 ## Run With DashScope API Key
@@ -181,18 +195,18 @@ cd examples/graphengineering
 export AI_DASHSCOPE_API_KEY=your-api-key
 
 ../../mvnw -DskipTests \
-  -Dexec.mainClass=com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample \
-  -Dexec.args=https://github.com/alibaba/spring-ai-alibaba/issues/4830 \
-  org.codehaus.mojo:exec-maven-plugin:3.5.0:java
+  -Dexec.executable=java \
+  -Dexec.args="-classpath %classpath com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample https://github.com/alibaba/spring-ai-alibaba/issues/4830" \
+  org.codehaus.mojo:exec-maven-plugin:3.5.0:exec
 ```
 
 `AgentScopeRepoOpsIssueGraphExample` also accepts a local issue JSON file:
 
 ```bash
 ../../mvnw -DskipTests \
-  -Dexec.mainClass=com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample \
-  -Dexec.args=src/main/resources/issues/bug_issue.json \
-  org.codehaus.mojo:exec-maven-plugin:3.5.0:java
+  -Dexec.executable=java \
+  -Dexec.args="-classpath %classpath com.alibaba.cloud.ai.examples.graphengineering.AgentScopeRepoOpsIssueGraphExample src/main/resources/issues/bug_issue.json" \
+  org.codehaus.mojo:exec-maven-plugin:3.5.0:exec
 ```
 
 When no argument is provided, the example uses the bundled

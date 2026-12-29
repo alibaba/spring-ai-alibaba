@@ -16,13 +16,17 @@
 package com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /** Process-local checkpoint database for tests. */
 public final class MemoryCheckpointDatabase extends LocalCheckpointDatabase {
 
 	private final Map<String, Value> values = new HashMap<>();
+
+	private final Set<String> expiringKeys = new LinkedHashSet<>();
 
 	@Override
 	public String label() {
@@ -56,13 +60,26 @@ public final class MemoryCheckpointDatabase extends LocalCheckpointDatabase {
 		};
 		T result = action.apply(draft);
 		if (!draft.changes.isEmpty()) {
-			values.entrySet().removeIf(entry -> expired(entry.getValue().expiresAt()));
+			expiringKeys.removeIf(key -> {
+				if (!expired(values.get(key).expiresAt())) {
+					return false;
+				}
+				values.remove(key);
+				return true;
+			});
 			draft.changes.forEach((key, value) -> {
 				if (value == null) {
 					values.remove(key);
+					expiringKeys.remove(key);
 				}
 				else {
 					values.put(key, value);
+					if (value.expiresAt() == 0) {
+						expiringKeys.remove(key);
+					}
+					else {
+						expiringKeys.add(key);
+					}
 				}
 			});
 		}

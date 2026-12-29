@@ -15,8 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.memory;
 
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -53,11 +53,34 @@ record ScopedMemory(Store store, List<String> namespace) {
 	}
 
 	List<String> searchKeys(String query, int limit) {
-		var request = StoreSearchRequest.builder().namespace(this.namespace).exactNamespace(true)
-				.query(query).sortFields(List.of("key")).limit(limit).build();
-		return this.store.searchItems(request).getItems().stream().filter(Objects::nonNull)
-				.filter(item -> this.namespace.equals(item.getNamespace()))
-				.map(StoreItem::getKey).filter(ScopedMemory::usableKey).distinct().limit(limit).toList();
+		var keys = new LinkedHashSet<String>();
+		int offset = 0;
+		int pageSize = limit;
+		long end = Integer.MAX_VALUE;
+		while (offset < end) {
+			var request = StoreSearchRequest.builder().namespace(this.namespace).exactNamespace(true)
+					.query(query).sortFields(List.of("key")).offset(offset)
+					.limit(pageSize).build();
+			var page = this.store.searchItems(request);
+			for (var item : page.getItems()) {
+				if (item != null && this.namespace.equals(item.getNamespace()) && usableKey(item.getKey())) {
+					keys.add(item.getKey());
+					if (keys.size() == limit) {
+						return List.copyOf(keys);
+					}
+				}
+			}
+			// Don't extend the search window if new memories arrive during a refill.
+			end = Math.min(end, page.getTotalCount());
+			long next = (long) offset + page.getItems().size();
+			if (page.getItems().isEmpty() || page.getOffset() != offset || next >= end) {
+				break;
+			}
+			offset = (int) next;
+			// Store implementations may rescan the whole collection for each page.
+			pageSize = (int) Math.min(end - offset, Math.max(100L, 2L * pageSize));
+		}
+		return List.copyOf(keys);
 	}
 
 	Optional<StoreItem> get(String key) {

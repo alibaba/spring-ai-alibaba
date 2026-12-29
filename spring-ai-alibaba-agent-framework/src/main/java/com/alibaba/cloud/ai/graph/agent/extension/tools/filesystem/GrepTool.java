@@ -71,6 +71,7 @@ public class GrepTool implements BiFunction<GrepTool.GrepRequest, ToolContext, S
 					Paths.get(System.getProperty("user.dir"));
 
 			List<String> results = new ArrayList<>();
+			List<String> unreadableFiles = new ArrayList<>();
 			PathMatcher globMatcher = request.glob != null ?
 					FileSystems.getDefault().getPathMatcher("glob:" + request.glob) : null;
 
@@ -96,9 +97,13 @@ public class GrepTool implements BiFunction<GrepTool.GrepRequest, ToolContext, S
 								}
 							}
 							catch (IOException e) {
-								// Skip files that can't be read
+								unreadableFiles.add(path.toString());
 							}
 						});
+			}
+
+			if (!unreadableFiles.isEmpty()) {
+				results.add("Search incomplete. Could not read: " + String.join(", ", unreadableFiles));
 			}
 
 			if (results.isEmpty()) {

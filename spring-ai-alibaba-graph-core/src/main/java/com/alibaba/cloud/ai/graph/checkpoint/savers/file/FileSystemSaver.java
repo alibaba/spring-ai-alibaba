@@ -39,9 +39,10 @@ import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
@@ -69,7 +70,12 @@ import static java.lang.String.format;
 /**
  * A CheckpointSaver that stores Checkpoints in the filesystem.
  * <p>
- * Each RunnableConfig is associated with a file in the provided targetFolder. The file is
+ * Empty directories on POSIX and the default Windows filesystem use managed checkpoints
+ * by default. These require atomic manifest replacement. On Windows the JDK cannot sync
+ * directory entries, so the latest rename may be lost after a power failure.
+ * </p>
+ * <p>
+ * In legacy mode each RunnableConfig is associated with a file in the targetFolder. The file is
  * named "thread-<i>threadId</i>.saver" if the RunnableConfig has a threadId, or
  * "thread-$default.saver" if it doesn't.
  * </p>
@@ -83,6 +89,12 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	public static final String EXTENSION = ".saver";
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileSystemSaver.class);
 	private static final Set<Path> EXECUTION_LOCK_PATHS = ConcurrentHashMap.newKeySet();
+	private static final int MAX_CUTOVER_BATCH_FILES = 64;
+
+	private static final long MAX_CUTOVER_BATCH_BYTES = 8 * 1024 * 1024;
+
+	private static final String UNSAFE_THREAD_ID_MESSAGE = "threadId contains an unsafe path segment: ";
+
 	private final Path targetFolder;
 
 	private final LocalCheckpointSupport managed;
@@ -126,7 +138,9 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			throw new IllegalArgumentException(format("targetFolder '%s' cannot be created", this.targetFolder), ex);
 		}
 		boolean hasManagedDirectory = Files.isDirectory(targetFolder.resolve(".managed-checkpoints"));
-		boolean canUseDirectory = targetFolder.getFileSystem().supportedFileAttributeViews().contains("posix");
+		var fileSystem = targetFolder.getFileSystem();
+		boolean canUseDirectory = fileSystem.supportedFileAttributeViews().contains("posix")
+				|| (File.separatorChar == '\\' && fileSystem == FileSystems.getDefault());
 		this.bridgeDatabase = hasManagedDirectory || canUseDirectory && !Boolean.FALSE.equals(builder.managedCheckpoints)
 				|| Boolean.TRUE.equals(builder.managedCheckpoints) ? new FileCheckpointDatabase(targetFolder) : null;
 		String mode = bridgeDatabase == null ? null : CheckpointCutover.mode(bridgeDatabase);
@@ -260,8 +274,21 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		return format("thread-%s", threadId);
 	}
 
+	/**
+	 * Resolves the legacy checkpoint file inside the target folder.
+	 * <p>
+	 * The thread id becomes part of the file name, so a thread id carrying a path
+	 * separator would let the checkpoint escape the target folder. Both separators are
+	 * rejected explicitly, because a backslash is a valid file name character on POSIX
+	 * systems and would otherwise only be rejected on Windows.
+	 * </p>
+	 */
 	private Path getPath(RunnableConfig config) {
-		return Paths.get(targetFolder.toString(), getBaseName(config).concat(EXTENSION));
+		String threadId = getThreadId(config);
+		if (threadId.indexOf('/') >= 0 || threadId.indexOf('\\') >= 0) {
+			throw new IllegalArgumentException(UNSAFE_THREAD_ID_MESSAGE + threadId);
+		}
+		return targetFolder.toAbsolutePath().resolve(getBaseName(config).concat(EXTENSION));
 	}
 
 	private File getFile(RunnableConfig config) {
@@ -375,19 +402,38 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	private void freezeLegacyHistory(FileCheckpointDatabase database, String snapshot) {
 		try (var files = Files.list(targetFolder)) {
 			var histories = files.filter(FileSystemSaver::isReleasedCheckpointFile).toList();
+			var batch = new LinkedHashMap<String, byte[]>();
+			long batchBytes = 0;
 			for (var history : histories) {
 				String name = history.getFileName().toString();
 				String thread = name.substring("thread-".length(), name.length() - EXTENSION.length());
 				byte[] data = Files.readAllBytes(history);
-				database.transaction(tx -> {
-					tx.put(CheckpointCutover.historyKey(snapshot, thread), data);
-					return null;
-				});
+				if (!batch.isEmpty() && batchBytes + data.length > MAX_CUTOVER_BATCH_BYTES) {
+					writeLegacyBatch(database, batch);
+					batchBytes = 0;
+				}
+				batch.put(CheckpointCutover.historyKey(snapshot, thread), data);
+				batchBytes += data.length;
+				if (batch.size() == MAX_CUTOVER_BATCH_FILES || batchBytes >= MAX_CUTOVER_BATCH_BYTES) {
+					writeLegacyBatch(database, batch);
+					batchBytes = 0;
+				}
+			}
+			if (!batch.isEmpty()) {
+				writeLegacyBatch(database, batch);
 			}
 		}
 		catch (IOException ex) {
 			throw new UncheckedIOException("Cannot freeze the legacy checkpoint directory", ex);
 		}
+	}
+
+	private static void writeLegacyBatch(FileCheckpointDatabase database, Map<String, byte[]> batch) {
+		database.transaction(tx -> {
+			batch.forEach(tx::put);
+			return null;
+		});
+		batch.clear();
 	}
 
 	private void requireCurrentCompatibilityMode() {
@@ -456,10 +502,21 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		lock.lock();
 		try {
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
-			if (!checkpoints.isEmpty()) {
-				cacheLatest(getThreadId(config), checkpoints.peek());
+			String threadId = getThreadId(config);
+			if (checkpoints.isEmpty()) {
+				removeCachedLatest(threadId);
+			}
+			else {
+				cacheLatest(threadId, checkpoints.peek());
 			}
 			return Collections.unmodifiableCollection(checkpoints);
+		}
+		catch (InvalidPathException ex) {
+			// InvalidPathException is an IllegalArgumentException; keep the legacy wrapping for invalid file names.
+			throw new RuntimeException(ex);
+		}
+		catch (IllegalArgumentException ex) {
+			throw ex;
 		}
 		catch (Exception ex) {
 			throw new RuntimeException(ex);
@@ -494,6 +551,13 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			Optional<Checkpoint> latest = deserializeLatest(targetFile);
 			latest.ifPresent(checkpoint -> cacheLatest(threadId, checkpoint));
 			return latest;
+		}
+		catch (InvalidPathException ex) {
+			// InvalidPathException is an IllegalArgumentException; keep the legacy wrapping for invalid file names.
+			throw new RuntimeException(ex);
+		}
+		catch (IllegalArgumentException ex) {
+			throw ex;
 		}
 		catch (Exception ex) {
 			throw new RuntimeException(ex);
@@ -569,6 +633,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	 */
 	private void releaseFile(RunnableConfig config) throws Exception {
 		var currentPath = getPath(config);
+		var folder = currentPath.getParent();
 
 		if (!Files.exists(currentPath)) {
 			log.warn("file {} doesn't exist. Skipping file operations.", currentPath);
@@ -578,7 +643,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		var versionPattern = Pattern.compile(Pattern.quote(getBaseName(config)) + "-v(\\d+)" + Pattern.quote(EXTENSION) + "$");
 
 		int maxVersion = 0;
-		try (var stream = Files.list(targetFolder)) {
+		try (var stream = Files.list(folder)) {
 			maxVersion = stream.map(path -> path.getFileName().toString())
 				.map(versionPattern::matcher)
 				.filter(Matcher::matches)
@@ -595,7 +660,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 
 		int nextVersion = maxVersion + 1;
 		var backupFilename = format("%s-v%d%s", getBaseName(config), nextVersion, EXTENSION);
-		Path backupPath = targetFolder.resolve(backupFilename);
+		Path backupPath = folder.resolve(backupFilename);
 
 		Files.copy(currentPath, backupPath, StandardCopyOption.REPLACE_EXISTING);
 

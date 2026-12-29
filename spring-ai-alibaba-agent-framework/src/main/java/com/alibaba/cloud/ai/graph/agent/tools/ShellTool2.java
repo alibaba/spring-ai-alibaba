@@ -136,6 +136,12 @@ public class ShellTool2 {
 			outputBuilder.append("\n\nExit code: ").append(result.getExitCode());
 		}
 
+		if (result.isSessionRestarted()) {
+			outputBuilder.append("\n\n[Shell session restarted: the previous session ended "
+					+ "(for example the command ran `exit`), so the working directory "
+					+ "and environment variables were reset.]");
+		}
+
 		return outputBuilder.toString();
 	}
 

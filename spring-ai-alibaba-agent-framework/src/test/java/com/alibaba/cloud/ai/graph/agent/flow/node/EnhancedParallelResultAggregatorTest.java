@@ -207,6 +207,22 @@ class EnhancedParallelResultAggregatorTest {
 		assertTrue(result.containsKey("merged_output"));
 	}
 
+	@Test
+	void extraStateDoesNotOverwriteMergedOutput() throws Exception {
+		BaseAgent first = mockAgent("first", "left");
+		BaseAgent second = mockAgent("second", "right");
+		OverAllState state = new OverAllState(Map.of(
+				"left", GraphResponse.done(Map.of("left", "a", "summary", "previous summary")),
+				"right", GraphResponse.done(Map.of("right", "b", "detail", "kept"))));
+		EnhancedParallelResultAggregator aggregator = new EnhancedParallelResultAggregator(
+				"summary", List.of(first, second), null, null);
+
+		Map<String, Object> result = aggregator.apply(state);
+
+		assertEquals(Map.of("left", "a", "right", "b"), result.get("summary"));
+		assertEquals("kept", result.get("detail"));
+	}
+
 	private static BaseAgent mockAgent(String name, String outputKey) {
 		BaseAgent agent = mock(BaseAgent.class);
 		when(agent.name()).thenReturn(name);

@@ -26,6 +26,7 @@ import org.springframework.ai.tool.ToolCallback;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -149,7 +150,7 @@ public class TodoListInterceptor extends ModelInterceptor {
 
 			// Fallback: try to match against enum constant names (case-insensitive)
 			try {
-				return TodoStatus.valueOf(value.toUpperCase());
+				return TodoStatus.valueOf(value.toUpperCase(Locale.ROOT));
 			}
 			catch (IllegalArgumentException e) {
 				// If that fails too, throw a helpful error

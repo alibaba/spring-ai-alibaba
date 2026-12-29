@@ -53,6 +53,7 @@ import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -201,6 +202,7 @@ public class CompiledGraph {
 		for (var n : processedData.nodes().elements) {
 			var factory = n.actionFactory();
 			Objects.requireNonNull(factory, format("action factory for node id '%s' is null!", n.id()));
+			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap));
 			nodeFactories.put(n.id(), factory);
 			if (n instanceof SubCompiledGraphNode) {
 				compiledSubgraphs.add(n.id());
@@ -431,7 +433,12 @@ public class CompiledGraph {
 			var run = claim == null ? config : claim.lease().configure(config);
 			var source = loadCheckpoint(saver, run).map(this::restoreCheckpoint)
 					.orElseThrow(() -> new IllegalStateException("Missing Checkpoint!"));
-			var checkpoint = updatedCheckpoint(source, run, values, asNode, forkPlan);
+			// Keep the task ID for an empty update, but let the saver apply its retention policy.
+			boolean emptyUpdate = !fork && asNode == null && (values == null || values.isEmpty());
+			boolean reuse = emptyUpdate && compileConfig.taskCheckpoints() && !StateGraph.END.equals(source.getNextNodeId())
+					&& (run.checkPointId().isEmpty() || loadCheckpoint(saver, run.withCheckPointId(null))
+							.map(latest -> latest.getId().equals(source.getId())).orElse(false));
+			var checkpoint = reuse ? source : updatedCheckpoint(source, run, values, asNode, forkPlan);
 			if (forkPlan != null) {
 				forkPlan.stage(this, saver, run, checkpoint);
 				forkPlan.commit(checkpointStorage);
@@ -751,6 +758,11 @@ public class CompiledGraph {
 	}
 
 	record SavedCheckpoint(RunnableConfig config, Checkpoint checkpoint) {
+	}
+
+	/** Precompiled child graphs may have independent checkpoint ownership. */
+	public boolean hasCompiledSubgraphs() {
+		return !compiledSubgraphs.isEmpty();
 	}
 
 	boolean isCompiledSubgraph(String nodeId) {

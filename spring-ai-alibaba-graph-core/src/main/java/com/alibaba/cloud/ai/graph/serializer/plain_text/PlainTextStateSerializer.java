@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.serializer.plain_text;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.serializer.Serializer;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.state.AgentStateFactory;
 
@@ -48,7 +49,9 @@ public abstract class PlainTextStateSerializer extends StateSerializer {
 		ByteArrayOutputStream bytesStream = new ByteArrayOutputStream();
 
 		try (ObjectOutputStream out = new ObjectOutputStream(bytesStream)) {
-			out.writeUTF(data);
+			// Same framing that readData(ObjectInput) expects (int length + UTF-8 bytes).
+			// ObjectOutput.writeUTF writes a 2-byte length and is limited to 64 KiB.
+			Serializer.writeUTF(data, out);
 			out.flush();
 		}
 

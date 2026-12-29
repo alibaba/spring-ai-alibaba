@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Exceptions;
@@ -76,12 +77,13 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 
 	private ModelResponse fallback(ModelRequest request, ModelCallHandler handler, RuntimeException failure, int from) {
 		for (int i = from; i < this.fallbackModels.size(); i++) {
-			if (failure instanceof CancellationException) {
+			if (ExceptionUtils.throwableOfType(failure, CancellationException.class) != null) {
 				break;
 			}
 			var target = this.fallbackModels.get(i);
 			if ((request.getModelTarget() != null && request.getModelTarget().model() == target.model())
-					|| (failure instanceof ContextWindowExceededException && target.contextWindowPolicy() == null)) {
+					|| (target.contextWindowPolicy() == null
+						&& ExceptionUtils.throwableOfType(failure, ContextWindowExceededException.class) != null)) {
 				continue;
 			}
 			try {

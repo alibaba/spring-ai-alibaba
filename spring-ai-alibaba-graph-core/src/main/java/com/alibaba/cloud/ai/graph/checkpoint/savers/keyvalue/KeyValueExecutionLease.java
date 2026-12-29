@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver.ExecutionLease;
 
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.UUID;
@@ -106,11 +107,30 @@ public final class KeyValueExecutionLease implements ExecutionLease {
 	@Override
 	public void close() {
 		renewal.dispose();
+		// Reactor may cancel on the interrupted worker itself. NIO closes an
+		// interrupted channel before the lease removal reaches the manifest.
+		boolean interrupted = Thread.interrupted();
 		try {
-			database.releaseLease(key, token);
+			try {
+				database.releaseLease(key, token);
+			}
+			catch (UncheckedIOException ex) {
+				if (!Thread.interrupted()) {
+					throw ex;
+				}
+				// Cancellation raced the write. Retrying once with the same token
+				// cannot release a lease acquired by a subsequent execution.
+				interrupted = true;
+				database.releaseLease(key, token);
+			}
 		}
 		catch (RuntimeException ex) {
 			logger.warn("Could not release Checkpoint execution lease for thread '{}'; it will expire", thread, ex);
+		}
+		finally {
+			if (interrupted) {
+				Thread.currentThread().interrupt();
+			}
 		}
 	}
 

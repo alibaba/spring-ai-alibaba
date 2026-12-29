@@ -61,6 +61,8 @@ public class SpringAiSkillAdvisor implements BaseAdvisor {
 	private final String userSkillsDirectory;
 	private final String projectSkillsDirectory;
 	private final boolean lazyLoad;
+	private final boolean autoReload;
+	private volatile boolean lazyLoadComplete;
 
 	private SpringAiSkillAdvisor(Builder builder) {
 		// Initialize SkillRegistry - use provided or create FileSystemSkillRegistry
@@ -101,11 +103,11 @@ public class SpringAiSkillAdvisor implements BaseAdvisor {
 		this.order = builder.order != null ? builder.order : Advisor.DEFAULT_CHAT_MEMORY_PRECEDENCE_ORDER;
 		this.scheduler = builder.scheduler != null ? builder.scheduler : BaseAdvisor.DEFAULT_SCHEDULER;
 		this.lazyLoad = builder.lazyLoad;
+		this.autoReload = builder.autoReload;
 	}
 
 	/**
-	 * Loads all skills from configured directories into the registry.
-	 * Only works if the registry is a FileSystemSkillRegistry.
+	 * Reloads the configured registry when it supports reloading.
 	 */
 	private void loadSkillsToRegistry() {
 		try {
@@ -115,12 +117,25 @@ public class SpringAiSkillAdvisor implements BaseAdvisor {
 		}
 	}
 
+	private void refreshSkillsIfNecessary() {
+		if (autoReload) {
+			loadSkillsToRegistry();
+		}
+		else if (lazyLoad && !lazyLoadComplete) {
+			synchronized (this) {
+				if (!lazyLoadComplete) {
+					loadSkillsToRegistry();
+					lazyLoadComplete = true;
+				}
+			}
+		}
+	}
+
 	@Override
 	public ChatClientRequest before(ChatClientRequest chatClientRequest, AdvisorChain advisorChain) {
 		Assert.notNull(chatClientRequest, "chatClientRequest cannot be null");
 		
-		// Load skills from directories (lazy loading if enabled)
-		loadSkillsToRegistry();
+		refreshSkillsIfNecessary();
 		
 		List<SkillMetadata> skills = skillRegistry.listAll();
 		
@@ -287,6 +302,7 @@ public class SpringAiSkillAdvisor implements BaseAdvisor {
 		private Integer order;
 		private Scheduler scheduler;
 		private boolean lazyLoad = false;
+		private boolean autoReload = false;
 
 		/**
 		 * Set the user skills directory.
@@ -397,12 +413,25 @@ public class SpringAiSkillAdvisor implements BaseAdvisor {
 		 * <p><b>Optional</b>: Defaults to <code>false</code>
 		 * <p>If true, skills will be loaded on first use (in before() method).
 		 * If false, skills are loaded during initialization (if using FileSystemSkillRegistry).
+		 * If auto-reload is enabled, each request reloads instead.
 		 *
 		 * @param lazyLoad true to enable lazy loading, false to disable
 		 * @return this builder
 		 */
 		public Builder lazyLoad(boolean lazyLoad) {
 			this.lazyLoad = lazyLoad;
+			return this;
+		}
+
+		/**
+		 * Reload skills before every request instead of reusing the loaded registry.
+		 * Defaults to {@code false}. Enable this for registries that need to pick up
+		 * changes between requests.
+		 * @param autoReload whether to reload before every request
+		 * @return this builder
+		 */
+		public Builder autoReload(boolean autoReload) {
+			this.autoReload = autoReload;
 			return this;
 		}
 

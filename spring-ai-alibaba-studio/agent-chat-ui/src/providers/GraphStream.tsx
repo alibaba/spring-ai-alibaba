@@ -94,8 +94,8 @@ export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
             ...prev,
             { ...event, index: index++ } as GraphNodeOutput,
           ]);
-          if (event.state && Object.keys(event.state).length > 0) {
-            setCurrentState(event.state as Record<string, unknown>);
+          if (event.state != null) {
+            setCurrentState(event.state);
           }
           const text = event.chunk ?? (event.message?.content ?? "");
           if (text) {

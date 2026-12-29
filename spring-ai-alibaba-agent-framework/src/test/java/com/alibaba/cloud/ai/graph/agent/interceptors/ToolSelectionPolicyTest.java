@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.agent.interceptors;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
@@ -56,6 +57,30 @@ class ToolSelectionPolicyTest {
 			.dynamicToolCallbacks(List.of(tool("high", 20))).build();
 
 		assertThat(selected(selection, request)).containsExactly("required", "high", "middle");
+	}
+
+	@Test
+	void retainsOnlyAllowedContextSourcesWhileRankingOrdinaryAndDynamicTools() {
+		var selection = ToolSelectionInterceptor.builder().maxTools(1)
+			.selectionModel(prompt -> answer("{\"tools\":[\"high\",\"low\"]}")).build();
+		var original = request().availableTools(List.of("read", "low")).contextSourceTools(Set.of("read"))
+			.dynamicToolCallbacks(List.of(tool("high", 20))).build();
+
+		assertThat(selected(selection, ModelRequest.builder(original).build())).containsExactly("read", "high");
+		assertThat(selected(selection, ModelRequest.builder(original).tools(List.of("low")).build()))
+			.containsExactly("low");
+		assertThat(selected(selection, ModelRequest.builder(original).tools(List.of()).build())).isEmpty();
+	}
+
+	@Test
+	void replacementOptionsCanOverrideARegisteredContextSource() {
+		var selection = ToolSelectionInterceptor.builder().maxTools(1)
+			.selectionModel(prompt -> answer("{\"tools\":[\"other\"]}")).build();
+		var request = request().availableTools(List.of("read", "other")).contextSourceTools(Set.of("read"))
+			.options(ToolCallingChatOptions.builder().toolCallbacks(tool("read", 20), tool("other", 20)).build())
+			.build();
+
+		assertThat(selected(selection, request)).containsExactly("other");
 	}
 
 	@Test

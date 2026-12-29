@@ -104,6 +104,26 @@ public class FileSystemSaverCacheTest {
 	}
 
 	@Test
+	public void emptyHistoryShouldClearCachedLatestAfterExternalRelease() throws Exception {
+		var writer = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(tempDir).build();
+		var reader = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(tempDir).build();
+		var config = config("shared-thread");
+		var original = checkpoint("original");
+
+		writer.put(config, original);
+		assertEquals(original.getId(), reader.get(config).orElseThrow().getId());
+
+		writer.release(config);
+		assertTrue(reader.list(config).isEmpty());
+		assertTrue(reader.get(config).isEmpty());
+
+		var replacement = checkpoint("replacement");
+		writer.put(config, replacement);
+		assertEquals(replacement.getId(), reader.list(config).iterator().next().getId());
+		assertEquals(replacement.getId(), reader.get(config).orElseThrow().getId());
+	}
+
+	@Test
 	public void shouldRetainOnlyLatestCheckpoints() throws Exception {
 		FileSystemSaver saver = FileSystemSaver.builder().managedCheckpoints(false)
 				.targetFolder(tempDir)

@@ -37,16 +37,15 @@ public class SaaBrowserTabCloser extends BaseSandboxAwareTool<TabCloseTool, SaaB
         return new TabCloseToolResponse(new Response(result, "Browser tab_close completed"));
     }
 
+    /**
+     * {@code index} is optional: when it is null the sandbox closes the current tab, so
+     * it is passed through as is rather than replaced by a made-up index.
+     */
     public record TabCloseToolRequest(
             @JsonProperty("index")
-            @JsonPropertyDescription("The index of the tab to close")
+            @JsonPropertyDescription("The index of the tab to close. Closes the current tab if not provided.")
             Integer index
     ) {
-        public TabCloseToolRequest {
-            if (index == null) {
-                index = -1;
-            }
-        }
     }
 
     public record TabCloseToolResponse(@JsonProperty("Response") Response output) {

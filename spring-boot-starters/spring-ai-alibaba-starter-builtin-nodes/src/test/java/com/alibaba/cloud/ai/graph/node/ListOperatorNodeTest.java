@@ -34,7 +34,9 @@ import org.junit.jupiter.api.Test;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 public class ListOperatorNodeTest {
 
@@ -51,8 +53,48 @@ public class ListOperatorNodeTest {
 			.comparator(Comparator.comparing(Number::intValue).reversed())
 			.limitNumber(10)
 			.build();
-		Object[] outputs = (Object[]) node.apply(t).getOrDefault("output", null);
+		Number[] outputs = assertInstanceOf(Number[].class, node.apply(t).get("output"));
 		assertEquals(Arrays.asList(23, 9, 8, 7, 5, 4, 4, 3, 2, 2), Arrays.asList(outputs));
+	}
+
+	@Test
+	void arrayOutputPreservesInputComponentTypeWhenNoElementsMatch() throws Exception {
+		var state = new OverAllState();
+		state.input(Map.of("input", new String[] { "apple", "pear" }));
+		var node = ListOperatorNode.<String>builder()
+			.mode(ListOperatorNode.Mode.ARRAY)
+			.filter(value -> value.startsWith("z"))
+			.build();
+		assertArrayEquals(new String[0], assertInstanceOf(String[].class, node.apply(state).get("output")));
+	}
+
+	@Test
+	void arrayOutputCanBeConsumedByTypedDownstreamNode() throws Exception {
+		var node = ListOperatorNode.<String>builder()
+			.mode(ListOperatorNode.Mode.ARRAY)
+			.inputKey("candidates")
+			.outputKey("selected")
+			.filter(value -> value.length() > 3)
+			.comparator(Comparator.naturalOrder())
+			.limitNumber(2)
+			.build();
+		var graph = new StateGraph("typed-list-workflow", () -> Map.of(
+				"candidates", new ReplaceStrategy(),
+				"selected", new ReplaceStrategy(),
+				"summary", new ReplaceStrategy()))
+			.addNode("produce", node_async(state -> Map.of("candidates", new String[] { "plum", "fig", "apple", "pear" })))
+			.addNode("select", node_async(node))
+			.addNode("consume", node_async(state -> {
+				String[] selected = (String[]) state.value("selected").orElseThrow();
+				return Map.of("summary", String.join(", ", selected));
+			}))
+			.addEdge(START, "produce")
+			.addEdge("produce", "select")
+			.addEdge("select", "consume")
+			.addEdge("consume", END)
+			.compile();
+		var result = graph.invoke(Map.of()).orElseThrow();
+		assertEquals("apple, pear", result.value("summary").orElseThrow());
 	}
 
 	@Test

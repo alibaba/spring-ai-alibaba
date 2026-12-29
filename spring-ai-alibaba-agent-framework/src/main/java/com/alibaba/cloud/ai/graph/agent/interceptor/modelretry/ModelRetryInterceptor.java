@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.interceptor.modelretry;
 
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
@@ -23,13 +24,16 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
@@ -95,8 +99,13 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 					String exceptionText = message.getText();
 					log.warn("The model call returned an exception message: {}", exceptionText);
 
+					// For non-retryable exceptions, return immediately.
+					if (!isRetryableExceptionMessage(exceptionText)) {
+						return modelResponse;
+					}
+
 					// Extract anomaly information from the text and determine whether a retry is possible.
-					if (attempt < maxAttempts && isRetryableExceptionMessage(exceptionText)) {
+					if (attempt < maxAttempts) {
 						lastException = new RuntimeException(exceptionText);
 						// Wait and try again
 						if (currentDelay > 0) {
@@ -111,13 +120,10 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 						// Calculate the next delay time (exponential backoff)
 						currentDelay = Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
 						continue;
-					} else if (attempt >= maxAttempts) {
-						log.error("The maximum number of retries has been reached {}, and the model call has failed.", maxAttempts);
-						throw new RuntimeException("Model call failed, maximum number of retries reached:" + exceptionText);
 					}
 
-					// For non-retryable exceptions, return immediately.
-					return modelResponse;
+					log.error("The maximum number of retries has been reached {}, and the model call has failed.", maxAttempts);
+					throw new RuntimeException("Model call failed, maximum number of retries reached:" + exceptionText);
 				}
 
 				// Successful response
@@ -127,8 +133,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return modelResponse;
 
 			} catch (Exception e) {
-				if (e instanceof ContextWindowExceededException exceeded) {
-					throw exceeded;
+				RuntimeException terminal = findTerminalException(e);
+				if (terminal != null) {
+					throw terminal;
 				}
 				lastException = e;
 				log.warn("Model call failed (attempted {}/{}): {}", attempt, maxAttempts, e.getMessage());
@@ -169,7 +176,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		return Flux.defer(() -> {
 			AtomicBoolean chunkEmitted = new AtomicBoolean(false);
 			return responseFlux.doOnNext(response -> chunkEmitted.set(true)).onErrorResume(error -> {
-				if (chunkEmitted.get() || error instanceof ContextWindowExceededException) {
+				if (chunkEmitted.get()) {
 					// Retrying after partial output would duplicate chunks downstream.
 					return Flux.error(error);
 				}
@@ -180,6 +187,10 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
+		RuntimeException terminal = findTerminalException(error);
+		if (terminal != null) {
+			return Flux.error(terminal);
+		}
 		Exception exception = toException(error);
 		log.warn("Streaming model call failed (attempted {}/{}): {}", failedAttempt, maxAttempts, exception.getMessage());
 
@@ -219,7 +230,21 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 						new RuntimeException(message.getText()));
 			}
 			if (message instanceof AssistantMessage assistantMessage) {
-				return Flux.just(new ChatResponse(List.of(new Generation(assistantMessage))));
+				var generations = List.of(new Generation(assistantMessage));
+				var providerResponse = modelResponse.getChatResponse();
+				if (providerResponse != null) {
+					var metadata = providerResponse.getMetadata();
+					// Keep the interceptor's selected message, not the original provider output.
+					// Preserve response attribution and usage without replaying raw provider payloads.
+					var attributed = ChatResponseMetadata.builder()
+							.id(metadata.getId())
+							.model(metadata.getModel());
+					if (metadata.getUsage() != null) {
+						attributed.usage(metadata.getUsage());
+					}
+					return Flux.just(new ChatResponse(generations, attributed.build()));
+				}
+				return Flux.just(new ChatResponse(generations));
 			}
 		}
 		return Flux.error(new IllegalStateException(
@@ -240,6 +265,17 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private long nextDelay(long currentDelay) {
 		return Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
+	}
+
+	// Advisors can wrap cancellation or an exhausted budget before it reaches the retry policy.
+	private static RuntimeException findTerminalException(Throwable error) {
+		for (Throwable cause : ExceptionUtils.getThrowableList(error)) {
+			if (cause instanceof CancellationException || cause instanceof ContextWindowExceededException
+					|| cause instanceof ModelCallLimitExceededException) {
+				return (RuntimeException) cause;
+			}
+		}
+		return null;
 	}
 
 	private Exception toException(Throwable error) {
@@ -361,20 +397,18 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		 */
 		private static boolean isRetryableException(Exception e) {
 			String message = e.getMessage();
-			if (message == null) {
-				return false;
-			}
+			if (message != null) {
+				String lowerMessage = message.toLowerCase();
 
-			String lowerMessage = message.toLowerCase();
-
-			// Network-related exceptions
-			if (lowerMessage.contains("i/o error") ||
-					lowerMessage.contains("remote host terminated") ||
-					lowerMessage.contains("connection") ||
-					lowerMessage.contains("timeout") ||
-					lowerMessage.contains("handshake") ||
-					lowerMessage.contains("socket")) {
-				return true;
+				// Network-related exceptions
+				if (lowerMessage.contains("i/o error") ||
+						lowerMessage.contains("remote host terminated") ||
+						lowerMessage.contains("connection") ||
+						lowerMessage.contains("timeout") ||
+						lowerMessage.contains("handshake") ||
+						lowerMessage.contains("socket")) {
+					return true;
+				}
 			}
 
 			// Spring WebClient related exceptions
@@ -383,8 +417,8 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return true;
 			}
 
-			// Check the exception type
-			Throwable cause = e.getCause();
+			// Check the exception type and its cause chain
+			Throwable cause = e;
 			while (cause != null) {
 				String causeClassName = cause.getClass().getName();
 				if (causeClassName.contains("IOException") ||

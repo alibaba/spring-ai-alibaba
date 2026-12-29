@@ -1,6 +1,6 @@
 # AgentScope Multi-Agent Example
 
-This module implements the **multiple agent subgraphs handoffs** pattern (same logic as [handoffs-multiagent](../handoffs-multiagent)), with the support agent using **AgentScope** via `AgentScopeAgent`. Distinct sales and support agents exist as separate nodes in a StateGraph. Handoff tools navigate between agent nodes by updating `active_agent`, which the parent graph's conditional edges use for routing.
+This module implements the **multiple agent subgraphs handoffs** pattern (same logic as [handoffs-multiagent](../../multiagent-patterns/handoffs-multiagent)), with the support agent using **AgentScope** via `AgentScopeAgent`. Distinct sales and support agents exist as separate nodes in a StateGraph. Handoff tools navigate between agent nodes by updating `active_agent`, which the parent graph's conditional edges use for routing.
 
 Graph Engineering examples that use AgentScope Java have been moved to
 `../../graphengineering` so the handoff example stays focused on the handoff
@@ -24,7 +24,7 @@ nodes.
 
 ## Modifying state in AgentScope tools
 
-AgentScope tools receive `ToolContext` (auto-injected) and can read/update graph state:
+AgentScope 2.x tools receive an injected `ToolContext`. Each invocation sees a snapshot of graph state and an independent update map. The node publishes updates after successful completion. Parallel writes to the same key require a reducer. Each demo request uses a fresh thread and the parent graph keeps no checkpoints. See the [starter guide](../../../spring-boot-starters/spring-ai-alibaba-starter-agentscope/README.md) for continuous sessions.
 
 ```java
 @Tool(name = "transfer_to_sales", description = "...")
@@ -51,7 +51,7 @@ See `UpdateExtraStateTool` for a full example that reads state and updates `extr
 ## Design choices
 
 1. **returnDirect on handoff tools (Spring AI)**  
-   Sales agent's TransferToSupportTool uses `@Tool(returnDirect = true)` so the agent exits immediately after the tool.
+   Sales agent's TransferToSupportTool uses an explicit `ToolDefinition` with `ToolMetadata.builder().returnDirect(true)` so the agent exits immediately after the tool.
 
 2. **State update**  
    Tools use `ToolContextHelper.getStateForUpdate(toolContext)` to set `active_agent` (or other keys). The update is merged into the graph state when the agent node completes.
@@ -62,7 +62,7 @@ See `UpdateExtraStateTool` for a full example that reads state and updates `extr
 ## Project layout
 
 ```
-examples/multiagent-patterns/agentscope/
+examples/agentscope/handoffs/
 ├── pom.xml
 ├── README.md
 └── src/main/
@@ -95,18 +95,17 @@ examples/multiagent-patterns/agentscope/
 
 ### Build
 
-**Note:** This example depends on `spring-ai-alibaba-agent-framework` which includes AgentScope integration. If building from source, install the framework first:
+Install the local AgentScope starter, BOM and Studio from the repository root.
 
 ```bash
-# From repo root - install agent-framework to local Maven repo
-./mvnw -pl spring-ai-alibaba-agent-framework -am -B install -DskipTests
+./mvnw -pl :spring-ai-alibaba-starter-agentscope,:spring-ai-alibaba-bom,:spring-ai-alibaba-studio -am -B install -DskipTests
 ```
 
-Then build the example:
+The default is AgentScope 2.0.5. Add `-Dagentscope.version=2.1.0-beta2` to the example build to use the beta.
 
 ```bash
-cd examples/multiagent-patterns/agentscope
-../../../../mvnw -B package -DskipTests
+cd examples/agentscope/handoffs
+../../../mvnw -B package -DskipTests
 ```
 
 ### Run the demo on startup
@@ -115,13 +114,13 @@ Set `agentscope.runner.enabled=true` (in `application.yml` or env), then start t
 
 ```bash
 export AGENTSCOPE_RUNNER_ENABLED=true
-java -jar target/agentscope-0.0.1-SNAPSHOT.jar
+java -jar target/handoffs-0.0.1-SNAPSHOT.jar
 ```
 
 Or run without the demo (app starts and waits for your own calls):
 
 ```bash
-./mvnw spring-boot:run
+AGENTSCOPE_RUNNER_ENABLED=false ../../../mvnw spring-boot:run
 ```
 
 ### Chat UI (recommended)
@@ -129,11 +128,11 @@ Or run without the demo (app starts and waits for your own calls):
 Start the app, then open the built-in chat UI in your browser:
 
 ```bash
-./mvnw spring-boot:run
-# Open http://localhost:8080/chatui/index.html
+../../../mvnw spring-boot:run
+# Open http://localhost:8089/chatui/index.html
 ```
 
-The UI lets you type messages and see Sales / Support agent responses and handoffs in real time.
+Select the `agent_scope_handoffs` graph in the UI to type messages and see Sales / Support agent responses and handoffs in real time.
 
 ### Using in your own code
 
@@ -151,9 +150,9 @@ result.messages().forEach(msg -> System.out.println(msg.getText()));
   Required. Defaults to `AI_DASHSCOPE_API_KEY` env var.
 
 - **`agentscope.runner.enabled`**  
-  If `true`, runs the AgentScope multi-agent handoffs demo on startup. Default: `false`.
+  If `true`, runs the AgentScope multi-agent handoffs demo on startup. Default: `true`.
 
 ## Related
 
-- [handoffs-multiagent](../handoffs-multiagent) - Same pattern with both agents as Spring AI ReactAgent
+- [handoffs-multiagent](../../multiagent-patterns/handoffs-multiagent) - Same pattern with both agents as Spring AI ReactAgent
 - [AgentScope Java](https://java.agentscope.io/) - AgentScope framework documentation

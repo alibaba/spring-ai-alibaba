@@ -231,12 +231,11 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 		try {
 			String threadId = threadId(config);
 			bindWriteLease(config, threadId);
+			Optional<Integer> retained = pruneAfterMutation ? checkpointsNumRetained(config) : Optional.empty();
 			if (config.checkPointId().isPresent()) {
 				String checkpointId = config.checkPointId().get();
 				mutation.write(threadId, checkpointId);
-				if (pruneAfterMutation) {
-					deleteRetainedCheckpoints(threadId, config);
-				}
+				deleteRetainedCheckpoints(threadId, retained);
 				if (latestCheckpointCacheEnabled) {
 					latestCheckpointCache.get(threadId)
 							.filter(latest -> latest.getId().equals(checkpointId))
@@ -246,9 +245,7 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 			}
 
 			mutation.write(threadId, null);
-			if (pruneAfterMutation) {
-				deleteRetainedCheckpoints(threadId, config);
-			}
+			deleteRetainedCheckpoints(threadId, retained);
 			if (latestCheckpointCacheEnabled) {
 				latestCheckpointCache.put(threadId, checkpoint);
 			}
@@ -362,8 +359,7 @@ public abstract class AbstractJdbcCheckpointSaver implements BaseCheckpointSaver
 	 */
 	protected abstract void deleteCheckpoints(String threadId, Collection<String> checkpointIds) throws Exception;
 
-	private void deleteRetainedCheckpoints(String threadId, RunnableConfig config) throws Exception {
-		Optional<Integer> retained = checkpointsNumRetained(config);
+	private void deleteRetainedCheckpoints(String threadId, Optional<Integer> retained) throws Exception {
 		if (retained.isEmpty()) {
 			return;
 		}

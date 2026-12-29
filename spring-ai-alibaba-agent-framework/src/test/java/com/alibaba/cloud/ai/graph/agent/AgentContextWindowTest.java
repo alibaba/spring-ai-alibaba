@@ -33,6 +33,11 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.AdvisorChain;
+import org.springframework.ai.chat.client.advisor.api.BaseAdvisor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -181,6 +186,52 @@ class AgentContextWindowTest {
 			.interceptors(retry).build();
 
 		assertThatThrownBy(() -> agent.call("current question")).isInstanceOf(ContextWindowExceededException.class);
+		assertThat(calls).hasValue(1);
+	}
+
+	@Test
+	void streamingAdvisorDoesNotMakeAContextRejectionRetryable() {
+		var calls = new AtomicInteger();
+		var rejected = new IllegalStateException("input limit");
+		var model = new ChatModel() {
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				throw new AssertionError("Expected a streaming call");
+			}
+
+			@Override
+			public Flux<ChatResponse> stream(Prompt prompt) {
+				calls.incrementAndGet();
+				return Flux.error(rejected);
+			}
+		};
+		var client = ChatClient.builder(model).defaultAdvisors(new BaseAdvisor() {
+			@Override
+			public String getName() {
+				return "pass-through";
+			}
+
+			@Override
+			public int getOrder() {
+				return 0;
+			}
+
+			@Override
+			public ChatClientRequest before(ChatClientRequest request, AdvisorChain chain) {
+				return request;
+			}
+
+			@Override
+			public ChatClientResponse after(ChatClientResponse response, AdvisorChain chain) {
+				return response;
+			}
+		}).build();
+		var retry = ModelRetryInterceptor.builder().initialDelay(0).retryableExceptionPredicate(error -> true).build();
+		var agent = ReactAgent.builder().name("context").chatClient(client).contextWindowPolicy(overflowPolicy())
+			.interceptors(retry).build();
+
+		assertThatThrownBy(() -> agent.stream("current question").blockLast(STREAM_TIMEOUT))
+			.isInstanceOf(ContextWindowExceededException.class).hasCause(rejected);
 		assertThat(calls).hasValue(1);
 	}
 

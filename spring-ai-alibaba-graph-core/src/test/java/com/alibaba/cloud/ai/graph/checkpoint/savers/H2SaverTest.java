@@ -35,8 +35,11 @@ import javax.sql.DataSource;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver.CHECKPOINTS_NUM_RETAINED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -188,6 +191,34 @@ class H2SaverTest {
 		assertEquals(thirdCheckpoint.getId(), history.iterator().next().getId());
 		assertTrue(saver.get(config(threadId, firstCheckpoint.getId())).isEmpty());
 		assertEquals(2, rowCount(dataSource, "GRAPH_CHECKPOINT"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void shouldRejectInvalidRetentionBeforeWritingCheckpoint(boolean replace) throws Exception {
+		var dataSource = dataSource();
+		var writer = saver(dataSource, CreateOption.CREATE_OR_REPLACE);
+		var config = config("invalid-retention");
+		var original = checkpoint("original");
+		writer.put(config, original);
+
+		var invalid = RunnableConfig.builder(config)
+				.addMetadata(CHECKPOINTS_NUM_RETAINED, "not-a-number");
+		var change = Checkpoint.builder()
+				.nodeId("agent_1")
+				.nextNodeId(END)
+				.state(Map.of("value", "unexpected"));
+		if (replace) {
+			invalid.checkPointId(original.getId());
+			change.id(original.getId());
+		}
+		assertThrows(NumberFormatException.class, () -> writer.put(invalid.build(), change.build()));
+
+		var reader = saver(dataSource, CreateOption.CREATE_IF_NOT_EXISTS);
+		assertEquals(1, reader.list(config).size());
+		var latest = reader.get(config).orElseThrow();
+		assertEquals(original.getId(), latest.getId());
+		assertEquals("original", latest.getState().get("value"));
 	}
 
 	@Test

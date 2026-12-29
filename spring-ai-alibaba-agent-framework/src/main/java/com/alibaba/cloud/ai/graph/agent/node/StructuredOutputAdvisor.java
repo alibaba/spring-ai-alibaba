@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.node;
 
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook.StructuredTurn;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputException;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputFormat;
 import com.alibaba.cloud.ai.graph.agent.structured.StructuredOutputStrategy;
@@ -78,10 +79,13 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 
 	private final boolean mergeReasoning;
 
+	private final StructuredTurn budget;
+
 	private final ToolCallback resultTool;
 
 	StructuredOutputAdvisor(StructuredOutputFormat format, String agentName, String executionId,
-			BiConsumer<List<Message>, String> appendInstructions, boolean mergeReasoning) {
+			BiConsumer<List<Message>, String> appendInstructions, boolean mergeReasoning, StructuredTurn budget) {
+		this.budget = budget;
 		this.format = format;
 		this.agentName = agentName;
 		this.executionId = executionId;
@@ -225,6 +229,9 @@ final class StructuredOutputAdvisor implements CallAdvisor, StreamAdvisor {
 	}
 
 	private ChatClientResponse accept(ChatClientResponse clientResponse, Attempt attempt) {
+		if (budget != null && budget.ended()) {
+			return clientResponse;
+		}
 		var response = clientResponse.chatResponse();
 		var generation = response == null ? null : response.getResult();
 		if (generation == null || generation.getOutput() == null) {

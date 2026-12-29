@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Request object for model calls.
@@ -38,6 +39,7 @@ public class ModelRequest {
 	private final ToolCallingChatOptions options;
 	private final ModelTarget modelTarget;
 	private final List<String> tools;
+	private final Set<String> contextSourceTools;
 	private final boolean toolSelectionSpecified;
 	// dynamic tool callbacks for current request.
 	private final List<ToolCallback> dynamicToolCallbacks;
@@ -48,17 +50,20 @@ public class ModelRequest {
 	public ModelRequest(SystemMessage systemMessage, List<Message> messages, ToolCallingChatOptions options,
 			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
 			Map<String, Object> context) {
-		this(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions, context, tools != null, null);
+		this(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions, context, tools != null, null,
+				Set.of());
 	}
 
 	private ModelRequest(SystemMessage systemMessage, List<Message> messages, ToolCallingChatOptions options,
 			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
-			Map<String, Object> context, boolean toolSelectionSpecified, ModelTarget modelTarget) {
+			Map<String, Object> context, boolean toolSelectionSpecified, ModelTarget modelTarget,
+			Set<String> contextSourceTools) {
 		this.systemMessage = systemMessage;
 		this.messages = messages;
 		this.options = options;
 		this.modelTarget = modelTarget;
 		this.tools = tools != null ? tools : List.of();
+		this.contextSourceTools = contextSourceTools;
 		this.toolSelectionSpecified = toolSelectionSpecified;
 		this.dynamicToolCallbacks = dynamicToolCallbacks;
 		this.toolDescriptions = toolDescriptions;
@@ -76,6 +81,7 @@ public class ModelRequest {
 				.options(request.options)
 				.modelTarget(request.modelTarget)
 				.availableTools(request.tools)
+				.contextSourceTools(request.contextSourceTools)
 				.dynamicToolCallbacks(request.dynamicToolCallbacks)
 				.toolDescriptions(request.toolDescriptions)
 				.context(request.context);
@@ -107,6 +113,11 @@ public class ModelRequest {
 		return toolSelectionSpecified;
 	}
 
+	/** Registered context sources, subject to the current tool selection. */
+	public Set<String> getContextSourceTools() {
+		return contextSourceTools;
+	}
+
 	public List<ToolCallback> getDynamicToolCallbacks() {
 		return dynamicToolCallbacks;
 	}
@@ -125,6 +136,7 @@ public class ModelRequest {
 		private ToolCallingChatOptions options;
 		private ModelTarget modelTarget;
 		private List<String> tools = List.of();
+		private Set<String> contextSourceTools = Set.of();
 		private boolean toolSelectionSpecified;
 		private List<ToolCallback> dynamicToolCallbacks = List.of();
 
@@ -172,6 +184,11 @@ public class ModelRequest {
 			return this;
 		}
 
+		public Builder contextSourceTools(Set<String> contextSourceTools) {
+			this.contextSourceTools = Set.copyOf(contextSourceTools);
+			return this;
+		}
+
 		public Builder dynamicToolCallbacks(List<ToolCallback> dynamicToolCallbacks) {
 			if (dynamicToolCallbacks != null) {
 				this.dynamicToolCallbacks = new ArrayList<>(dynamicToolCallbacks);
@@ -195,7 +212,7 @@ public class ModelRequest {
 
 		public ModelRequest build() {
 			return new ModelRequest(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions,
-					context, toolSelectionSpecified, modelTarget);
+					context, toolSelectionSpecified, modelTarget, contextSourceTools);
 		}
 	}
 }

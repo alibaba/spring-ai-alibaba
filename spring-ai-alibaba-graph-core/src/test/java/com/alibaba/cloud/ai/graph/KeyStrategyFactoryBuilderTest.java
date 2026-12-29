@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -25,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class KeyStrategyFactoryBuilderTest {
@@ -50,6 +52,37 @@ class KeyStrategyFactoryBuilderTest {
 		assertTrue(result.isPresent());
 
 		Map<String, String> expected = Map.of("input", "test1", "prop1", "test");
+	}
+
+	@Test
+	void reusingBuilderDoesNotChangeEarlierGraphStrategy() throws Exception {
+		var builder = new KeyStrategyFactoryBuilder().addStrategy("events", KeyStrategy.APPEND);
+		var first = twoStepGraph(builder.build());
+		var second = twoStepGraph(builder.addStrategy("events", KeyStrategy.REPLACE).build());
+
+		assertEquals(List.of("first", "second"),
+				first.compile().invoke(Map.of()).orElseThrow().value("events").orElseThrow());
+		assertEquals("second", second.compile().invoke(Map.of()).orElseThrow().value("events").orElseThrow());
+	}
+
+	@Test
+	void eachFactoryCallReturnsAnIndependentMap() {
+		var builder = new KeyStrategyFactoryBuilder().addStrategy("events", KeyStrategy.APPEND);
+		var factory = builder.build();
+		var initial = factory.apply();
+		initial.clear();
+		builder.clearStrategies();
+
+		assertEquals(Map.of("events", KeyStrategy.APPEND), factory.apply());
+		assertTrue(builder.build().apply().isEmpty());
+	}
+
+	private static StateGraph twoStepGraph(KeyStrategyFactory factory) throws Exception {
+		return new StateGraph(factory).addNode("first", node_async(state -> Map.of("events", "first")))
+			.addNode("second", node_async(state -> Map.of("events", "second")))
+			.addEdge(START, "first")
+			.addEdge("first", "second")
+			.addEdge("second", END);
 	}
 
 }

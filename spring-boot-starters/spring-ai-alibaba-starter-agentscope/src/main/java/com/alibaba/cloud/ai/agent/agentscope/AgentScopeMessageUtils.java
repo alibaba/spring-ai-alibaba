@@ -17,211 +17,124 @@ package com.alibaba.cloud.ai.agent.agentscope;
 
 import io.agentscope.core.agent.Event;
 import io.agentscope.core.agent.EventType;
+import io.agentscope.core.message.AudioBlock;
+import io.agentscope.core.message.Base64Source;
 import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.ImageBlock;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.Source;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ThinkingBlock;
 import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.URLSource;
+import io.agentscope.core.message.VideoBlock;
+import org.springframework.ai.chat.messages.AbstractMessage;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.MediaPart;
+import org.springframework.ai.chat.messages.part.MessagePart;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
+import org.springframework.ai.chat.messages.part.TextPart;
+import org.springframework.ai.chat.messages.part.ToolCallPart;
+import org.springframework.ai.chat.messages.part.ToolResultPart;
+import org.springframework.ai.content.Media;
 import org.springframework.ai.util.JsonHelper;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.util.MimeTypeUtils;
 
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
-/**
- * Utility for converting between Spring AI {@link Message} and AgentScope {@link Msg} / {@link Event}.
- * <p>
- * EventType mapping:
- * <ul>
- *   <li>REASONING, AGENT_RESULT → {@link AssistantMessage}</li>
- *   <li>TOOL_RESULT → {@link ToolResponseMessage}</li>
- * </ul>
- * <p>
- * Content block mapping for AssistantMessage:
- * <ul>
- *   <li>REASONING: ThinkingBlock → metadata (key {@value #REASONING_CONTENT_KEY});
- *       ToolUseBlock → toolCalls; TextBlock is not used as text content.</li>
- *   <li>AGENT_RESULT: TextBlock → AssistantMessage text content;
- *       ThinkingBlock and ToolUseBlock handled as above if present.</li>
- * </ul>
- * <p>
- * Reverse mapping (Spring AI → AgentScope) in {@link #toAgentScopeMessage(Message)}:
- * <ul>
- *   <li>AssistantMessage: metadata {@value #REASONING_CONTENT_KEY} → ThinkingBlock;
- *       toolCalls → ToolUseBlock; text content → TextBlock.</li>
- *   <li>ToolResponseMessage: each ToolResponse → ToolResultBlock (id, name, output as TextBlock).</li>
- * </ul>
- */
+import static com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy.MESSAGE_ID;
+
+/** Convert ordered Spring AI message parts to AgentScope content blocks and back. */
 public final class AgentScopeMessageUtils {
 
-	/** Metadata key for reasoning/thinking content in AssistantMessage. */
 	public static final String REASONING_CONTENT_KEY = "reasoning_content";
-
-	private static final JsonHelper jsonHelper = new JsonHelper();
+	private static final JsonHelper JSON = new JsonHelper();
 
 	private AgentScopeMessageUtils() {
 	}
 
-	/**
-	 * Convert Spring AI messages to AgentScope Msg list.
-	 * @param messages Spring AI messages (UserMessage, AssistantMessage, etc.)
-	 * @return List of AgentScope Msg
-	 */
 	public static List<Msg> toAgentScopeMessages(List<Message> messages) {
-		if (messages == null || messages.isEmpty()) {
-			return List.of();
-		}
-		List<Msg> result = new ArrayList<>(messages.size());
-		for (Message m : messages) {
-			Msg msg = toAgentScopeMessage(m);
-			if (msg != null) {
-				result.add(msg);
-			}
-		}
-		return result;
+		return messages.stream().map(AgentScopeMessageUtils::toAgentScopeMessage).toList();
 	}
 
-	/**
-	 * Convert a single Spring AI Message to AgentScope Msg.
-	 * AssistantMessage: reasoning_content metadata → ThinkingBlock; toolCalls → ToolUseBlock;
-	 * text → TextBlock. ToolResponseMessage: each response → ToolResultBlock.
-	 */
 	public static Msg toAgentScopeMessage(Message message) {
-		if (message == null) {
-			return null;
+		MsgRole role = MsgRole.valueOf(message.getMessageType().name());
+		Map<String, Object> metadata = new HashMap<>(message.getMetadata());
+		var builder = Msg.builder().name(role.name().toLowerCase(Locale.ROOT)).role(role);
+		if (metadata.get(MESSAGE_ID) instanceof String id && !id.isBlank()) {
+			builder.id(id);
 		}
-		String text = message.getText();
-		if (message instanceof UserMessage) {
-			return Msg.builder()
-					.name("user")
-					.role(MsgRole.USER)
-					.textContent(text != null ? text : "")
-					.build();
-		}
-		if (message instanceof AssistantMessage assistantMessage) {
-			return toAgentScopeMsgFromAssistantMessage(assistantMessage);
-		}
-		if (message instanceof ToolResponseMessage toolResponseMessage) {
-			return toAgentScopeMsgFromToolResponseMessage(toolResponseMessage);
-		}
-		// System and other: treat as user for compatibility
-		return Msg.builder()
-				.name("user")
-				.role(MsgRole.USER)
-				.textContent(text != null ? text : "")
-				.build();
-	}
-
-	/**
-	 * Convert AssistantMessage to AgentScope Msg with ContentBlocks.
-	 * reasoning_content in metadata → ThinkingBlock; toolCalls → ToolUseBlock; text → TextBlock.
-	 */
-	private static Msg toAgentScopeMsgFromAssistantMessage(AssistantMessage assistantMessage) {
-		List<ContentBlock> content = new ArrayList<>();
-		Map<String, Object> metadata = assistantMessage.getMetadata();
-		if (metadata != null && metadata.containsKey(REASONING_CONTENT_KEY)) {
-			Object val = metadata.get(REASONING_CONTENT_KEY);
-			String reasoning = val != null ? val.toString() : "";
-			content.add(ThinkingBlock.builder().thinking(reasoning).build());
-		}
-		if (assistantMessage.hasToolCalls()) {
-			for (AssistantMessage.ToolCall tc : assistantMessage.getToolCalls()) {
-				Map<String, Object> input = parseToolCallArguments(tc.arguments());
-				content.add(new ToolUseBlock(
-						tc.id() != null ? tc.id() : "",
-						tc.name() != null ? tc.name() : "",
-						input));
-			}
-		}
-		String textContent = assistantMessage.getText();
-		if (textContent != null && !textContent.isEmpty()) {
-			content.add(TextBlock.builder().text(textContent).build());
-		}
-		if (content.isEmpty()) {
-			return Msg.builder()
-					.name("assistant")
-					.role(MsgRole.ASSISTANT)
-					.textContent("")
-					.build();
-		}
-		return Msg.builder()
-				.name("assistant")
-				.role(MsgRole.ASSISTANT)
-				.content(content)
-				.build();
-	}
-
-	/**
-	 * Convert ToolResponseMessage to AgentScope Msg with ToolResultBlock content.
-	 */
-	private static Msg toAgentScopeMsgFromToolResponseMessage(ToolResponseMessage toolResponseMessage) {
-		List<ToolResponseMessage.ToolResponse> responses = toolResponseMessage.getResponses();
-		if (responses == null || responses.isEmpty()) {
-			return Msg.builder()
-					.name("tool")
-					.role(MsgRole.TOOL)
-					.textContent("")
-					.build();
-		}
+		List<MessagePart> parts = message instanceof AbstractMessage m ? m.getParts()
+				: List.of(TextPart.of(message.getText()));
 		List<ContentBlock> blocks = new ArrayList<>();
-		for (ToolResponseMessage.ToolResponse r : responses) {
-			String id = r.id() != null ? r.id() : "";
-			String name = r.name() != null ? r.name() : "";
-			String contentStr = r.responseData() != null ? r.responseData() : "";
-			ContentBlock outputBlock = TextBlock.builder().text(contentStr).build();
-			blocks.add(ToolResultBlock.of(id, name, outputBlock));
+		if (metadata.get(REASONING_CONTENT_KEY) instanceof String reasoning
+				&& parts.stream().noneMatch(ReasoningPart.class::isInstance)) {
+			blocks.add(ThinkingBlock.builder().thinking(reasoning).build());
 		}
-		return Msg.builder()
-				.name("tool")
-				.role(MsgRole.TOOL)
-				.content(blocks)
-				.build();
+		parts.forEach(part -> blocks.add(toBlock(part)));
+		return builder.metadata(metadata).content(blocks).build();
 	}
 
-	private static Map<String, Object> parseToolCallArguments(String arguments) {
+	private static ContentBlock toBlock(MessagePart part) {
+		if (part instanceof TextPart text) {
+			return TextBlock.builder().text(text.text()).build();
+		}
+		if (part instanceof ReasoningPart reasoning) {
+			return ThinkingBlock.builder().thinking(Objects.requireNonNullElse(reasoning.text(), reasoning.summary())).build();
+		}
+		if (part instanceof ToolCallPart call) {
+			var tool = call.toolCall();
+			return new ToolUseBlock(tool.id(), tool.name(), arguments(tool.id(), tool.arguments()));
+		}
+		if (part instanceof ToolResultPart result) {
+			return new ToolResultBlock(result.id(), result.name(),
+					result.content().stream().map(AgentScopeMessageUtils::toBlock).toList(), Map.of(),
+					result.isError() ? ToolResultState.ERROR : ToolResultState.SUCCESS);
+		}
+		if (part instanceof MediaPart media) {
+			var value = media.media();
+			var mime = value.getMimeType().toString();
+			Source source = value.getData() instanceof byte[] bytes
+					? new Base64Source(mime, Base64.getEncoder().encodeToString(bytes))
+					: new URLSource(URI.create(value.getData().toString()).toString(), mime);
+			return switch (value.getMimeType().getType()) {
+				case "image" -> new ImageBlock(source);
+				case "audio" -> new AudioBlock(source);
+				case "video" -> new VideoBlock(source);
+				default -> throw new IllegalArgumentException("Unsupported media type " + mime);
+			};
+		}
+		throw new IllegalArgumentException("Unsupported message part " + part.getClass().getSimpleName());
+	}
+
+	static Map<String, Object> arguments(String id, String arguments) {
 		if (arguments == null || arguments.isBlank()) {
 			return Map.of();
 		}
 		try {
-			return jsonHelper.fromJsonToMap(arguments);
+			return Objects.requireNonNull(JSON.fromJsonToMap(arguments));
 		}
-		catch (Exception e) {
-			return Map.of();
+		catch (RuntimeException ex) {
+			throw new IllegalArgumentException("Expected JSON object for tool call " + id, ex);
 		}
 	}
 
-	/**
-	 * Convert an AgentScope Event to Spring AI Message by event type.
-	 * REASONING and AGENT_RESULT → AssistantMessage; TOOL_RESULT → ToolResponseMessage.
-	 * Content mapping: REASONING uses ThinkingBlock/ToolUseBlock only (no text from TextBlock);
-	 * AGENT_RESULT uses TextBlock for text content plus ThinkingBlock/ToolUseBlock if present.
-	 */
-	public static Message toMessage(Event event) {
-		if (event == null) {
-			return null;
-		}
-		Msg msg = event.getMessage();
-		if (msg == null) {
-			return null;
-		}
-		EventType type = event.getType();
-		if (type == EventType.TOOL_RESULT) {
-			return toToolResponseMessage(msg);
-		}
-		return toAssistantMessage(msg, type);
-	}
-
-	/**
-	 * Convert an AgentScope Msg to Spring AI Message by role (legacy).
-	 * For REASONING/AGENT_RESULT content use {@link #toAssistantMessage(Msg)} which parses ContentBlocks.
-	 */
 	public static Message toMessage(Msg msg) {
 		if (msg == null) {
 			return null;
@@ -229,110 +142,92 @@ public final class AgentScopeMessageUtils {
 		return switch (msg.getRole()) {
 			case ASSISTANT -> toAssistantMessage(msg);
 			case TOOL -> toToolResponseMessage(msg);
-			default -> new UserMessage(msg.getTextContent() != null ? msg.getTextContent() : "");
+			case USER -> UserMessage.builder().parts(parts(msg)).metadata(metadata(msg)).build();
+			case SYSTEM -> {
+				if (!msg.getContent().stream().allMatch(TextBlock.class::isInstance)) {
+					throw new IllegalArgumentException("Unsupported system content for " + msg.getId());
+				}
+				yield SystemMessage.builder().text(msg.getTextContent()).metadata(metadata(msg)).build();
+			}
 		};
 	}
 
-	/**
-	 * Convert an AgentScope Msg to Spring AI AssistantMessage (no event type).
-	 * Behaves like AGENT_RESULT: TextBlock → text content, ThinkingBlock → metadata, ToolUseBlock → toolCalls.
-	 */
 	public static AssistantMessage toAssistantMessage(Msg msg) {
-		return toAssistantMessage(msg, EventType.AGENT_RESULT);
-	}
-
-	/**
-	 * Convert an AgentScope Msg to Spring AI AssistantMessage by event type and ContentBlocks.
-	 * <ul>
-	 *   <li>ThinkingBlock → metadata key {@value #REASONING_CONTENT_KEY}</li>
-	 *   <li>ToolUseBlock → AssistantMessage toolCalls</li>
-	 *   <li>TextBlock → AssistantMessage text content only when eventType is AGENT_RESULT</li>
-	 * </ul>
-	 * For REASONING, TextBlock is not used as main text content.
-	 */
-	public static AssistantMessage toAssistantMessage(Msg msg, EventType eventType) {
 		if (msg == null) {
 			return null;
 		}
-		List<ThinkingBlock> thinkingBlocks = msg.getContentBlocks(ThinkingBlock.class);
-		List<ToolUseBlock> toolUseBlocks = msg.getContentBlocks(ToolUseBlock.class);
-		List<TextBlock> textBlocks = msg.getContentBlocks(TextBlock.class);
-
-		// Only AGENT_RESULT uses TextBlock as AssistantMessage text content
-		String textContent = (eventType == EventType.AGENT_RESULT)
-				? textBlocks.stream()
-						.map(TextBlock::getText)
-						.reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b)
-				: "";
-
-		Map<String, Object> metadata = new HashMap<>();
-		if (!thinkingBlocks.isEmpty()) {
-			String reasoningContent = thinkingBlocks.stream()
-					.map(ThinkingBlock::getThinking)
-					.reduce("", (a, b) -> a.isEmpty() ? b : a + "\n" + b);
-			metadata.put(REASONING_CONTENT_KEY, reasoningContent);
+		var metadata = metadata(msg);
+		if (msg.hasContentBlocks(ThinkingBlock.class)) {
+			metadata.put(REASONING_CONTENT_KEY, msg.getContentBlocks(ThinkingBlock.class).stream()
+					.map(ThinkingBlock::getThinking).collect(Collectors.joining("\n")));
 		}
-
-		List<AssistantMessage.ToolCall> toolCalls = new ArrayList<>();
-		for (ToolUseBlock block : toolUseBlocks) {
-			String arguments = block.getInput() != null && !block.getInput().isEmpty()
-					? jsonHelper.toJson(block.getInput())
-					: "{}";
-			toolCalls.add(new AssistantMessage.ToolCall(
-					block.getId() != null ? block.getId() : "",
-					"function",
-					block.getName() != null ? block.getName() : "",
-					arguments));
-		}
-
-		var builder = AssistantMessage.builder().content(textContent != null ? textContent : "");
-		if (!metadata.isEmpty()) {
-			builder.properties(metadata);
-		}
-		if (!toolCalls.isEmpty()) {
-			builder.toolCalls(toolCalls);
-		}
-		return builder.build();
+		return AssistantMessage.builder().parts(parts(msg)).properties(metadata).build();
 	}
 
-	/**
-	 * Convert an AgentScope Msg (TOOL role with ToolResultBlock content) to Spring AI ToolResponseMessage.
-	 */
 	public static ToolResponseMessage toToolResponseMessage(Msg msg) {
-		if (msg == null) {
-			return null;
-		}
-		List<ToolResultBlock> resultBlocks = msg.getContentBlocks(ToolResultBlock.class);
-		if (resultBlocks.isEmpty()) {
-			String fallback = msg.getTextContent();
-			return ToolResponseMessage.builder()
-					.responses(List.of(new ToolResponseMessage.ToolResponse("", "", fallback != null ? fallback : "")))
-					.build();
-		}
-		List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
-		for (ToolResultBlock block : resultBlocks) {
-			String content = contentBlocksToText(block.getOutput());
-			responses.add(new ToolResponseMessage.ToolResponse(
-					block.getId() != null ? block.getId() : "",
-					block.getName() != null ? block.getName() : "",
-					content));
-		}
-		return ToolResponseMessage.builder().responses(responses).build();
+		return msg == null ? null : ToolResponseMessage.builder().parts(parts(msg)).metadata(metadata(msg)).build();
 	}
 
-	private static String contentBlocksToText(List<io.agentscope.core.message.ContentBlock> output) {
-		if (output == null || output.isEmpty()) {
-			return "";
+	private static Map<String, Object> metadata(Msg msg) {
+		Map<String, Object> metadata = new HashMap<>();
+		if (msg.getMetadata() != null) {
+			metadata.putAll(msg.getMetadata());
 		}
-		StringBuilder sb = new StringBuilder();
-		for (io.agentscope.core.message.ContentBlock block : output) {
-			if (block instanceof TextBlock textBlock) {
-				if (sb.length() > 0) {
-					sb.append("\n");
-				}
-				sb.append(textBlock.getText());
-			}
+		metadata.put(MESSAGE_ID, msg.getId());
+		return metadata;
+	}
+
+	private static List<MessagePart> parts(Msg msg) {
+		return msg.getContent().stream().map(AgentScopeMessageUtils::toPart).toList();
+	}
+
+	private static MessagePart toPart(ContentBlock block) {
+		if (block instanceof TextBlock text) {
+			return TextPart.of(text.getText());
 		}
-		return sb.toString();
+		if (block instanceof ThinkingBlock thinking) {
+			return ReasoningPart.of(thinking.getThinking());
+		}
+		if (block instanceof ToolUseBlock call) {
+			return ToolCallPart.of(new AssistantMessage.ToolCall(call.getId(), "function", call.getName(),
+					JSON.toJson(call.getInput() == null ? Map.of() : call.getInput())));
+		}
+		if (block instanceof ToolResultBlock result) {
+			return new ToolResultPart(result.getId(), result.getName(),
+					result.getOutput().stream().map(AgentScopeMessageUtils::toPart).toList(),
+					result.getState() == ToolResultState.ERROR, null, Map.of());
+		}
+		if (block instanceof ImageBlock image) {
+			return media(image.getSource(), "image");
+		}
+		if (block instanceof AudioBlock audio) {
+			return media(audio.getSource(), "audio");
+		}
+		if (block instanceof VideoBlock video) {
+			return media(video.getSource(), "video");
+		}
+		throw new IllegalArgumentException("Unsupported AgentScope block " + block.getClass().getSimpleName());
+	}
+
+	private static MediaPart media(Source source, String type) {
+		if (source instanceof URLSource url) {
+			var mime = url.getMimeType() == null ? type + "/*" : url.getMimeType();
+			return MediaPart.of(new Media(MimeTypeUtils.parseMimeType(mime), URI.create(url.getUrl())));
+		}
+		if (source instanceof Base64Source data) {
+			return MediaPart.of(new Media(MimeTypeUtils.parseMimeType(data.getMediaType()),
+					new ByteArrayResource(Base64.getDecoder().decode(data.getData()))));
+		}
+		throw new IllegalArgumentException("Unsupported " + type + " source " + source.getClass().getSimpleName());
+	}
+
+	@Deprecated
+	public static Message toMessage(Event event) {
+		return event == null ? null : toMessage(event.getMessage());
+	}
+
+	@Deprecated
+	public static AssistantMessage toAssistantMessage(Msg msg, EventType eventType) {
+		return toAssistantMessage(msg);
 	}
 }

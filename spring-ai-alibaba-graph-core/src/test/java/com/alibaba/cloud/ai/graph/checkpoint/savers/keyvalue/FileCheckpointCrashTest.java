@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -25,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -38,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledOnOs({ OS.LINUX, OS.MAC })
+@EnabledOnOs({ OS.LINUX, OS.MAC, OS.WINDOWS })
 class FileCheckpointCrashTest {
 
 	private static final String PARENT = PREFIX + "state:parent";
@@ -66,6 +68,29 @@ class FileCheckpointCrashTest {
 		crashAt("AFTER_RENAME");
 		assertEquals(List.of("new", "new", "new"), read(new FileCheckpointDatabase(directory)));
 		assertEquals(3, payloadCount());
+	}
+
+	@Test
+	void interruptDuringLeaseRemovalDoesNotStrandTheThread() {
+		var interruptWrite = new AtomicBoolean();
+		var database = new FileCheckpointDatabase(directory, point -> {
+			if (point == FileCheckpointDatabase.PublishPoint.BEFORE_RENAME && interruptWrite.getAndSet(false)) {
+				Thread.currentThread().interrupt();
+				throw new UncheckedIOException(new ClosedByInterruptException());
+			}
+		});
+		var lease = new KeyValueExecutionLease(this, database, "order");
+		interruptWrite.set(true);
+		try {
+			lease.close();
+			assertTrue(Thread.currentThread().isInterrupted());
+		}
+		finally {
+			Thread.interrupted();
+		}
+		try (var retry = new KeyValueExecutionLease(this, new FileCheckpointDatabase(directory), "order")) {
+			assertThrows(IllegalStateException.class, () -> new KeyValueExecutionLease(this, database, "order"));
+		}
 	}
 
 	@Test

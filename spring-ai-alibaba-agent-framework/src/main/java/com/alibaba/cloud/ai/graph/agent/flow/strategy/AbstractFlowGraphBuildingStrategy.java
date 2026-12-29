@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.agent.flow.strategy;
 
 import com.alibaba.cloud.ai.graph.StateGraph;
+import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.Prioritized;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
@@ -121,7 +122,7 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 		// 3. Add all hook nodes to graph (edges will be connected later)
 		addBeforeAgentHookNodesToGraph(this.graph, this.beforeAgentHooks);
 		addAfterAgentHookNodesToGraph(this.graph, this.afterAgentHooks);
-		addBeforeModelHookNodes(this.graph, this.beforeModelHooks);
+		addBeforeModelHookNodes(this.beforeModelHooks);
 		addAfterModelHookNodes(this.graph, this.afterModelHooks);
 
 		// 4. Determine entry and exit nodes, then add starting edge
@@ -295,24 +296,26 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 	 * This method only creates the nodes; edge connections should be handled by subclasses
 	 * using {@link #connectBeforeModelHookEdges(StateGraph, String, List)}.
 	 *
-	 * @param graph the state graph to add nodes to
 	 * @param beforeModelHooks the list of beforeModel hooks
 	 * @throws GraphStateException if graph construction fails
 	 */
-	private void addBeforeModelHookNodes(StateGraph graph, List<Hook> beforeModelHooks)
+	private void addBeforeModelHookNodes(List<Hook> beforeModelHooks)
 			throws GraphStateException {
 		for (Hook hook : beforeModelHooks) {
 			if (hook instanceof ModelHook modelHook) {
 				if (hook instanceof InterruptionHook interruptionHook) {
-					graph.addNode(Hook.getFullHookName(hook) + ".beforeModel", interruptionHook);
+					addBeforeModelHookNode(hook, interruptionHook);
 				} else {
-					graph.addNode(Hook.getFullHookName(hook) + ".beforeModel", modelHook::beforeModel);
+					addBeforeModelHookNode(hook, modelHook::beforeModel);
 				}
 			} else if (hook instanceof MessagesModelHook messagesModelHook) {
-				graph.addNode(Hook.getFullHookName(hook) + ".beforeModel",
-						MessagesModelHook.beforeModelAction(messagesModelHook));
+				addBeforeModelHookNode(hook, MessagesModelHook.beforeModelAction(messagesModelHook));
 			}
 		}
+	}
+
+	void addBeforeModelHookNode(Hook hook, AsyncNodeActionWithConfig action) throws GraphStateException {
+		this.graph.addNode(Hook.getFullHookName(hook) + ".beforeModel", action);
 	}
 
 	/**
@@ -382,7 +385,7 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 
 	/**
 	 * Connects beforeModel hook nodes in sequence and returns the first node name.
-	 * Note: The hook nodes should already be added to the graph by {@link #addBeforeModelHookNodes(StateGraph, List)}.
+	 * Note: The hook nodes should already be added to the graph by {@link #addBeforeModelHookNodes(List)}.
 	 * This method only handles edge connections.
 	 *
 	 * @param graph the state graph to add edges to

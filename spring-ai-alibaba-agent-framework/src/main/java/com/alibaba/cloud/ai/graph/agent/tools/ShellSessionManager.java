@@ -161,7 +161,7 @@ public class ShellSessionManager {
 				runShutdownCommands(session);
 				// Neither can a release, so what the startup left running is stopped here.
 				session.stopDescendantsOnClose = true;
-				session.close(terminationTimeout);
+				session.close();
 				throw e;
 			}
 
@@ -246,7 +246,7 @@ public class ShellSessionManager {
 		}
 
 		if (session != null) {
-			session.close(terminationTimeout);
+			session.close();
 			config.context().remove(SESSION_INSTANCE_CONTEXT_KEY);
 		}
 
@@ -389,7 +389,8 @@ public class ShellSessionManager {
 
 		return new CommandResult(output, result.getExitCode(), result.isTimedOut(),
 			result.isTruncatedByLines(), result.isTruncatedByBytes(),
-			result.getTotalLines(), result.getTotalBytes(), allMatches);
+			result.getTotalLines(), result.getTotalBytes(), allMatches,
+			result.isSessionRestarted());
 	}
 
 	/**
@@ -409,12 +410,15 @@ public class ShellSessionManager {
 					"Cannot restart a session that does not exist.");
 		}
 
-		log.info("Restarting shell session");
-		session.restart();
-
-		// Re-run startup commands
-		for (String command : startupCommands) {
-			session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
+		// Keep the process and both output readers with the command that owns them.
+		synchronized (session) {
+			log.info("Restarting shell session");
+			if (!session.restart()) {
+				throw new IllegalStateException("Shell session has been closed");
+			}
+			for (String command : startupCommands) {
+				session.execute(command, startupTimeout, maxOutputLines, maxOutputBytes);
+			}
 		}
 	}
 
@@ -575,14 +579,14 @@ public class ShellSessionManager {
 		private Process process;
 		private BufferedWriter stdin;
 		private BlockingQueue<OutputLine> outputQueue;
-		private volatile boolean terminated;
+		// Cleanup must be able to stop an active command without taking the execute monitor.
+		private final Object lifecycle = new Object();
 		private volatile boolean closed;
 		private volatile boolean stopDescendantsOnClose;
-		private final Object lifecycleLock = new Object();
 
 		/**
 		 * The processes that the stopped shells of this session had started and that ran on
-		 * when their shell was stopped. Guarded by {@link #lifecycleLock}.
+		 * when their shell was stopped. Guarded by {@link #lifecycle}.
 		 */
 		private final Set<ProcessHandle> leftRunning = new LinkedHashSet<>();
 
@@ -606,72 +610,79 @@ public class ShellSessionManager {
 
 			process = pb.start();
 			stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
+			// Fresh queue per process generation: reader threads of a previous
+			// process may still offer their EOF markers after a restart, and those
+			// stale markers must not leak into the new session's command output.
+			outputQueue = new LinkedBlockingQueue<>();
+			BlockingQueue<OutputLine> queue = outputQueue;
+			// Capture this generation's process as well: a reader thread that
+			// is only scheduled after a restart must not read the replacement
+			// shell's streams into this generation's queue.
+			Process currentProcess = process;
 
 			// Start stdout reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getInputStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
-						outputQueue.offer(new OutputLine("stdout", line));
+						queue.offer(new OutputLine("stdout", line));
 					}
 				} catch (IOException e) {
 					log.debug("Stdout reader terminated", e);
 				} finally {
-					outputQueue.offer(new OutputLine("stdout", null)); // EOF marker
+					queue.offer(new OutputLine("stdout", null)); // EOF marker
 				}
 			}, "shell-stdout-reader").start();
 
 			// Start stderr reader thread
 			new Thread(() -> {
-				try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+				try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getErrorStream()))) {
 					String line;
 					while ((line = reader.readLine()) != null) {
-						outputQueue.offer(new OutputLine("stderr", line));
+						queue.offer(new OutputLine("stderr", line));
 					}
 				} catch (IOException e) {
 					log.debug("Stderr reader terminated", e);
 				} finally {
-					outputQueue.offer(new OutputLine("stderr", null)); // EOF marker
+					queue.offer(new OutputLine("stderr", null)); // EOF marker
 				}
 			}, "shell-stderr-reader").start();
 		}
 
-		/**
-		 * Restart the shell, unless the session was closed: a command that times out
-		 * after its session was cleaned up must not start a shell that nothing stops.
-		 */
-		void restart() {
-			synchronized (lifecycleLock) {
-				stop(this.terminationTimeout);
+		boolean restart() {
+			synchronized (lifecycle) {
 				if (closed) {
-					log.debug("Not restarting a closed shell session");
-					return;
+					return false;
 				}
+				stopProcess();
 				try {
 					start();
-				} catch (IOException e) {
+					return true;
+				}
+				catch (IOException e) {
 					throw new RuntimeException("Failed to restart shell session", e);
 				}
 			}
 		}
 
 		/**
-		 * Stop the shell for good. A command still running on the session does not
-		 * restart it when it times out. If the thread of the session is being released or
-		 * the startup failed, the processes that the shells of the session left running are
+		 * Stop the shell for good. If the thread of the session is being released or the
+		 * startup failed, the processes that the shells of the session left running are
 		 * stopped too.
 		 */
-		void close(long timeoutMs) {
-			synchronized (lifecycleLock) {
+		void close() {
+			synchronized (lifecycle) {
 				closed = true;
-				stop(timeoutMs);
+				stopProcess();
 				if (stopDescendantsOnClose) {
-					stopLeftRunning(timeoutMs);
+					stopLeftRunning();
 				}
+				// Wake the collector even if a child inherited the shell's output pipe.
+				outputQueue.offer(new OutputLine("stdout", null));
 			}
 		}
 
-		private void stopLeftRunning(long timeoutMs) {
+		private void stopLeftRunning() {
 			// Collected before any of them is stopped: the processes that a stopped one had
 			// started can no longer be found through it.
 			Set<ProcessHandle> running = new LinkedHashSet<>();
@@ -689,7 +700,7 @@ public class ShellSessionManager {
 			try {
 				// They exit promptly. Waiting for it lets the caller delete the workspace,
 				// which on Windows fails while it is the working directory of a process.
-				CompletableFuture.allOf(exits).get(Math.min(timeoutMs, 1000), TimeUnit.MILLISECONDS);
+				CompletableFuture.allOf(exits).get(Math.min(terminationTimeout, 1000), TimeUnit.MILLISECONDS);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			} catch (ExecutionException | TimeoutException e) {
@@ -706,12 +717,11 @@ public class ShellSessionManager {
 			process.descendants().forEach(leftRunning::add);
 		}
 
-		void stop(long timeoutMs) {
+		private void stopProcess() {
 			if (process == null || !process.isAlive()) {
 				return;
 			}
 
-			terminated = true;
 			rememberDescendants();
 			try {
 				stdin.write("exit\n");
@@ -721,7 +731,7 @@ public class ShellSessionManager {
 			}
 
 			try {
-				if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+				if (!process.waitFor(terminationTimeout, TimeUnit.MILLISECONDS)) {
 					rememberDescendants();
 					process.destroyForcibly();
 				}
@@ -739,7 +749,7 @@ public class ShellSessionManager {
 		}
 
 		synchronized CommandResult execute(String command, long timeoutMs, int maxOutputLines, Long maxOutputBytes) {
-			if (process == null || !process.isAlive()) {
+			if (closed || process == null || !process.isAlive()) {
 				throw new IllegalStateException("Shell session is not running");
 			}
 
@@ -786,33 +796,51 @@ public class ShellSessionManager {
 		}
 
 		private CommandResult collectOutput(String marker, long deadline, int maxOutputLines, Long maxOutputBytes) {
-			List<String> lines = new ArrayList<>();
-			int totalLines = 0;
-			long totalBytes = 0;
-			boolean truncatedByLines = false;
-			boolean truncatedByBytes = false;
+			OutputCollector collector = new OutputCollector(maxOutputLines, maxOutputBytes);
 			Integer exitCode = null;
 			boolean timedOut = false;
+			boolean sessionRestarted = false;
+			// Redirecting stdout can close the pipe while the command is still running.
+			// Wait for the shell itself to exit or for the original command deadline.
+			boolean stdoutEnded = false;
+			boolean stderrEnded = false;
 
 			while (true) {
+				if (closed) {
+					exitCode = -1;
+					break;
+				}
+				if (stdoutEnded && !process.isAlive()) {
+					exitCode = process.exitValue();
+					drainRemaining(outputQueue, collector, stderrEnded);
+					sessionRestarted = restart();
+					break;
+				}
+
 				long remaining = deadline - System.currentTimeMillis();
 				if (remaining <= 0) {
 					timedOut = true;
 					log.warn("Command timed out, restarting session");
-					restart();
+					sessionRestarted = restart();
 					break;
 				}
 
 				try {
-					OutputLine outputLine = outputQueue.poll(remaining, TimeUnit.MILLISECONDS);
+					// Poll in short slices once stdout has ended so shell exit
+					// is noticed promptly even when no stderr is produced.
+					OutputLine outputLine = outputQueue.poll(
+							stdoutEnded ? Math.min(remaining, 50) : remaining, TimeUnit.MILLISECONDS);
 					if (outputLine == null) {
-						timedOut = true;
-						restart();
-						break;
+						continue;
 					}
 
-					// Skip EOF markers
 					if (outputLine.content == null) {
+						if ("stdout".equals(outputLine.source)) {
+							stdoutEnded = true;
+						}
+						else if ("stderr".equals(outputLine.source)) {
+							stderrEnded = true;
+						}
 						continue;
 					}
 
@@ -842,46 +870,63 @@ public class ShellSessionManager {
 								// Keep any real output that was merged onto the marker line.
 								line = line.substring(0, markerIndex);
 								completed = true;
-								if (line.isEmpty()) {
-									break;
-								}
 							}
 						}
 					}
 
-					totalLines++;
-
-					// Format line with stderr label if needed
-					String formattedLine = line;
-					if ("stderr".equals(outputLine.source)) {
-						formattedLine = "[stderr] " + line;
+					if (completed && line.isEmpty()) {
+						break;
 					}
-
-					totalBytes += formattedLine.getBytes().length + 1; // +1 for newline
-
-					if (totalLines <= maxOutputLines) {
-						if (maxOutputBytes == null || totalBytes <= maxOutputBytes) {
-							lines.add(formattedLine);
-						} else {
-							truncatedByBytes = true;
-						}
-					} else {
-						truncatedByLines = true;
-					}
-
+					collector.add(outputLine.source, line);
 					if (completed) {
 						break;
 					}
 
-				} catch (InterruptedException e) {
+				}
+				catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
 					break;
 				}
 			}
 
-			String output = String.join("\n", lines);
-			return new CommandResult(output, exitCode, timedOut, truncatedByLines,
-				truncatedByBytes, totalLines, totalBytes);
+			return new CommandResult(collector.output(), exitCode, timedOut,
+					collector.truncatedByLines, collector.truncatedByBytes,
+					collector.totalLines, collector.totalBytes, sessionRestarted);
+		}
+
+		/**
+		 * After the shell process has exited, briefly drain lines its reader
+		 * threads may still be enqueueing (stderr diagnostics written just
+		 * before exit), stopping at the stderr EOF marker or when the queue
+		 * stays empty.
+		 */
+		private void drainRemaining(BlockingQueue<OutputLine> queue, OutputCollector collector,
+				boolean stderrEnded) {
+			if (stderrEnded) {
+				return;
+			}
+			long drainDeadline = System.currentTimeMillis() + 1000;
+			try {
+				OutputLine line = queue.poll(200, TimeUnit.MILLISECONDS);
+				while (line != null) {
+					if (line.content == null) {
+						if ("stderr".equals(line.source)) {
+							return;
+						}
+					}
+					else {
+						collector.add(line.source, line.content);
+					}
+					long remaining = drainDeadline - System.currentTimeMillis();
+					if (remaining <= 0) {
+						return;
+					}
+					line = queue.poll(Math.min(remaining, 100), TimeUnit.MILLISECONDS);
+				}
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 		}
 
 		/**
@@ -900,6 +945,46 @@ public class ShellSessionManager {
 			} catch (NumberFormatException e) {
 				return null;
 			}
+		}
+	}
+
+	/**
+	 * Accumulates command output lines with the line/byte truncation limits.
+	 */
+	private static class OutputCollector {
+		private final int maxOutputLines;
+		private final Long maxOutputBytes;
+		private final List<String> lines = new ArrayList<>();
+		private int totalLines;
+		private long totalBytes;
+		private boolean truncatedByLines;
+		private boolean truncatedByBytes;
+
+		OutputCollector(int maxOutputLines, Long maxOutputBytes) {
+			this.maxOutputLines = maxOutputLines;
+			this.maxOutputBytes = maxOutputBytes;
+		}
+
+		void add(String source, String line) {
+			totalLines++;
+			// Format line with stderr label if needed
+			String formattedLine = "stderr".equals(source) ? "[stderr] " + line : line;
+			totalBytes += formattedLine.getBytes().length + 1; // +1 for newline
+			if (totalLines <= maxOutputLines) {
+				if (maxOutputBytes == null || totalBytes <= maxOutputBytes) {
+					lines.add(formattedLine);
+				}
+				else {
+					truncatedByBytes = true;
+				}
+			}
+			else {
+				truncatedByLines = true;
+			}
+		}
+
+		String output() {
+			return String.join("\n", lines);
 		}
 	}
 
@@ -928,17 +1013,33 @@ public class ShellSessionManager {
 		private final int totalLines;
 		private final long totalBytes;
 		private final Map<String, List<String>> redactionMatches;
+		private final boolean sessionRestarted;
 
 		public CommandResult(String output, Integer exitCode, boolean timedOut,
 					  boolean truncatedByLines, boolean truncatedByBytes,
 					  int totalLines, long totalBytes) {
 			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
-				 totalLines, totalBytes, new HashMap<>());
+				 totalLines, totalBytes, new HashMap<>(), false);
+		}
+
+		public CommandResult(String output, Integer exitCode, boolean timedOut,
+					  boolean truncatedByLines, boolean truncatedByBytes,
+					  int totalLines, long totalBytes, boolean sessionRestarted) {
+			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
+				 totalLines, totalBytes, new HashMap<>(), sessionRestarted);
 		}
 
 		public CommandResult(String output, Integer exitCode, boolean timedOut,
 					  boolean truncatedByLines, boolean truncatedByBytes,
 					  int totalLines, long totalBytes, Map<String, List<String>> redactionMatches) {
+			this(output, exitCode, timedOut, truncatedByLines, truncatedByBytes,
+				 totalLines, totalBytes, redactionMatches, false);
+		}
+
+		public CommandResult(String output, Integer exitCode, boolean timedOut,
+					  boolean truncatedByLines, boolean truncatedByBytes,
+					  int totalLines, long totalBytes, Map<String, List<String>> redactionMatches,
+					  boolean sessionRestarted) {
 			this.output = output;
 			this.exitCode = exitCode;
 			this.timedOut = timedOut;
@@ -947,11 +1048,18 @@ public class ShellSessionManager {
 			this.totalLines = totalLines;
 			this.totalBytes = totalBytes;
 			this.redactionMatches = new HashMap<>(redactionMatches);
+			this.sessionRestarted = sessionRestarted;
 		}
 
 		public String getOutput() { return output; }
 		public Integer getExitCode() { return exitCode; }
 		public boolean isTimedOut() { return timedOut; }
+		/**
+		 * Whether the shell session was restarted while running this command, so
+		 * shell state (working directory, environment variables) was reset. This
+		 * happens when the command ends the shell itself (e.g. `exit`) or times out.
+		 */
+		public boolean isSessionRestarted() { return sessionRestarted; }
 		public boolean isTruncatedByLines() { return truncatedByLines; }
 		public boolean isTruncatedByBytes() { return truncatedByBytes; }
 		public int getTotalLines() { return totalLines; }

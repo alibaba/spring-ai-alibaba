@@ -19,10 +19,12 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -91,7 +93,13 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 	FileCheckpointDatabase(Path targetFolder, Consumer<PublishPoint> publicationObserver) {
 		this.publicationObserver = publicationObserver;
 		try {
-			directory = Files.createDirectories(targetFolder.resolve(".managed-checkpoints")).toRealPath();
+			var managedDirectory = targetFolder.resolve(".managed-checkpoints");
+			if (Files.notExists(managedDirectory)) {
+				// Do not expose the managed marker if the parent cannot be synced.
+				// Legacy savers treat that marker as a reason to open this database.
+				forceDirectory(Files.createDirectories(targetFolder));
+			}
+			directory = Files.createDirectories(managedDirectory).toRealPath();
 			manifest = directory.resolve("manifest.json");
 			jvmLock = JVM_LOCKS[Math.floorMod(directory.hashCode(), JVM_LOCKS.length)];
 			locked(() -> {
@@ -237,6 +245,11 @@ public final class FileCheckpointDatabase extends LocalCheckpointDatabase {
 	}
 
 	private static void forceDirectory(Path path) throws IOException {
+		// The default Windows provider cannot open a directory as a FileChannel.
+		// Still force each file and require an atomic rename of the manifest.
+		if (File.separatorChar == '\\' && path.getFileSystem() == FileSystems.getDefault()) {
+			return;
+		}
 		try (var dir = FileChannel.open(path, READ)) {
 			dir.force(true);
 		}

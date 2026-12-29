@@ -33,7 +33,8 @@
 	<properties>
 		<java.version>17</java.version>
 		<spring-ai.version>2.1.0</spring-ai.version>
-		<spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
+		<agentscope.version>2.0.5</agentscope.version>
+		<spring-ai-alibaba.version>2.1.0.2-SNAPSHOT</spring-ai-alibaba.version>
 		<spring-ai-alibaba-extensions.version>2.1.0.1</spring-ai-alibaba-extensions.version>
 	</properties>
 
@@ -70,7 +71,21 @@
 		</dependency>
 		<dependency>
 			<groupId>com.alibaba.cloud.ai</groupId>
+			<artifactId>spring-ai-alibaba-dashscope</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>com.alibaba.cloud.ai</groupId>
 			<artifactId>spring-ai-alibaba-starter-agentscope</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>io.agentscope</groupId>
+			<artifactId>agentscope-core</artifactId>
+			<version>${agentscope.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>io.agentscope</groupId>
+			<artifactId>agentscope-extensions-model-dashscope</artifactId>
+			<version>${agentscope.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>com.alibaba.cloud.ai</groupId>

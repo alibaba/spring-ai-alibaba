@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.store;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -179,7 +180,12 @@ public class NamespaceListRequest {
 		 * @return configured namespace list request
 		 */
 		public NamespaceListRequest build() {
-			return request;
+			var result = new NamespaceListRequest();
+			result.setNamespace(new ArrayList<>(request.getNamespace()));
+			result.setMaxDepth(request.getMaxDepth());
+			result.setOffset(request.getOffset());
+			result.setLimit(request.getLimit());
+			return result;
 		}
 
 	}

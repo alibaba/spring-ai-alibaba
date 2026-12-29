@@ -37,10 +37,61 @@ import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlobStore blobs) implements CheckpointStorage {
 
 	private static final String NEWEST_FIRST = " ORDER BY c.checkpoint_seq DESC";
+
+	private static final int DEADLOCK_ATTEMPTS = 5;
+
+	/**
+	 * Runs one managed MySQL transaction, repeating it when InnoDB rolls it back as a deadlock victim.
+	 * Concurrent savers can deadlock across threads: an update that changes the checkpoint id rewrites
+	 * the primary key and takes gap locks on the unique checkpoint_seq index, and inserting a thread
+	 * whose name was just released inserts next to the removed unique index entry. InnoDB expects the
+	 * application to run a deadlocked transaction again. Oracle transactions are not repeated.
+	 */
+	private <T> T inTransaction(Transaction<T> transaction) throws Exception {
+		for (int attempt = 1;; attempt++) {
+			try {
+				return transaction.run();
+			}
+			catch (Exception ex) {
+				if (attempt >= DEADLOCK_ATTEMPTS || dialect() != JdbcCheckpointDialect.MYSQL || !isDeadlock(ex)) {
+					throw ex;
+				}
+				try {
+					Thread.sleep(ThreadLocalRandom.current().nextLong(5L, 25L) * attempt);
+				}
+				catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw ex;
+				}
+			}
+		}
+	}
+
+	private static boolean isDeadlock(Throwable failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof SQLException sql
+					&& (sql.getErrorCode() == 1213 || "40001".equals(sql.getSQLState()))) {
+				return true;
+			}
+			if (cause instanceof SQLException sql && sql.getNextException() != null
+					&& sql.getNextException() != sql && isDeadlock(sql.getNextException())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@FunctionalInterface
+	private interface Transaction<T> {
+
+		T run() throws Exception;
+
+	}
 
 	private JdbcCheckpointDialect dialect() {
 		return saver.dialect();
@@ -198,38 +249,51 @@ record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlo
 	@Override
 	public RunnableConfig commit(Write write, ReadLease lease) throws Exception {
 		var runLease = runLease(lease);
-		return saver.commitManaged(write, (thread, id) -> {
-			var retained = saver.checkpointsNumRetained(write.config());
-			long started = System.nanoTime();
-			int checkpointBytes = 0;
-			JdbcCheckpointBlobStore.WriteStats committed = null;
-			try (var connection = saver.openLeaseConnection()) {
-				saver.beginBoundWrite(connection, thread);
-				try {
-					var result = write(connection, thread, id, write.checkpoint(), write.bodies(), true);
-					var reader = pin(connection, result.refs(), runLease);
-					if (retained.isPresent()) {
-						pruneHistory(connection, thread, retained.get());
-					}
-					connection.commit();
-					checkpointBytes = result.checkpointBytes();
-					committed = result.stats();
-					write.checkpoint().withStorageMetadata(result.revision(), reader);
+		return saver.commitManaged(write, (thread, id) -> inTransaction(() -> {
+			commitOnce(write, runLease, thread, id);
+			return null;
+		}));
+	}
+
+	private void commitOnce(Write write, JdbcCheckpointBlobStore.ReadLease runLease, String thread, String id)
+			throws Exception {
+		var retained = saver.checkpointsNumRetained(write.config());
+		long started = System.nanoTime();
+		int checkpointBytes = 0;
+		JdbcCheckpointBlobStore.WriteStats committed = null;
+		try (var connection = saver.openLeaseConnection()) {
+			saver.beginBoundWrite(connection, thread);
+			try {
+				var result = write(connection, thread, id, write.checkpoint(), write.bodies(), true);
+				var reader = pin(connection, result.refs(), runLease);
+				if (retained.isPresent()) {
+					pruneHistory(connection, thread, retained.get());
 				}
-				catch (Exception ex) {
-					JdbcCheckpointDialect.rollback(connection, ex);
-					throw ex;
-				}
+				connection.commit();
+				checkpointBytes = result.checkpointBytes();
+				committed = result.stats();
+				write.checkpoint().withStorageMetadata(result.revision(), reader);
 			}
-			finally {
-				if (blobs != null) {
-					blobs.observeWrite(started, checkpointBytes, write.encodedBytes(), committed);
-				}
+			catch (Exception ex) {
+				JdbcCheckpointDialect.rollback(connection, ex);
+				throw ex;
 			}
-		});
+		}
+		finally {
+			if (blobs != null) {
+				blobs.observeWrite(started, checkpointBytes, write.encodedBytes(), committed);
+			}
+		}
 	}
 
 	void writeDirect(String thread, String id, Checkpoint checkpoint) throws Exception {
+		inTransaction(() -> {
+			writeDirectOnce(thread, id, checkpoint);
+			return null;
+		});
+	}
+
+	private void writeDirectOnce(String thread, String id, Checkpoint checkpoint) throws Exception {
 		try (var connection = saver.openLeaseConnection()) {
 			saver.beginBoundWrite(connection, thread);
 			try {
@@ -454,11 +518,21 @@ record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlo
 	}
 
 	void deleteRetained(String thread, Collection<String> ids) throws Exception {
-		try (var connection = saver.openLeaseConnection()) {
-			saver.beginBoundWrite(connection, thread);
-			deleteRetained(connection, thread, ids);
-			connection.commit();
-		}
+		// Direct puts have already committed the checkpoint. Retry only the cleanup.
+		inTransaction(() -> {
+			try (var connection = saver.openLeaseConnection()) {
+				saver.beginBoundWrite(connection, thread);
+				try {
+					deleteRetained(connection, thread, ids);
+					connection.commit();
+				}
+				catch (Exception ex) {
+					JdbcCheckpointDialect.rollback(connection, ex);
+					throw ex;
+				}
+			}
+			return null;
+		});
 	}
 
 	private void deleteRetained(Connection connection, String thread, Collection<String> ids) throws SQLException {
@@ -476,6 +550,10 @@ record JdbcCheckpointStorage(JdbcManagedCheckpointSaver saver, JdbcCheckpointBlo
 	}
 
 	LinkedList<Checkpoint> archive(String thread) throws Exception {
+		return inTransaction(() -> archiveOnce(thread));
+	}
+
+	private LinkedList<Checkpoint> archiveOnce(String thread) throws Exception {
 		try (var connection = saver.openLeaseConnection()) {
 			saver.beginBoundWrite(connection, thread);
 			String id = activeThread(connection, thread)

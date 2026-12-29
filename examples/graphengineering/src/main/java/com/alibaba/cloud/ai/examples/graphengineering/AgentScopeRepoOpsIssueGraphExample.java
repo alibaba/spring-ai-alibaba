@@ -16,12 +16,14 @@
 package com.alibaba.cloud.ai.examples.graphengineering;
 
 import com.alibaba.cloud.ai.agent.agentscope.AgentScopeAgent;
+import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
@@ -29,8 +31,7 @@ import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.memory.InMemoryMemory;
-import io.agentscope.core.model.DashScopeChatModel;
+import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import io.agentscope.core.model.Model;
 import org.springframework.util.StringUtils;
 import reactor.core.scheduler.Schedulers;
@@ -52,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -176,7 +178,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 		validateTopologyContract();
 
 		Model model = createModel(dashScopeApiKey);
-		AgentScopeAgent triager = createAgentScopeNode(model, "repoops_agentscope_triager",
+		var triager = createAgentScopeNode(model, "repoops_agentscope_triager",
 				"RepoOps issue triage worker",
 				"""
 				You are the RepoOps intake and triage worker. Use only the supplied issue payload.
@@ -201,7 +203,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				- missing_context
 				""",
 				TRIAGE_RESULT);
-		AgentScopeAgent bugDiagnoser = createAgentScopeNode(model, "repoops_agentscope_bug_diagnoser",
+		var bugDiagnoser = createAgentScopeNode(model, "repoops_agentscope_bug_diagnoser",
 				"RepoOps bug diagnosis worker",
 				"""
 				You are a RepoOps bug diagnosis worker. Use only the issue payload and triage
@@ -223,7 +225,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				5. unresolved evidence gaps
 				""",
 				WORK_PLAN);
-		AgentScopeAgent featurePlanner = createAgentScopeNode(model, "repoops_agentscope_feature_planner",
+		var featurePlanner = createAgentScopeNode(model, "repoops_agentscope_feature_planner",
 				"RepoOps feature planning worker",
 				"""
 				You are a RepoOps feature planning worker. Use only the issue payload and triage
@@ -244,7 +246,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				5. review and deploy gates
 				""",
 				WORK_PLAN);
-		AgentScopeAgent questionResponder = createAgentScopeNode(model, "repoops_agentscope_question_responder",
+		var questionResponder = createAgentScopeNode(model, "repoops_agentscope_question_responder",
 				"RepoOps question response worker",
 				"""
 				You are a RepoOps support response worker. Use only the issue payload and triage
@@ -265,7 +267,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				4. whether implementation is required
 				""",
 				WORK_PLAN);
-		AgentScopeAgent implementer = createAgentScopeNode(model, "repoops_agentscope_implementer",
+		var implementer = createAgentScopeNode(model, "repoops_agentscope_implementer",
 				"RepoOps implementation proposal worker",
 				"""
 				You are a RepoOps implementation worker. Produce a reviewable patch proposal from
@@ -287,7 +289,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				5. risks
 				""",
 				IMPLEMENTATION_PROPOSAL);
-		AgentScopeAgent reviewer = createAgentScopeNode(model, "repoops_agentscope_reviewer",
+		var reviewer = createAgentScopeNode(model, "repoops_agentscope_reviewer",
 				"RepoOps reviewer worker",
 				"""
 				You are the independent RepoOps reviewer. Check whether the implementation proposal
@@ -315,7 +317,7 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				4. audit evidence required
 				""",
 				REVIEW_DECISION);
-		AgentScopeAgent auditor = createAgentScopeNode(model, "repoops_agentscope_auditor",
+		var auditor = createAgentScopeNode(model, "repoops_agentscope_auditor",
 				"RepoOps evidence auditor worker",
 				"""
 				You are the RepoOps evidence auditor. Produce a final lifecycle report using only
@@ -399,7 +401,8 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				.addEdge("record_question_evidence", "agentscope_auditor")
 				.addEdge("agentscope_auditor", END);
 
-		return graph.compile();
+		// Each request supplies the complete input. Do not retain a shared anonymous checkpoint.
+		return graph.compile(CompileConfig.builder().saverConfig(SaverConfig.builder().build()).build());
 	}
 
 	public static void main(String[] args) throws Exception {
@@ -434,16 +437,10 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				.build();
 	}
 
-	private static AgentScopeAgent createAgentScopeNode(Model model, String name, String description,
+	private static Supplier<AgentScopeAgent> createAgentScopeNode(Model model, String name, String description,
 			String systemPrompt, String instruction, String outputKey) {
-		ReActAgent.Builder builder = ReActAgent.builder()
-				.name(name)
-				.description(description)
-				.sysPrompt(systemPrompt)
-				.model(model)
-				.memory(new InMemoryMemory());
-
-		return AgentScopeAgent.fromBuilder(builder)
+		return () -> AgentScopeAgent.fromBuilder(ReActAgent.builder()
+				.name(name).description(description).sysPrompt(systemPrompt).model(model))
 				.name(name)
 				.description(description)
 				.instruction(instruction)
@@ -453,15 +450,18 @@ public class AgentScopeRepoOpsIssueGraphExample {
 				.build();
 	}
 
-	private static AsyncNodeActionWithConfig agentScopeAction(String nodeId, String nodeType, AgentScopeAgent agent,
-			String outputKey) {
-		return AsyncNodeActionWithConfig.node_async((state, config) ->
-				Map.of(
+	private static AsyncNodeActionWithConfig agentScopeAction(String nodeId, String nodeType,
+			Supplier<AgentScopeAgent> factory, String outputKey) {
+		return AsyncNodeActionWithConfig.node_async((state, config) -> {
+			try (var agent = factory.get()) {
+				return Map.of(
 						CURRENT_NODE, nodeId,
-						outputKey, Objects.requireNonNull(agent.call(state.data()).getText()),
+						outputKey, Objects.requireNonNull(agent.call(state.data(), config).getText()),
 						NODE_TRACE, List.of(nodeTrace(state, nodeId, nodeType, agentInputKeys(outputKey),
 								List.of(outputKey))),
-						EVIDENCE_BUNDLE, List.of(evidence(state, nodeId, "produced " + outputKey))));
+						EVIDENCE_BUNDLE, List.of(evidence(state, nodeId, "produced " + outputKey)));
+			}
+		});
 	}
 
 	private static Map<String, Object> initializeRun() {

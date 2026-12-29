@@ -32,6 +32,7 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.loop.LoopMode;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder.FlowGraphConfig;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
@@ -169,16 +170,91 @@ class WorkflowCompositionTest {
 				.containsExactly("private input", "iteration", "iteration");
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void loopRunsModelHooksOnlyAroundDispatchedIterations(boolean withAgentHook) throws Exception {
+		var calls = new CopyOnWriteArrayList<String>();
+		var model = new RecordingModel(prompt -> {
+			calls.add("worker");
+			return "done";
+		});
+		var worker = ReactAgent.builder().name("worker").model(model).build();
+		var builder = LoopAgent.builder().name("loop").subAgent(worker).loopStrategy(LoopMode.count(3));
+		if (withAgentHook) {
+			builder.hooks(new AgentHook() {
+				@Override
+				public String getName() {
+					return "audit";
+				}
+
+				@Override
+				public CompletableFuture<Map<String, Object>> beforeAgent(OverAllState state, RunnableConfig config) {
+					calls.add("beforeAgent");
+					return CompletableFuture.completedFuture(Map.of());
+				}
+			});
+		}
+
+		builder.hooks(iterationObserver(calls)).build().invoke("work").orElseThrow();
+
+		if (withAgentHook) {
+			assertThat(calls).startsWith("beforeAgent");
+		}
+		assertThat(calls.subList(withAgentHook ? 1 : 0, calls.size())).containsExactly(
+				"beforeModel", "worker", "afterModel",
+				"beforeModel", "worker", "afterModel",
+				"beforeModel", "worker", "afterModel");
+	}
+
 	@Test
-	void anArrayLoopMakesEachItemTheCurrentUserMessage() throws Exception {
+	void zeroCountSkipsModelHooksAndWorker() throws Exception {
+		var calls = new CopyOnWriteArrayList<String>();
+		var model = new RecordingModel(prompt -> "unexpected");
+		var worker = ReactAgent.builder().name("worker").model(model).build();
+		var loop = LoopAgent.builder().name("loop").subAgent(worker).loopStrategy(LoopMode.count(0))
+				.hooks(iterationObserver(calls)).build();
+
+		loop.invoke("work").orElseThrow();
+
+		assertThat(calls).isEmpty();
+		assertThat(model.prompts).isEmpty();
+	}
+
+	@Test
+	void loopChecksTheInitialConditionBeforeModelHooks() throws Exception {
+		var calls = new CopyOnWriteArrayList<String>();
+		var model = new RecordingModel(prompt -> "unexpected");
+		var worker = ReactAgent.builder().name("worker").model(model).build();
+		var loop = LoopAgent.builder().name("loop").subAgent(worker).loopStrategy(LoopMode.condition(messages -> {
+			calls.add("condition");
+			return true;
+		})).hooks(iterationObserver(calls)).build();
+
+		loop.stream("work").blockLast(Duration.ofSeconds(6));
+
+		assertThat(calls).containsExactly("condition");
+		assertThat(model.prompts).isEmpty();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void anArrayLoopMakesEachItemTheCurrentUserMessage(boolean withModelHook) throws Exception {
 		var model = new RecordingModel(prompt -> "handled " + prompt.getUserMessage().getText());
 		var worker = ReactAgent.builder().name("worker").model(model).outputKey("answer")
 				.outputKeyStrategy(new AppendStrategy()).build();
-		var loop = LoopAgent.builder().name("items").subAgent(worker).loopStrategy(LoopMode.array()).build();
+		var builder = LoopAgent.builder().name("items").subAgent(worker).loopStrategy(LoopMode.array());
+		var calls = new CopyOnWriteArrayList<String>();
+		if (withModelHook) {
+			builder.hooks(iterationObserver(calls));
+		}
+		var loop = builder.build();
 
 		var events = loop.stream("[\"first\", \"second\"]").collectList().block(Duration.ofSeconds(6));
 
 		assertThat(model.prompts).extracting(prompt -> prompt.getUserMessage().getText()).containsExactly("first", "second");
+		if (withModelHook) {
+			assertThat(calls).containsExactly("beforeModel", "afterModel", "beforeModel", "afterModel");
+		}
 		assertThat(finalState(events).<List<Message>>value("answer").orElseThrow()).extracting(Message::getText)
 				.containsExactly("handled first", "handled second");
 	}
@@ -403,6 +479,27 @@ class WorkflowCompositionTest {
 		return events.stream().filter(StreamingOutput.class::isInstance).map(StreamingOutput.class::cast)
 				.filter(output -> output.getOutputType() == OutputType.AGENT_MODEL_STREAMING)
 				.map(output -> output.message().getText()).toList();
+	}
+
+	private static ModelHook iterationObserver(List<String> calls) {
+		return new ModelHook() {
+			@Override
+			public String getName() {
+				return "observer";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> beforeModel(OverAllState state, RunnableConfig config) {
+				calls.add("beforeModel");
+				return CompletableFuture.completedFuture(Map.of());
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
+				calls.add("afterModel");
+				return CompletableFuture.completedFuture(Map.of());
+			}
+		};
 	}
 
 	private static final class RecordingModel implements ChatModel {

@@ -32,6 +32,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointWrite;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.exception.RunnableErrors;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.internal.node.ParallelNode;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import com.alibaba.cloud.ai.graph.streaming.GraphFlux;
@@ -44,6 +45,7 @@ import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
 import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
 import com.alibaba.cloud.ai.graph.utils.LifeListenerUtil;
+import org.reactivestreams.Subscription;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +63,7 @@ import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,6 +71,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
@@ -76,6 +80,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collector;
 import java.util.stream.Collectors;
 
 import static com.alibaba.cloud.ai.graph.GraphRunnerContext.INTERRUPT_AFTER;
@@ -347,8 +352,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			}
 		}
 		var interruptionsByTask = journal.restoreInterruptions();
-		var feedback = context.getConfig().metadata(HUMAN_FEEDBACK_METADATA_KEY)
-				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast).orElse(null);
+		var feedback = context.getConfig().metadata(HUMAN_FEEDBACK_METADATA_KEY).orElse(null);
 		String selectedTask = selectInterruptedTask(interruptionsByTask, feedback);
 		var feedbackStateUpdate = context.getConfig().metadata(RunnableConfig.STATE_UPDATE_METADATA_KEY);
 		if (selectedTask != null) {
@@ -366,6 +370,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 		if (execution.strategy() == NodeAggregationStrategy.ANY_OF) {
 			var failures = new ConcurrentLinkedQueue<Throwable>();
 			var interruptions = new ConcurrentSkipListMap<Integer, BranchCandidate>();
+			var candidates = new ConcurrentHashMap<Integer, Subscription>();
 			return Flux.range(0, branches.size())
 				.flatMap(index -> {
 					var branch = branches.get(index);
@@ -373,7 +378,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					var previousPause = interruptionsByTask.get(taskId);
 					if (previousPause != null && !taskId.equals(selectedTask)) {
 						interruptions.put(index,
-								new BranchCandidate(new BranchResult(List.of(), previousPause, false), List.of()));
+								new BranchCandidate(index, new BranchResult(List.of(), previousPause, false), List.of()));
 						return Mono.empty();
 					}
 					var branchFeedback = taskId.equals(selectedTask) ? feedback : null;
@@ -391,7 +396,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					return (candidateEvents == null ? branchStream.collectList()
 							: branchStream.then(Mono.just(List.<GraphResponse<NodeOutput>>of())))
 						.flatMap(branchOutputs -> {
-							var candidate = new BranchCandidate(result.get(), branchOutputs, candidateEvents);
+							var candidate = new BranchCandidate(index, result.get(), branchOutputs, candidateEvents);
 							if (candidate.result().interruption() != null) {
 								if (candidateEvents != null) {
 									candidateEvents.candidateStatus(Phase.PAUSED);
@@ -406,7 +411,9 @@ public class NodeExecutor extends BaseGraphExecutor {
 						.onErrorResume(error -> !(error instanceof ParallelStepJournal.UntrackedSendInputException), error -> {
 							failures.add(error);
 							return Mono.empty();
-						});
+						})
+						.doOnSubscribe(subscription -> candidates.put(index, subscription))
+						.doOnTerminate(() -> candidates.remove(index));
 				}, concurrency)
 				.next()
 				.flatMapMany(winner -> {
@@ -414,6 +421,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					if (winner.scope() != null) {
 						winner.scope().candidateStatus(Phase.SELECTED);
 					}
+					cancelLosingCandidates(candidates, winner.index());
 					return winner.publish().thenMany(Flux.fromIterable(winner.events()))
 					.concatWith(Flux.defer(() -> finishParallel(context, execution.routingUpdate(),
 							List.of(winner.result()), resultValue)));
@@ -471,25 +479,34 @@ public class NodeExecutor extends BaseGraphExecutor {
 			}));
 	}
 
-	private static String selectInterruptedTask(Map<String, InterruptionMetadata> paused,
-			InterruptionMetadata feedback) {
-		if (feedback == null || paused.isEmpty()) {
+	private static String selectInterruptedTask(Map<String, InterruptionMetadata> paused, Object feedback) {
+		if (paused.isEmpty()) {
 			return null;
 		}
-		if (feedback.interruptionId().isEmpty()) {
+		Optional<String> interruptionId;
+		if (feedback instanceof RunnableConfig.ResumeIfPending guard) {
+			interruptionId = Optional.of(guard.interruptionId());
+		}
+		else if (feedback instanceof InterruptionMetadata response) {
+			interruptionId = response.interruptionId();
+		}
+		else {
+			return null;
+		}
+		if (interruptionId.isEmpty()) {
 			if (paused.size() == 1 && paused.values().iterator().next().pendingInterruptions().size() <= 1) {
 				return paused.keySet().iterator().next();
 			}
 			throw new IllegalArgumentException("Feedback for a parallel step with multiple pauses requires an interruption ID");
 		}
-		String id = feedback.interruptionId().orElseThrow();
+		String id = interruptionId.orElseThrow();
 		return paused.entrySet().stream().filter(entry -> GraphRunnerContext.matchesInterruption(entry.getValue(), id))
 				.map(Map.Entry::getKey).findFirst()
 				.orElseThrow(() -> new IllegalArgumentException("No pending interruption with ID '" + id + "'"));
 	}
 
 	private Flux<GraphResponse<NodeOutput>> executeBranch(GraphRunnerContext context, OverAllState input,
-			ParallelNode.Branch branch, int index, InterruptionMetadata pending, InterruptionMetadata feedback,
+			ParallelNode.Branch branch, int index, InterruptionMetadata pending, Object feedback,
 			Optional<Object> feedbackStateUpdate,
 			List<Map<String, Object>> priorWrites, Optional<ChildCheckpoint> childCheckpoint,
 			Consumer<BranchResult> completed, RunEventContext branchEvents) {
@@ -508,7 +525,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 				builder.eventContext(branchEvents);
 			}
 			if (feedback != null) {
-				builder.addHumanFeedback(feedback);
+				// Preserve a conditional resume as a guard, including across nested graphs.
+				builder.addMetadata(HUMAN_FEEDBACK_METADATA_KEY, feedback);
 				feedbackStateUpdate.ifPresent(update -> builder.addMetadata(RunnableConfig.STATE_UPDATE_METADATA_KEY, update));
 				if (branch.action() instanceof ResumableSubGraphAction action) {
 					builder.addMetadata(action.getResumeSubGraphId(), true);
@@ -538,6 +556,12 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			notifyBranchListener(context, branch.nodeId(), state, config, NODE_BEFORE);
+			var afterNotified = new AtomicBoolean();
+			Runnable notifyAfter = () -> {
+				if (afterNotified.compareAndSet(false, true)) {
+					notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER);
+				}
+			};
 			var invocation = NodeExecution.run(context, branch.nodeId(), taskId, branch.action(), state, config)
 				.flatMapMany(update -> streamBranchResult(context, branch.nodeId(), update, withInterruptionId))
 				.doOnNext(event -> {
@@ -545,8 +569,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 						event.addMetadata("taskId", taskId);
 					}
 				})
-				.doOnTerminate(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER))
-				.doOnCancel(() -> notifyBranchListener(context, branch.nodeId(), state, config, NODE_AFTER));
+				.doOnTerminate(notifyAfter)
+				.doOnCancel(notifyAfter);
 			return observeNode(invocation, nodeEvents, branchPause::get);
 		});
 	}
@@ -677,10 +701,11 @@ public class NodeExecutor extends BaseGraphExecutor {
 		}
 	}
 
-	private record BranchCandidate(BranchResult result, List<GraphResponse<NodeOutput>> events, RunEventContext scope) {
+	private record BranchCandidate(int index, BranchResult result, List<GraphResponse<NodeOutput>> events,
+			RunEventContext scope) {
 
-		private BranchCandidate(BranchResult result, List<GraphResponse<NodeOutput>> events) {
-			this(result, events, null);
+		private BranchCandidate(int index, BranchResult result, List<GraphResponse<NodeOutput>> events) {
+			this(index, result, events, null);
 		}
 
 		private Mono<Void> publish() {
@@ -689,34 +714,79 @@ public class NodeExecutor extends BaseGraphExecutor {
 	}
 
 	/**
-	 * Transforms a raw Flux to Flux<GraphResponse<NodeOutput>> with embedded flux processing logic.
-	 * This is the core transformation logic extracted from getEmbedFlux for reuse.
-	 * @param context the graph runner context
-	 * @param rawFlux the raw flux to transform
-	 * @param key the key associated with the flux (for logging and completion result)
-	 * @param nodeId the node ID to use for building streaming output
-	 * @return Flux of GraphResponse with transformed elements
+	 * Cancels the branches that lost the {@code ANY_OF} selection. The {@code next()}
+	 * operator only cancels the surrounding {@code flatMap} once its drain loop regains
+	 * control, which happens after the selected candidate's continuation has run; pushing
+	 * cancellation to the losing subscriptions releases them as soon as the winner is
+	 * picked.
+	 * @param candidates the subscription of each started branch keyed by branch index
+	 * @param winner the index of the selected branch
 	 */
-	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
-			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId) {
-		return Flux.deferContextual(reactorContext -> {
-			var events = reactorContext.<RunEventContext>getOrDefault(RunEventContext.class, null);
-			return transformFluxToGraphResponse(context, rawFlux, key, nodeId, events);
+	private static void cancelLosingCandidates(Map<Integer, Subscription> candidates, int winner) {
+		candidates.forEach((index, subscription) -> {
+			if (index != winner) {
+				subscription.cancel();
+			}
 		});
 	}
 
+	/**
+	 * Transforms a raw Flux to Flux<GraphResponse<NodeOutput>> with embedded flux processing logic.
+	 * This is the core transformation logic extracted from getEmbedFlux for reuse.
+	 * @param context the graph runner context
+	 * @param graphFlux the source and its optional result and chunk mappings
+	 * @param mappedResult last explicit state mapping, kept separate from the streamed outputs
+	 * @return Flux of GraphResponse with transformed elements
+	 */
 	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
-			GraphRunnerContext context, Flux<?> rawFlux, String key, String nodeId, RunEventContext scope) {
+			GraphRunnerContext context, GraphFlux<?> graphFlux, AtomicReference<Map<String, Object>> mappedResult) {
+		return Flux.deferContextual(reactorContext -> {
+			var events = reactorContext.<RunEventContext>getOrDefault(RunEventContext.class, null);
+			return transformFluxToGraphResponse(context, graphFlux, events, mappedResult);
+		});
+	}
+
+	private record MappedChunk(Object origin, String text) {
+	}
+
+	private static Object originalItem(Object item) {
+		return item instanceof MappedChunk chunk ? chunk.origin() : item;
+	}
+
+	private Flux<GraphResponse<NodeOutput>> transformFluxToGraphResponse(
+			GraphRunnerContext context, GraphFlux<?> graphFlux, RunEventContext scope,
+			AtomicReference<Map<String, Object>> mappedResult) {
+		String nodeId = graphFlux.getNodeId();
+		String key = graphFlux.getKey() != null ? graphFlux.getKey() : "result";
 		var lastChatResponseRef = new AtomicReference<ChatResponse>(null);
 		var lastGraphResponseRef = new AtomicReference<GraphResponse<NodeOutput>>(null);
 		var upstreamAlreadyEmittedCompletion = new AtomicBoolean(false);
 
 		var model = scope != null && scope.enabled(RunEvent.Channel.MESSAGES) ? new ModelEvents(scope) : null;
-		return rawFlux.publish(shared -> {
+		Flux<?> source = graphFlux.getFlux().onErrorMap(DeferredNodeFailure.class,
+				failure -> NodeExecution.checkpointFailure(context, failure));
+		if (graphFlux.hasMapResult() || graphFlux.hasChunkResult()) {
+			// Map once before publish so a callback failure also terminates the aggregation subscriber.
+			source = source.map(item -> {
+				if (item instanceof GraphResponse<?> || item instanceof Throwable) {
+					return item;
+				}
+				if (item instanceof ChatResponse response
+						&& (response.getResult() == null || response.getResult().getOutput() == null)) {
+					return item;
+				}
+				if (graphFlux.hasMapResult()) {
+					mappedResult.set(Collections.singletonMap(key, graphFlux.getMapResult().apply(item)));
+				}
+				return graphFlux.hasChunkResult() ? new MappedChunk(item, graphFlux.getChunkResult().apply(item)) : item;
+			});
+		}
+		return source.publish(shared -> {
 			Flux<GraphResponse<NodeOutput>> events = streamEvents(context, shared, key, nodeId,
 					lastGraphResponseRef, upstreamAlreadyEmittedCompletion, scope, model);
 			var sourceError = new AtomicReference<Throwable>();
-			Flux<ChatResponse> responses = shared.ofType(ChatResponse.class).doOnError(sourceError::set);
+			Flux<?> originals = graphFlux.hasChunkResult() ? shared.map(NodeExecutor::originalItem) : shared;
+			Flux<ChatResponse> responses = originals.ofType(ChatResponse.class).doOnError(sourceError::set);
 			Mono<GraphResponse<NodeOutput>> aggregation = ChatResponseStreamAggregator
 					.aggregate(responses, context.getConfig().mergeReasoningContent())
 					.onErrorComplete(error -> error == sourceError.get())
@@ -779,7 +849,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 					if (!key.equals("messages")) {
 						completionResult.put("messages", answer);
 					}
-					GraphResponse<NodeOutput> doneResponse = GraphResponse.done(completionResult);
+					GraphResponse<NodeOutput> doneResponse = GraphResponse.done(
+							mappedResult.get() != null ? mappedResult.get() : completionResult);
 					return completion.thenMany(Flux.just(aggregatedResponse, doneResponse));
 				}
 			}));
@@ -788,7 +859,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 	private Flux<GraphResponse<NodeOutput>> streamEvents(GraphRunnerContext context, Flux<?> source, String key,
 			String nodeId, AtomicReference<GraphResponse<NodeOutput>> lastGraphResponse,
 			AtomicBoolean upstreamAlreadyEmittedCompletion, RunEventContext scope, ModelEvents model) {
-		var observed = model == null ? source : source.concatMap(element -> element instanceof ChatResponse response
+		var observed = model == null ? source : source.concatMap(element -> originalItem(element) instanceof ChatResponse response
 				? model.chunk(response).thenReturn(element) : Mono.just(element), 1);
 		return observed.switchIfEmpty(Flux.error(new IllegalStateException(
 				"Empty flux detected for key '" + key + "'. This may indicate an LLM API error with null result.")))
@@ -797,6 +868,13 @@ public class NodeExecutor extends BaseGraphExecutor {
 					if (element instanceof Throwable throwable) {
 						log.error("Exception emitted as data element in embedded Flux for key '{}'", key, throwable);
 						event = GraphResponse.error(throwable);
+					}
+					else if (element instanceof MappedChunk chunk) {
+						if (scope != null) {
+							scope.writer().tryEmit(key, chunk.text());
+						}
+						var message = chunk.text() == null ? null : new AssistantMessage(chunk.text());
+						event = GraphResponse.of(context.buildStreamingOutput(message, chunk.origin(), nodeId, true));
 					}
 					else if (element instanceof ChatResponse response) {
 						Generation generation = response.getResult();
@@ -883,7 +961,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 					.filter(e -> !(e.getValue() instanceof Flux) 
 							&& !(e.getValue() instanceof GraphFlux)
 							&& !(e.getValue() instanceof ParallelGraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			Map<String, Object> updateState = new HashMap<>();
 			if (nodeResultValue.isPresent()) {
@@ -918,9 +996,11 @@ public class NodeExecutor extends BaseGraphExecutor {
 			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
+		// Errors are emitted as data. Stop before committing a failed node.
 		return processedFlux
-			.concatWith(updateContextMono.thenMany(Flux
-				.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	/**
@@ -933,7 +1013,8 @@ public class NodeExecutor extends BaseGraphExecutor {
 			Map<String, Object> partialState) {
 		return partialState.entrySet().stream().filter(e -> e.getValue() instanceof Flux<?>).findFirst().map(e -> {
 			var chatFlux = (Flux<?>) e.getValue();
-			return transformFluxToGraphResponse(context, chatFlux, e.getKey(), context.getCurrentNodeId());
+			return transformFluxToGraphResponse(context, GraphFlux.of(context.getCurrentNodeId(), e.getKey(), chatFlux),
+					new AtomicReference<>());
 		});
 	}
 
@@ -995,18 +1076,16 @@ public class NodeExecutor extends BaseGraphExecutor {
 	 */
 	private Flux<GraphResponse<NodeOutput>> transformGraphFluxToFlux(GraphRunnerContext context,
 			GraphFlux<?> graphFlux, AtomicReference<Object> resultValue) {
-		// Use nodeId from GraphFlux instead of context to preserve real node identity
-		String effectiveNodeId = graphFlux.getNodeId();
-		String key = graphFlux.getKey() != null ? graphFlux.getKey() : "result";
-
-		// Step 1: Apply getEmbedFlux transformation logic to graphFlux.getFlux()
-		Flux<GraphResponse<NodeOutput>> transformedFlux = transformFluxToGraphResponse(
-				context, graphFlux.getFlux(), key, effectiveNodeId);
-
-		// Step 2: Apply handleEmbeddedFlux processing logic (directly implemented)
-
-		return transformedFlux.concatMap(this::markSubGraphOutput)
+		var mappedResult = new AtomicReference<Map<String, Object>>();
+		return transformFluxToGraphResponse(context, graphFlux, mappedResult).concatMap(this::markSubGraphOutput)
 			.doOnNext(resultValue::set)
+			.doOnComplete(() -> {
+				// Wait for queued chunks to drain. Emitting an extra done would project partial subgraph state.
+				if (mappedResult.get() != null && resultValue.get() instanceof GraphResponse<?> last
+						&& !last.isDone() && !last.isError()) {
+					resultValue.set(GraphResponse.done(mappedResult.get()));
+				}
+			})
 			// filter out InterruptionMetadata emitted directly by upstream to avoid duplicate sending
 			// retain regular procedural events
 			.filter(data -> {
@@ -1023,11 +1102,6 @@ public class NodeExecutor extends BaseGraphExecutor {
 			output.setSubGraph(true);
 			return GraphResponse.of(output, response.getAllMetadata());
 		});
-	}
-
-	private Mono<Void> finishStreamingStep(GraphRunnerContext context, Map<String, Object> update,
-			Optional<InterruptionMetadata> interruption) {
-		return finishStreamingStep(context, update, interruption, List.of(update));
 	}
 
 	private Mono<Void> finishStreamingStep(GraphRunnerContext context, Map<String, Object> update,
@@ -1071,7 +1145,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			Map<String, Object> partialStateWithoutGraphFlux = partialState.entrySet()
 					.stream()
 					.filter(e -> !(e.getValue() instanceof GraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			Map<String, Object> combinedUpdateState = new HashMap<>(partialStateWithoutGraphFlux);
 			combinedUpdateState.putAll(resultMap);
@@ -1084,12 +1158,18 @@ public class NodeExecutor extends BaseGraphExecutor {
 				context.mergeIntoCurrentState(resultMap);
 			}
 
-			return finishStreamingStep(context, partialStateWithoutGraphFlux, interruptAfterMetadata);
+			var committedWrites = new ArrayList<Map<String, Object>>();
+			committedWrites.add(partialStateWithoutGraphFlux);
+			if (!resultMap.isEmpty()) {
+				committedWrites.add(resultMap);
+			}
+			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
 		return processedFlux
-				.concatWith(updateContextMono.thenMany(Flux
-					.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	private Map<String, Object> graphFluxResultState(GraphFlux<?> graphFlux, Object lastData) {
@@ -1166,8 +1246,28 @@ public class NodeExecutor extends BaseGraphExecutor {
 																	AtomicReference<Object> resultValue) throws Exception {
 
 		if (parallelGraphFlux.isEmpty()) {
-			// Handle empty ParallelGraphFlux
-			return handleNonStreamingResult(context, partialState, resultValue);
+			Map<String, Object> stateWithoutParallelGraphFlux = partialState.entrySet()
+					.stream()
+					.filter(e -> !(e.getValue() instanceof ParallelGraphFlux))
+					.collect(toStateMap());
+			// Align with the non-streaming path: interruptAfter inspects the pre-merge state, then the
+			// node result is merged before the checkpoint is taken.
+			var interruption = interruptAfter(context, stateWithoutParallelGraphFlux);
+			context.mergeIntoCurrentState(stateWithoutParallelGraphFlux);
+			return checkpointAfterTransition(context, stateWithoutParallelGraphFlux, interruption.isEmpty())
+					.flatMapMany(output -> {
+						if (interruption.isPresent()) {
+							resultValue.set(interruption.get());
+							try {
+								return Flux.just(context.pauseResponse(interruption.get()));
+							}
+							catch (Exception error) {
+								return Flux.error(error);
+							}
+						}
+						return Flux.just(GraphResponse.of(output),
+								GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)));
+					});
 		}
 
 		var results = new ArrayList<AtomicReference<Object>>();
@@ -1206,7 +1306,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			Map<String, Object> partialStateWithoutParallelGraphFlux = partialState.entrySet()
 					.stream()
 					.filter(e -> !(e.getValue() instanceof ParallelGraphFlux))
-					.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+					.collect(toStateMap());
 
 			// Check interruptAfter hook for streaming nodes using the pre-merge state.
 			Map<String, Object> combinedUpdateState = new HashMap<>(partialStateWithoutParallelGraphFlux);
@@ -1215,25 +1315,27 @@ public class NodeExecutor extends BaseGraphExecutor {
 
 			context.mergeIntoCurrentState(partialStateWithoutParallelGraphFlux);
 			updates.forEach(context::mergeIntoCurrentState);
-			return finishStreamingStep(context, partialStateWithoutParallelGraphFlux, interruptAfterMetadata);
+			var committedWrites = new ArrayList<Map<String, Object>>();
+			committedWrites.add(partialStateWithoutParallelGraphFlux);
+			committedWrites.addAll(updates);
+			return finishStreamingStep(context, combinedUpdateState, interruptAfterMetadata, committedWrites);
 		});
 
 		return mergedFlux
-				.concatWith(updateContextMono.thenMany(Flux
-					.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))));
+			.concatWith(updateContextMono
+				.thenMany(Flux.just(GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue)))))
+			.takeUntil(GraphResponse::isError);
 	}
 
 	/**
-	 * Handles non-streaming result processing.
-	 * @param context the graph runner context
-	 * @param partialState the partial state
-	 * @param resultValue the atomic reference to store the result value
-	 * @return Flux of GraphResponse with non-streaming result
+	 * Collects state entries into a map that keeps null values. A null value clears the
+	 * key, as it does for non-streaming nodes; {@code Collectors.toMap} would throw a
+	 * NullPointerException on it.
 	 */
-	private Flux<GraphResponse<NodeOutput>> handleNonStreamingResult(GraphRunnerContext context,
-																	 Map<String, Object> partialState, AtomicReference<Object> resultValue) throws Exception {
-		return checkpointAfterTransition(context, partialState, true)
-				.flatMapMany(output -> Flux.just(GraphResponse.of(output),
-						GraphResponse.continueWith(() -> mainGraphExecutor.execute(context, resultValue))));
+	private static Collector<Map.Entry<String, Object>, ?, Map<String, Object>> toStateMap() {
+		return Collector.of(HashMap::new, (map, entry) -> map.put(entry.getKey(), entry.getValue()), (left, right) -> {
+			left.putAll(right);
+			return left;
+		});
 	}
 }

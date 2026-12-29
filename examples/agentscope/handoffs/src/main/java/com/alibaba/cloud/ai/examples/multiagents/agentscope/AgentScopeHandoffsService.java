@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.examples.multiagents.agentscope;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -24,6 +25,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Service that invokes the AgentScope multi-agent handoffs graph (sales + support with handoff tools).
@@ -40,8 +42,9 @@ public class AgentScopeHandoffsService {
 	 * Run the multi-agent handoffs pipeline with the given user message.
 	 */
 	public AgentScopeHandoffsResult run(String userMessage) throws GraphRunnerException {
-		Map<String, Object> inputs = Map.of("input", userMessage);
-		Optional<OverAllState> resultOpt = graph.invoke(inputs);
+		Map<String, Object> inputs = Map.of("input", userMessage, "messages", List.of(new UserMessage(userMessage)));
+		var config = RunnableConfig.builder().threadId(UUID.randomUUID().toString()).build();
+		Optional<OverAllState> resultOpt = graph.invoke(inputs, config);
 
 		if (resultOpt.isEmpty()) {
 			return new AgentScopeHandoffsResult(userMessage, null, List.of());

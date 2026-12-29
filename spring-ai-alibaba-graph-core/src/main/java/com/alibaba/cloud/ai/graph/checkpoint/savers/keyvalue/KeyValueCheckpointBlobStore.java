@@ -26,6 +26,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -53,6 +54,8 @@ public class KeyValueCheckpointBlobStore implements CheckpointBlobStore, Checkpo
 	private static final Logger logger = LoggerFactory.getLogger(KeyValueCheckpointBlobStore.class);
 
 	private static final Duration RUN_LIFETIME = Duration.ofMinutes(2);
+
+	private static final int FILE_VERSION_READ_BATCH_SIZE = 64;
 
 	protected static final Duration DEFAULT_SNAPSHOT_LIFETIME = Duration.ofMinutes(15);
 
@@ -451,21 +454,7 @@ public class KeyValueCheckpointBlobStore implements CheckpointBlobStore, Checkpo
 		try {
 			boolean enabled = database.transaction(this::deletionEnabled);
 			long now = database.nowMillis();
-			var candidates = new ArrayList<Candidate>();
-			var seen = new HashSet<String>();
-			for (String key : database.scan(versionPrefix(namespace))) {
-				if (!seen.add(key)) {
-					continue;
-				}
-				var version = database.transaction(tx -> {
-					var current = tx.get(key, Version.class);
-					return current == null || current.references() != 0 || !livePins(tx, current).isEmpty() ? null
-							: current;
-				});
-				if (version != null) {
-					candidates.add(new Candidate(key, version));
-				}
-			}
+			var candidates = collectCandidates();
 
 			candidates.sort(Comparator.comparing(candidate -> candidate.version().orphanedAt(),
 					Comparator.nullsLast(Comparator.naturalOrder())));
@@ -501,6 +490,45 @@ public class KeyValueCheckpointBlobStore implements CheckpointBlobStore, Checkpo
 		finally {
 			observeBlob("gc", started, success);
 		}
+	}
+
+	private List<Candidate> collectCandidates() {
+		var candidates = new ArrayList<Candidate>();
+		var keys = database.scan(versionPrefix(namespace));
+		if (database instanceof FileCheckpointDatabase) {
+			// The scan returns distinct manifest keys. Limit each read transaction
+			// so it can share a manifest load without holding the lock for all keys.
+			var iterator = keys.iterator();
+			while (iterator.hasNext()) {
+				var batch = new ArrayList<String>(FILE_VERSION_READ_BATCH_SIZE);
+				while (batch.size() < FILE_VERSION_READ_BATCH_SIZE && iterator.hasNext()) {
+					batch.add(iterator.next());
+				}
+				var eligible = database.transaction(tx -> batch.stream()
+					.map(key -> readCandidate(tx, key))
+					.filter(Objects::nonNull)
+					.toList());
+				candidates.addAll(eligible);
+			}
+		}
+		else {
+			var seen = new HashSet<String>();
+			for (String key : keys) {
+				if (seen.add(key)) {
+					var candidate = database.transaction(tx -> readCandidate(tx, key));
+					if (candidate != null) {
+						candidates.add(candidate);
+					}
+				}
+			}
+		}
+		return candidates;
+	}
+
+	private Candidate readCandidate(CheckpointKeyValueDatabase.Txn tx, String key) {
+		var version = tx.get(key, Version.class);
+		return version == null || version.references() != 0 || !livePins(tx, version).isEmpty() ? null
+				: new Candidate(key, version);
 	}
 
 	private int sweep(String key, long cutoff, boolean allowDeletion) {

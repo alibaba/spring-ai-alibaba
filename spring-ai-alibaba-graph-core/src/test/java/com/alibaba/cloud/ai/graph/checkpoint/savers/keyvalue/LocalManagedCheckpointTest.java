@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.alibaba.cloud.ai.graph.checkpoint.CheckpointBlobs.Reference;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -37,6 +38,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +62,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -108,8 +112,45 @@ class LocalManagedCheckpointTest {
 		assertArrayEquals(legacyBytes, Files.readAllBytes(backup));
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void historyCursorDoesNotCrossReleasedGenerations(boolean files) throws Exception {
+		var saver = saver(files);
+		var run = thread("reused");
+		var storage = saver.checkpointStorage(null);
+		for (String marker : List.of("a1", "a2", "a3")) {
+			storage.commit(new CheckpointStorage.Write(run, checkpoint(marker), Map.of(), 0), null);
+		}
+		var first = storage.readHistoryPage(run, null, 1);
+		assertEquals("a3", first.checkpoints().get(0).getState().get("marker"));
+		assertNotNull(first.nextBeforeSequence());
+
+		storage.commit(new CheckpointStorage.Write(run, checkpoint("a4"), Map.of(), 0), null);
+		var earlier = storage.readHistoryPage(run, first.nextBeforeSequence(), 10);
+		assertEquals(List.of("a2", "a1"),
+				earlier.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+
+		saver.release(run);
+		var reopened = files ? saver(true).checkpointStorage(null) : storage;
+		assertTrue(reopened.readHistoryPage(run, first.nextBeforeSequence(), 10).checkpoints().isEmpty());
+
+		for (String marker : List.of("b1", "b2")) {
+			reopened.commit(new CheckpointStorage.Write(run, checkpoint(marker), Map.of(), 0), null);
+		}
+		var newFirst = reopened.readHistoryPage(run, null, 1);
+		assertEquals("b2", newFirst.checkpoints().get(0).getState().get("marker"));
+		assertNotNull(newFirst.nextBeforeSequence());
+		var newEarlier = reopened.readHistoryPage(run, newFirst.nextBeforeSequence(), 10);
+		assertEquals(List.of("b1"), newEarlier.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+
+		var stale = reopened.readHistoryPage(run, first.nextBeforeSequence(), 10);
+		assertEquals(List.of(), stale.checkpoints().stream().map(cp -> cp.getState().get("marker")).toList());
+		assertNull(stale.nextBeforeSequence());
+	}
+
 	@Test
 	void tenMebibyteColdResumeCanRunWithoutPermissionToReadTheBodyFile() throws Exception {
+		assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
 		var payload = new byte[10 * 1024 * 1024];
 		payload[0] = 27;
 		payload[payload.length - 1] = 36;
@@ -226,6 +267,50 @@ class LocalManagedCheckpointTest {
 		assertArrayEquals(new byte[] { 1 }, bodyStore.get("child-body"));
 	}
 
+	@Test
+	void fileGcCountsAcrossBatchesAndRespectsBodyReferencesAndPins() throws Exception {
+		var saver = saver(true);
+		var blobs = blobs(saver);
+		var storage = (KeyValueCheckpointStorage) saver.checkpointStorage(blobs);
+		var database = storage.database();
+		for (int i = 0; i < 70; i++) {
+			blobs.putIfAbsent("orphan-" + i, new byte[] { 1 });
+		}
+		var run = thread("retained");
+		storage.commit(new CheckpointStorage.Write(run, externalCheckpoint("retained"),
+				Map.of("retained", new byte[] { 2 }), 1), null);
+		blobs.putIfAbsent("pinned", new byte[7]);
+		try (var lease = blobs.viewLease()) {
+			database.transaction(tx -> {
+				lease.pin(tx, List.of(new Reference(NAMESPACE, "pinned")));
+				return null;
+			});
+
+			var observed = blobs.collectGarbage(Duration.ZERO, 70);
+			assertFalse(observed.deletionEnabled());
+			assertEquals(70, observed.candidates());
+			assertEquals(70, observed.candidateBytes());
+			assertEquals(0, observed.deleted());
+
+			blobs.setDeletionEnabled(true);
+			var swept = blobs.collectGarbage(Duration.ZERO, 1);
+			assertEquals(70, swept.candidates());
+			assertEquals(1, swept.deleted());
+			assertEquals(1, swept.deletedBytes());
+			assertArrayEquals(new byte[] { 2 }, blobs.get("retained"));
+			assertArrayEquals(new byte[7], blobs.get("pinned"));
+
+			for (String key : database.scan(CheckpointKeyValueDatabase.PREFIX + "read-lease:")) {
+				database.releaseLease(key, database.transaction(tx -> tx.get(key)));
+			}
+			blobs.setDeletionEnabled(false);
+			var expired = blobs.collectGarbage(Duration.ZERO, 1);
+			assertEquals(70, expired.candidates());
+			assertEquals(76, expired.candidateBytes());
+			assertEquals(0, expired.deleted());
+		}
+	}
+
 	@ParameterizedTest
 	@ValueSource(booleans = { false, true })
 	void gcOnlyObservesUntilEnabledAndPreservesArchivedAndPinnedBodies(boolean files) throws Exception {
@@ -264,6 +349,35 @@ class LocalManagedCheckpointTest {
 		}
 		assertEquals(1, collectTwice(store));
 		assertThrows(IllegalStateException.class, () -> store.get("live"));
+	}
+
+	@Test
+	void fileArchivePruneChecksAllBatchesBeforeDeletingOldest() {
+		var storage = (KeyValueCheckpointStorage) saver(true).checkpointStorage(null);
+		var database = storage.database();
+		String prefix = CheckpointKeyValueDatabase.PREFIX + "archive:";
+		long now = database.nowMillis();
+		database.transaction(tx -> {
+			for (int i = 0; i < 70; i++) {
+				String generation = "archive-" + i;
+				long age = i == 0 ? 2 : (i == 69 ? 3 : 0);
+				tx.put(prefix + CheckpointKeyValueDatabase.component(generation),
+						Map.of("generation", generation, "archivedAt", now - Duration.ofDays(age).toMillis()));
+			}
+			return null;
+		});
+		var keys = new ArrayList<String>();
+		database.scan(prefix).forEach(keys::add);
+		assertEquals(70, keys.size());
+
+		assertEquals(1, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
+		var remaining = new ArrayList<String>();
+		database.scan(prefix).forEach(remaining::add);
+		keys.remove(prefix + CheckpointKeyValueDatabase.component("archive-69"));
+		assertEquals(new HashSet<>(keys), new HashSet<>(remaining));
+
+		assertEquals(1, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
+		assertEquals(0, storage.pruneArchivedThreads(Duration.ofDays(1), 1));
 	}
 
 	@ParameterizedTest
@@ -405,7 +519,6 @@ class LocalManagedCheckpointTest {
 	}
 
 	private ManagedCheckpointSaver saver(boolean files) {
-		assumeTrue(!files || directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
 		return files ? FileSystemSaver.builder().targetFolder(directory).managedCheckpoints(true).build()
 				: MemorySaver.builder().managedCheckpoints(true).build();
 	}

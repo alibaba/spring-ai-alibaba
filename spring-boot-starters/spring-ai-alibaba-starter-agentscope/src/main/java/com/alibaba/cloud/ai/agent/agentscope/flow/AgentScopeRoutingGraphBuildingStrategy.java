@@ -17,15 +17,18 @@ package com.alibaba.cloud.ai.agent.agentscope.flow;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
 import com.alibaba.cloud.ai.graph.action.AsyncMultiCommandAction;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.node.RoutingMergeNode;
+import com.alibaba.cloud.ai.graph.agent.flow.node.RoutingNode;
 import com.alibaba.cloud.ai.graph.agent.flow.node.TransparentNode;
 import com.alibaba.cloud.ai.graph.agent.flow.strategy.AbstractFlowGraphBuildingStrategy;
 import com.alibaba.cloud.ai.graph.agent.flow.strategy.FlowGraphBuildingStrategy;
@@ -81,11 +84,12 @@ public class AgentScopeRoutingGraphBuildingStrategy extends AbstractFlowGraphBui
 			}
 			baseAgentList.add((BaseAgent) subAgent);
 		}
-		graph.addNode(mergeNodeName, node_async(new AgentScopeRoutingMergeNode(model, baseAgentList)));
+		graph.addNode(mergeNodeName, node_async(new AgentScopeRoutingMergeNode(model, baseAgentList,
+				RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY, RoutingNode.selectionKey(rootAgent.name()))));
 
 		Map<String, String> edgeRoutingMap = new HashMap<>();
 		for (Agent subAgent : config.getSubAgents()) {
-			com.alibaba.cloud.ai.graph.agent.flow.strategy.FlowGraphBuildingStrategy.addSubAgentNode(subAgent, graph);
+			FlowGraphBuildingStrategy.addSubAgentNode(subAgent, graph);
 			edgeRoutingMap.put(subAgent.name(), subAgent.name());
 			graph.addEdge(subAgent.name(), mergeNodeName);
 		}
@@ -115,8 +119,12 @@ public class AgentScopeRoutingGraphBuildingStrategy extends AbstractFlowGraphBui
 	public KeyStrategyFactory generateKeyStrategyFactory(FlowGraphBuilder.FlowGraphConfig config) {
 		KeyStrategyFactory parent = super.generateKeyStrategyFactory(config);
 		return () -> {
-			Map<String, com.alibaba.cloud.ai.graph.KeyStrategy> strategies = new HashMap<>(parent.apply());
+			Map<String, KeyStrategy> strategies = new HashMap<>(parent.apply());
 			strategies.put(RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY, new ReplaceStrategy());
+			strategies.put(AgentScopeRoutingNode.SELECTED, KeyStrategy.REPLACE);
+			strategies.put(RoutingNode.selectionKey(config.getRootAgent().name()), KeyStrategy.REPLACE);
+			strategies.put(AgentScopeRoutingNode.ORIGINAL_QUERY, KeyStrategy.REPLACE);
+			config.getSubAgents().forEach(agent -> strategies.put(agent.name() + "_input", KeyStrategy.REPLACE));
 			return strategies;
 		};
 	}
@@ -134,8 +142,21 @@ public class AgentScopeRoutingGraphBuildingStrategy extends AbstractFlowGraphBui
 		if (config.getCustomProperty("agentScopeModel") == null) {
 			throw new IllegalArgumentException("AgentScope routing flow requires agentScopeModel in config custom properties");
 		}
-		if (!(config.getRootAgent() instanceof AgentScopeRoutingAgent)) {
+		if (!(config.getRootAgent() instanceof AgentScopeRoutingAgent router)) {
 			throw new IllegalArgumentException("AgentScope routing flow requires root agent to be AgentScopeRoutingAgent");
+		}
+		var keys = new HashSet<>(List.of("messages", "input", RoutingMergeNode.DEFAULT_MERGED_OUTPUT_KEY,
+				AgentScopeRoutingNode.SELECTED, AgentScopeRoutingNode.ORIGINAL_QUERY, RoutingNode.selectionKey(router.name())));
+		config.getSubAgents().forEach(agent -> keys.add(agent.name() + "_input"));
+		for (var branch : config.getSubAgents()) {
+			if (!(branch instanceof BaseAgent base) || base.getOutputKey() == null || base.getOutputKey().isBlank()
+					|| !keys.add(base.getOutputKey())) {
+				throw new IllegalArgumentException("Routing branch " + branch.name() + " requires a unique outputKey");
+			}
+		}
+		if (router.getFallbackAgent() != null && config.getSubAgents().stream()
+				.noneMatch(agent -> agent.name().equals(router.getFallbackAgent()))) {
+			throw new IllegalArgumentException("Unknown fallback agent " + router.getFallbackAgent());
 		}
 	}
 }

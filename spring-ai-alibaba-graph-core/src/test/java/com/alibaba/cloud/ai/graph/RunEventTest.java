@@ -23,12 +23,16 @@ import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
+import com.alibaba.cloud.ai.graph.streaming.ModelEvents;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
+import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import com.alibaba.cloud.ai.graph.streaming.StreamWriter;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.part.StreamingParts;
+import org.springframework.ai.chat.messages.part.ToolCallPart;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import reactor.core.publisher.Flux;
@@ -40,9 +44,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
@@ -56,6 +62,38 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RunEventTest {
 
 	private static final Duration TIMEOUT = Duration.ofSeconds(5);
+
+	@Test
+	void unindexedToolCallsInSeparateChunksHaveIndependentArgumentDeltas() {
+		var events = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(toolChunk("a", "{"), toolChunk("b", "{"), toolChunk("b", "{}"),
+					toolChunk("a", "{\"x\":1}")).concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument()).collectList().block(TIMEOUT);
+
+		assertThat(events).extracting(RunEvent.ToolArgument::id).containsExactly("a", "b", "b", "a");
+		assertThat(events).extracting(RunEvent.ToolArgument::index).containsExactly(0, 1, 1, 0);
+		assertThat(events).extracting(RunEvent.ToolArgument::arguments).containsExactly("{", "{", "}", "\"x\":1}");
+	}
+
+	@Test
+	void explicitPartIndexDoesNotDisplaceAFreePositionalIndex() {
+		var call = new AssistantMessage.ToolCall("indexed", "function", "lookup", "{}");
+		var part = new ToolCallPart(call, null, Map.of());
+		var indexed = AssistantMessage.builder().parts(List.of(StreamingParts.complete(part, 4))).build();
+		var deltas = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(indexed, toolChunk("first", "{}"), toolChunk("second", "{}")).concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument()).collectList().block(TIMEOUT);
+
+		assertThat(deltas).extracting(RunEvent.ToolArgument::index).containsExactly(4, 0, 1);
+		assertThat(deltas).extracting(RunEvent.ToolArgument::arguments).containsExactly("{}", "{}", "{}");
+	}
+
+	private static AssistantMessage toolChunk(String id, String arguments) {
+		var call = new AssistantMessage.ToolCall(id, "function", "lookup", arguments);
+		return AssistantMessage.builder().toolCalls(List.of(call)).build();
+	}
 
 	@Test
 	void rootEventStreamKeepsCheckpointsAndRequestedStateSnapshots() throws Exception {
@@ -285,10 +323,10 @@ class RunEventTest {
 		var graph = new StateGraph()
 			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
 					Flux.range(0, 20).map(index -> reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
-			.addNode("loser", (state, run) -> completedFuture(Map.of("answer", Flux.defer(() -> {
-				loserStarted.countDown();
-				return Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never().doOnCancel(loserCancelled::countDown));
-			}))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose")).concatWith(Flux.<ChatResponse>never()
+						.doOnCancel(loserCancelled::countDown)
+						.doOnRequest(demand -> loserStarted.countDown())))))
 			.addEdge(START, "winner").addEdge(START, "loser")
 			.addEdge("winner", END).addEdge("loser", END).compile();
 		var config = RunnableConfig.builder(runConfig()).defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
@@ -309,6 +347,87 @@ class RunEventTest {
 		assertThat(events.stream().filter(event -> event.type() == Type.MODEL_DELTA || event.type() == Type.MODEL_COMPLETED))
 				.allSatisfy(event -> assertThat(event.scope().nodeId()).isEqualTo("winner"));
 		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void anyOfCancelsLosingBranchesWhenTheWinnerIsSelected() throws Exception {
+		var readyToWin = new CompletableFuture<ChatResponse>();
+		var loserReady = new CompletableFuture<Void>();
+		var loserCancelledAt = new AtomicLong();
+		var afterCompletedAt = new AtomicLong();
+		var graph = new StateGraph()
+			.addNode("winner", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("win")).concatWith(Mono.fromFuture(readyToWin)))))
+			.addNode("loser", (state, run) -> completedFuture(Map.of("answer",
+					Flux.just(reply("lose"))
+						.concatWith(Flux.<ChatResponse>never()
+							.doOnSubscribe(subscription -> loserReady.complete(null))
+							.doOnCancel(() -> loserCancelledAt.compareAndSet(0, System.nanoTime()))))))
+			.addNode("after", (state, run) -> {
+				try {
+					Thread.sleep(300);
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				afterCompletedAt.set(System.nanoTime());
+				return completedFuture(Map.of("after", "done"));
+			})
+			.addEdge(START, "winner").addEdge(START, "loser")
+			.addEdge("winner", "after").addEdge("loser", "after")
+			.addEdge("after", END).compile();
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		var options = new StreamOptions(Set.of(RunEvent.Channel.MESSAGES, RunEvent.Channel.LIFECYCLE),
+				true, false, false, 8, 8192).withCandidateLifecycle(true);
+		var future = graph.streamEvents(Map.of(), config, options).collectList().toFuture();
+		loserReady.get(5, TimeUnit.SECONDS);
+		readyToWin.complete(reply("done"));
+		var events = future.get(5, TimeUnit.SECONDS);
+		assertThat(loserCancelledAt.get()).isPositive().isLessThan(afterCompletedAt.get());
+		assertThat(events).filteredOn(event -> event.type() == Type.CANDIDATE)
+				.extracting(event -> ((RunEvent.CandidateStatus) event.data()).phase())
+				.containsExactly(RunEvent.CandidateStatus.Phase.STARTED, RunEvent.CandidateStatus.Phase.STARTED,
+						RunEvent.CandidateStatus.Phase.SELECTED, RunEvent.CandidateStatus.Phase.CANCELLED);
+		assertThat(events.get(events.size() - 1).type()).isEqualTo(Type.RUN_COMPLETED);
+	}
+
+	@Test
+	void cancellingLosingBranchesDoesNotNotifyAFinishedPauseBranchAgain() throws Exception {
+		var afterCounts = new ConcurrentHashMap<String, AtomicInteger>();
+		var pauseFinished = new CountDownLatch(1);
+		var graph = new StateGraph(() -> Map.of())
+			.addNode("pause", (state, run) -> completedFuture(new NodePause(
+					InterruptionMetadata.builder("pause", state).build()).withUpdates(Map.of())))
+			.addNode("winner", (state, run) -> {
+				try {
+					if (!pauseFinished.await(5, TimeUnit.SECONDS)) {
+						throw new IllegalStateException("pause branch did not finish");
+					}
+				}
+				catch (InterruptedException interruption) {
+					Thread.currentThread().interrupt();
+				}
+				return completedFuture(Map.of("result", "winner"));
+			})
+			.addEdge(START, "pause").addEdge(START, "winner")
+			.addEdge("pause", END).addEdge("winner", END)
+			.compile(CompileConfig.builder()
+				.saverConfig(SaverConfig.builder().register(new MemorySaver()).build())
+				.withLifecycleListener(new GraphLifecycleListener() {
+					@Override
+					public void after(String nodeId, Map<String, Object> state, RunnableConfig config, Long curTime) {
+						afterCounts.computeIfAbsent(nodeId, key -> new AtomicInteger()).incrementAndGet();
+						if ("pause".equals(nodeId)) {
+							pauseFinished.countDown();
+						}
+					}
+				})
+				.build());
+		var config = RunnableConfig.builder(runConfig())
+			.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
+		graph.stream(Map.of(), config).blockLast(TIMEOUT);
+		assertThat(afterCounts.get("pause")).hasValue(1);
 	}
 
 	private static RunnableConfig runConfig() {

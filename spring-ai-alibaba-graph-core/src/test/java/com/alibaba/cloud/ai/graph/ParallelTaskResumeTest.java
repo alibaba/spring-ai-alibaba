@@ -227,6 +227,25 @@ class ParallelTaskResumeTest {
 	}
 
 	@Test
+	void interruptedWorkerReleasesTheFileLeaseForImmediateRetry() throws Exception {
+		var first = FileSystemSaver.builder().targetFolder(directory).build();
+		var second = FileSystemSaver.builder().targetFolder(directory).build();
+		var run = RunnableConfig.builder().threadId("interrupted").build();
+		var lease = first.acquireExecutionLease(run);
+		try {
+			Thread.currentThread().interrupt();
+			lease.close();
+			assertTrue(Thread.currentThread().isInterrupted());
+		}
+		finally {
+			Thread.interrupted();
+		}
+		try (var retry = second.acquireExecutionLease(run)) {
+			assertThrows(IllegalStateException.class, () -> first.acquireExecutionLease(run));
+		}
+	}
+
+	@Test
 	void fileSaverRefreshesCachedStateAtTheNextExecutionLease() throws Exception {
 		var first = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();
 		var second = FileSystemSaver.builder().managedCheckpoints(false).targetFolder(directory).build();

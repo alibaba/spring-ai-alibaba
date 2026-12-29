@@ -110,6 +110,8 @@ public class GraphRunnerContext {
 
 	private boolean replayingHistoricalCheckpoint;
 
+	private boolean hasCompletedNode;
+
 	OverAllState overallState;
 
 	RunnableConfig config;
@@ -165,6 +167,15 @@ public class GraphRunnerContext {
 				.orElseThrow(() -> new IllegalStateException("Resume request without a configured checkpoint saver!"));
 		var checkpoint = compiledGraph.loadCheckpoint(saver, config).map(compiledGraph::restoreCheckpoint)
 			.orElseThrow(() -> new IllegalStateException("Resume request without a valid checkpoint!"));
+		config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
+				.filter(RunnableConfig.ResumeIfPending.class::isInstance)
+				.map(RunnableConfig.ResumeIfPending.class::cast).ifPresent(expected -> {
+					if (END.equals(checkpoint.getNextNodeId()) || savedInterruption(checkpoint,
+							() -> new OverAllState(checkpoint.getState()))
+							.filter(pause -> matchesInterruption(pause, expected.interruptionId())).isEmpty()) {
+						throw new IllegalArgumentException("No pending interruption with ID '" + expected.interruptionId() + "'");
+					}
+				});
 		var feedbackId = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
 				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast)
 				.flatMap(InterruptionMetadata::interruptionId);
@@ -279,7 +290,7 @@ public class GraphRunnerContext {
 	}
 
 	public boolean shouldInterrupt() {
-		return shouldInterruptBefore(nextNodeId, currentNodeId) || shouldInterruptAfter(currentNodeId, nextNodeId);
+		return shouldInterruptBefore(nextNodeId, currentNodeId) || shouldInterruptAfter(currentNodeId);
 	}
 
 	private boolean shouldInterruptBefore(String nodeId, String previousNodeId) {
@@ -288,8 +299,9 @@ public class GraphRunnerContext {
 		return compiledGraph.compileConfig.interruptsBefore().contains(nodeId);
 	}
 
-	private boolean shouldInterruptAfter(String nodeId, String previousNodeId) {
-		if (nodeId == null || Objects.equals(nodeId, previousNodeId))
+	private boolean shouldInterruptAfter(String nodeId) {
+		// At entry and after a self-loop, the current and next node IDs match.
+		if (!hasCompletedNode)
 			return false;
 		return (compiledGraph.compileConfig.interruptBeforeEdge() && Objects.equals(nodeId, INTERRUPT_AFTER))
 				|| compiledGraph.compileConfig.interruptsAfter().contains(nodeId);
@@ -833,6 +845,7 @@ public class GraphRunnerContext {
 	 */
 	public NodeOutput buildNodeOutputAndAddCheckpoint(Map<String, Object> updateStates) throws Exception {
 		Optional<Checkpoint> cp = addCheckpoint(currentNodeId, nextNodeId);
+		hasCompletedNode = true;
 		return buildOutput(currentNodeId, updateStates, cp, false);
 	}
 

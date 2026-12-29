@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
@@ -30,6 +31,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -456,6 +460,105 @@ class AgentToolNodeIntegrationTest {
 	@Nested
 	@DisplayName("Interceptor Chain Integration Tests")
 	class InterceptorChainTests {
+
+		@ParameterizedTest
+		@ValueSource(booleans = { true, false })
+		void parallelFailureAfterCallbackDiscardsOnlyThatToolsUpdates(boolean throwAfterCall) throws Exception {
+			var first = createStateAwareToolWithUpdate("first", "rejected", "partial");
+			var second = createStateAwareToolWithUpdate("second", "accepted", "ok");
+			var node = baseBuilder.toolCallbacks(List.of(first, second)).parallelToolExecution(true).build();
+			node.setToolInterceptors(List.of(new ToolInterceptor() {
+				@Override
+				public String getName() {
+					return "validateResult";
+				}
+
+				@Override
+				public ToolCallResponse interceptToolCall(ToolCallRequest request, ToolCallHandler handler) {
+					var response = handler.call(request);
+					if (!"first".equals(request.getToolName())) {
+						return response;
+					}
+					if (throwAfterCall) {
+						throw new IllegalStateException("rejected result");
+					}
+					return ToolCallResponse.error(request.getToolCallId(), request.getToolName(), "rejected result");
+				}
+			}));
+			var state = createStateWithMessages(createAssistantMessageWithToolCalls(
+					createToolCall("1", "first", "{}"), createToolCall("2", "second", "{}")));
+
+			var result = node.apply(state, RunnableConfig.builder().build());
+
+			var results = ((ToolResponseMessage) result.get("messages")).getResults();
+			assertTrue(results.get(0).isError());
+			assertFalse(results.get(1).isError());
+			assertEquals("ok", result.get("accepted"));
+			assertFalse(result.containsKey("rejected"));
+		}
+
+		@ParameterizedTest
+		@CsvSource({ "true,false", "true,true", "false,true" })
+		void lateWritesAfterCallbackTimeoutStayIsolated(boolean parallel, boolean retry) throws Exception {
+			var pending = new CompletableFuture<String>();
+			var attempts = new AtomicInteger();
+			var slow = new AsyncToolCallback() {
+				@Override
+				public ToolDefinition getToolDefinition() {
+					return ToolDefinition.builder().name("slow").description("Slow tool").inputSchema("{}").build();
+				}
+
+				@Override
+				public Duration getTimeout() {
+					return Duration.ofMillis(20);
+				}
+
+				@Override
+				@SuppressWarnings("unchecked")
+				public CompletableFuture<String> callAsync(String arguments, ToolContext context) {
+					var updates = (Map<String, Object>) context.getContext().get(AGENT_STATE_FOR_UPDATE_CONTEXT_KEY);
+					if (attempts.incrementAndGet() == 1) {
+						return pending.thenApply(value -> {
+							updates.put("late", value);
+							return value;
+						});
+					}
+					updates.put("retried", "ok");
+					return CompletableFuture.completedFuture("ok");
+				}
+
+				@Override
+				public String call(String input) {
+					throw new AssertionError("Expected async execution");
+				}
+			};
+			var sibling = createSimpleTool("sibling", arguments -> {
+				pending.complete("stale");
+				return "done";
+			});
+			var node = baseBuilder.toolCallbacks(List.of(slow, sibling)).parallelToolExecution(parallel).build();
+			if (retry) {
+				var interceptor = ToolRetryInterceptor.builder().maxAttempts(2).initialDelay(0).build();
+				node.setToolInterceptors(List.of(interceptor));
+			}
+			var state = createStateWithMessages(createAssistantMessageWithToolCalls(
+					createToolCall("1", "slow", "{}"), createToolCall("2", "sibling", "{}")));
+			// Even in parallel mode, run the sibling after the timeout and before the batch merges.
+			var config = RunnableConfig.builder()
+					.addParallelNodeExecutor(RunnableConfig.AGENT_TOOL_NAME, Runnable::run)
+					.build();
+
+			var result = node.apply(state, config);
+
+			var results = ((ToolResponseMessage) result.get("messages")).getResults();
+			assertEquals(!retry, results.get(0).isError());
+			assertFalse(results.get(1).isError());
+			assertEquals(retry ? 2 : 1, attempts.get());
+			if (retry) {
+				assertEquals("ok", result.get("retried"));
+			}
+			assertFalse(result.containsKey("late"));
+		}
 
 		@Test
 		@DisplayName("should execute interceptors before and after tool")

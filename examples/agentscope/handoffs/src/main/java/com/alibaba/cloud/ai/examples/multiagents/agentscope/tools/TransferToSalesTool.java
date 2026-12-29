@@ -43,8 +43,8 @@ public final class TransferToSalesTool {
 	public String transferToSales(
 			@ToolParam(name = "reason", description = "Brief reason for the transfer (e.g. customer asked about pricing)") String reason,
 			ToolContext toolContext) {
-		ToolContextHelper.getStateForUpdate(toolContext).ifPresent(update ->
-				update.put(AgentScopeStateConstants.ACTIVE_AGENT, AgentScopeStateConstants.SALES_AGENT));
+		ToolContextHelper.getStateForUpdate(toolContext).orElseThrow()
+				.put(AgentScopeStateConstants.ACTIVE_AGENT, AgentScopeStateConstants.SALES_AGENT);
 		return "Transferred to sales agent from support agent. Reason: " + (reason != null ? reason : "customer needs sales");
 	}
 

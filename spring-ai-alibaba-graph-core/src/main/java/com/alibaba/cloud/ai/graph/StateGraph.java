@@ -406,7 +406,11 @@ public class StateGraph {
 
 		int index = edges.elements.indexOf(newEdge);
 		if (index >= 0) {
-			var newTargets = new ArrayList<>(edges.elements.get(index).targets());
+			var existingTargets = edges.elements.get(index).targets();
+			if (existingTargets.stream().anyMatch(target -> target.value() != null)) {
+				throw Errors.duplicateConditionalEdgeError.exception(sourceId);
+			}
+			var newTargets = new ArrayList<>(existingTargets);
 			newTargets.add(newEdge.target());
 			edges.elements.set(index, new Edge(sourceId, newTargets));
 		}
