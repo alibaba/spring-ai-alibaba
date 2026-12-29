@@ -134,7 +134,8 @@ public record SubCompiledGraphNodeAction(String nodeId, CompileConfig parentComp
 			}
 			var liveInputs = CheckpointStateValues.withUntrackedKeys(inputs, subGraph.compileConfig.untrackedCheckpointKeys());
 			var childState = OverAllStateBuilder.builder().withData(liveInputs).withStore(state.getStore())
-					.withKeyStrategies(subGraph.getKeyStrategyMap()).build();
+					.withKeyStrategies(subGraph.getKeyStrategyMap())
+					.withKeyStrategyRules(subGraph.getKeyStrategyRules()).build();
 			var responses = subGraph.graphResponseStream(childState, subGraphRunnableConfig);
 			if (outputKeys != null || outputMapper != null) {
 				responses = responses.map(this::selectOutputs);

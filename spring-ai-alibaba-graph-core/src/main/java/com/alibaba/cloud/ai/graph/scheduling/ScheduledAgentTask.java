@@ -171,6 +171,7 @@ public class ScheduledAgentTask {
 	private OverAllState createInitialState(Map<String, Object> inputs) {
 		return OverAllStateBuilder.builder()
 			.withKeyStrategies(graph.getKeyStrategyMap())
+			.withKeyStrategyRules(graph.getKeyStrategyRules())
 			.withData(inputs)
 			.build();
 	}

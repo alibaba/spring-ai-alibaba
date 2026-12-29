@@ -213,6 +213,8 @@ public class GraphRunnerContext {
 		}
 		this.replayingHistoricalCheckpoint = historical && (taskProgress || compiledGraph.compileConfig.taskCheckpoints());
 
+		// Check edits against the same effective strategies that input() will use below.
+		this.overallState = stateCreate(checkpoint.getState(), initialState);
 		Object subgraphPaused = checkpoint.runtimeData().get(SUBGRAPH_PAUSED);
 		if (!Boolean.FALSE.equals(subgraphPaused)
 				&& compiledGraph.getNodeAction(checkpoint.getNextNodeId()) instanceof ResumableSubGraphAction resumableAction) {
@@ -220,8 +222,7 @@ public class GraphRunnerContext {
 					&& !Boolean.TRUE.equals(checkpoint.runtimeData().get(SUBGRAPH_PARENT_EDIT))
 					&& initialState.data().keySet().stream()
 						.filter(key -> !compiledGraph.compileConfig.untrackedCheckpointKeys().contains(key))
-						.noneMatch(key -> KeyStrategyResolver.resolve(initialState.keyStrategies(),
-								initialState.keyStrategyRules(), key) != null);
+						.noneMatch(overallState::containStrategy);
 			var resumed = RunnableConfig.builder(config)
 					.checkPointId(null)
 					.addMetadata(resumableAction.getResumeSubGraphId(), useChildCheckpoint
@@ -237,7 +238,6 @@ public class GraphRunnerContext {
 
 		this.currentNodeId = null;
 		this.nextNodeId = checkpoint.getNextNodeId();
-		this.overallState = stateCreate(checkpoint.getState(), initialState);
 		this.overallState.input(initialState.data());
 		this.resumeFrom = checkpoint.getNodeId();
 

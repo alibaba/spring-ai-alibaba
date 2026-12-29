@@ -149,6 +149,26 @@ public class CompiledSubGraphTest {
 	}
 
 	@Test
+	void resumedChildReceivesAnEditCoveredOnlyByAGraphRule() throws Exception {
+		var saver = SaverConfig.builder().register(MemorySaver.builder().build()).build();
+		var strategies = KeyStrategy.builder().addPrefixStrategy("edit.", KeyStrategy.REPLACE).build();
+		var child = new StateGraph(strategies)
+			.addNode("pause", node_async(state -> Map.of()))
+			.addNode("read", node_async(state -> Map.of("seen", state.value("edit.value").orElseThrow())))
+			.addEdge(START, "pause").addEdge("pause", "read").addEdge("read", END)
+			.compile(CompileConfig.builder().saverConfig(saver).interruptAfter("pause").build());
+		var graph = new StateGraph().addNode("child", child).addEdge(START, "child").addEdge("child", END)
+			.compile(CompileConfig.builder().saverConfig(saver).build());
+		var config = RunnableConfig.builder().threadId("resume-with-rule").build();
+		assertInstanceOf(InterruptionMetadata.class,
+				graph.invokeAndGetResponse(Map.of("edit.value", "before"), config).resultValue().orElseThrow());
+		var input = OverAllStateBuilder.builder().withKeyStrategies(graph.getKeyStrategyMap())
+			.putData("edit.value", "after").build();
+		var result = graph.invoke(input, config.withResume()).orElseThrow();
+		assertEquals("after", result.value("seen").orElseThrow());
+	}
+
+	@Test
 	void startsACompiledChildInsideAnInlineGraphWhenResumingBeforeIt() throws Exception {
 		var child = new StateGraph().addNode("write", node_async(state -> Map.of("written", true)))
 			.addEdge(START, "write").addEdge("write", END).compile();
