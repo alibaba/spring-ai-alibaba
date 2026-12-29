@@ -359,6 +359,24 @@ class KeyStrategyPatternAcceptanceTest {
 		assertEquals(List.of("parent", "written"), result.value("messages.a").orElseThrow());
 	}
 
+	@Test
+	void invocationExactOverrideAlsoAppliesToCheckpointInputs() throws Exception {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		var saver = SaverConfig.builder().register(MemorySaver.builder().build()).build();
+		var graph = new StateGraph(factory)
+			.addNode("read", node_async(state -> Map.of("seen", state.value("messages.a").orElseThrow())))
+			.addEdge(START, "read").addEdge("read", END)
+			.compile(CompileConfig.builder().saverConfig(saver).build());
+		var config = RunnableConfig.builder().threadId("override").build();
+		graph.invoke(Map.of("messages.a", List.of("old")), config);
+		var input = OverAllStateBuilder.builder().withKeyStrategy("messages.a", KeyStrategy.REPLACE)
+			.putData("messages.a", List.of("new")).build();
+		var result = graph.invoke(input, config).orElseThrow();
+		assertEquals(List.of("new"), result.value("seen").orElseThrow());
+		result.updateState(Map.of("messages.a", List.of("last")));
+		assertEquals(List.of("last"), result.value("messages.a").orElseThrow());
+	}
+
 	private static StateGraph twoStepGraph(KeyStrategyFactory factory) throws Exception {
 		return new StateGraph(factory).addNode("first", node_async(state -> Map.of("messages.a", List.of("first"))))
 			.addNode("second", node_async(state -> Map.of("messages.a", List.of("second"))))

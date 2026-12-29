@@ -323,8 +323,11 @@ public class CompiledGraph {
 				}
 			}
 			var runner = new GraphRunner(graph, config, path);
-			var inputs = resume
-					? graph.stateCreate(ResumableSubGraphAction.untrackedInputs(graph.compileConfig, state.data())) : state;
+			var inputs = state;
+			if (resume) {
+				var untracked = ResumableSubGraphAction.untrackedInputs(graph.compileConfig, state.data());
+				inputs = graph.stateCreate(untracked, state.keyStrategies(), state.keyStrategyRules());
+			}
 			var result = runner.run(inputs);
 			return CompletableFuture.completedFuture(Map.of(ResumableSubGraphAction.outputKeyToParent(namespace()),
 					result));
@@ -883,7 +886,7 @@ public class CompiledGraph {
 	}
 
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval) {
-		return getInitialState(inputs, config, checkPendingApproval, keyStrategyRules);
+		return getInitialState(inputs, config, checkPendingApproval, keyStrategyMap, keyStrategyRules);
 	}
 
 	// Generated fallbacks must not hide rules provided by an invocation.
@@ -901,8 +904,7 @@ public class CompiledGraph {
 	}
 
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval,
-			List<KeyStrategyRule> rules) {
-		var strategies = strategiesFor(rules);
+			Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules) {
 		return compileConfig.checkpointSaver()
 				.flatMap(saver -> loadCheckpoint(saver, config))
 				.map(cp -> {
@@ -1187,6 +1189,11 @@ public class CompiledGraph {
 	}
 
 	private OverAllState stateCreate(Map<String, Object> inputs) {
+		return stateCreate(inputs, getKeyStrategyMap(), getKeyStrategyRules());
+	}
+
+	private OverAllState stateCreate(Map<String, Object> inputs, Map<String, KeyStrategy> strategies,
+			List<KeyStrategyRule> rules) {
 		// Handle null inputs (resume scenarios)
 		if (inputs == null) {
 			inputs = new HashMap<>();
@@ -1202,8 +1209,8 @@ public class CompiledGraph {
 		// Creates a new OverAllState instance using key strategies from the graph
 		// and provided input data.
 		return OverAllStateBuilder.builder()
-				.withKeyStrategies(getKeyStrategyMap())
-				.withKeyStrategyRules(getKeyStrategyRules())
+				.withKeyStrategies(strategies)
+				.withKeyStrategyRules(rules)
 				.withData(runtimeUntrackedValues(inputs))
 				.withStore(compileConfig.getStore())
 				.build();

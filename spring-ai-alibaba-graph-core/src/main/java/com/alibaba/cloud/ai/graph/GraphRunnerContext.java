@@ -108,6 +108,8 @@ public class GraphRunnerContext {
 
 	private final List<KeyStrategyRule> runtimeRules;
 
+	private final Map<String, KeyStrategy> runtimeStrategies;
+
 	private volatile Checkpoint currentCheckpoint;
 
 	private boolean replayingHistoricalCheckpoint;
@@ -138,14 +140,21 @@ public class GraphRunnerContext {
 		this.compiledGraph = compiledGraph;
 		var graphRules = compiledGraph.getKeyStrategyRules();
 		var initialRules = initialState.keyStrategyRules();
-		if (initialRules.isEmpty() || initialRules.equals(graphRules)) {
+		if (initialRules.isEmpty()) {
 			this.runtimeRules = graphRules;
+		}
+		else if (initialRules.size() >= graphRules.size()
+				&& initialRules.subList(0, graphRules.size()).equals(graphRules)) {
+			// A branch snapshot already contains its enclosing graph's rules.
+			this.runtimeRules = List.copyOf(initialRules);
 		}
 		else {
 			var combined = new ArrayList<>(graphRules);
 			combined.addAll(initialRules);
 			this.runtimeRules = List.copyOf(combined);
 		}
+		this.runtimeStrategies = new HashMap<>(compiledGraph.strategiesFor(runtimeRules));
+		this.runtimeStrategies.putAll(initialState.keyStrategies());
 		if (config.metadata(ChildCheckpoint.KEY).isPresent()) {
 			config = RunnableConfig.builder(config).removeMetadata(ChildCheckpoint.KEY).build();
 		}
@@ -254,8 +263,13 @@ public class GraphRunnerContext {
 		}
 
 		// A child starts from the parent state already materialized by its reducers.
-		this.overallState = stateCreate(isParallelBranch() || isEmbeddedRun()
-				? inputs : compiledGraph.getInitialState(inputs, config, true, runtimeRules), initialState);
+		var values = inputs;
+		if (!isParallelBranch() && !isEmbeddedRun()) {
+			// Keep the original exact-only reduction path for graphs with no matching rules.
+			values = runtimeRules.isEmpty() ? compiledGraph.getInitialState(inputs, config, true)
+					: compiledGraph.getInitialState(inputs, config, true, runtimeStrategies, runtimeRules);
+		}
+		this.overallState = stateCreate(values, initialState);
 		this.currentNodeId = START;
 		this.nextNodeId = null;
 	}
@@ -265,12 +279,8 @@ public class GraphRunnerContext {
 	// This temporary fix is to make sure the message provided by user is always the
 	// last element in the messages list.
 	private OverAllState stateCreate(Map<String, Object> inputs, OverAllState initialState) {
-		var strategies = new HashMap<>(compiledGraph.strategiesFor(runtimeRules));
-		// A strategy that the caller registered on the initial state wins over the one
-		// of the graph.
-		strategies.putAll(initialState.keyStrategies());
 		return OverAllStateBuilder.builder()
-				.withKeyStrategies(strategies)
+				.withKeyStrategies(runtimeStrategies)
 				.withKeyStrategyRules(runtimeRules)
 				.withData(compiledGraph.liveCheckpointValues(inputs))
 				.withStore(initialState.getStore())
@@ -690,7 +700,7 @@ public class GraphRunnerContext {
 	}
 
 	public OverAllState cloneState(Map<String, Object> data) throws Exception {
-		if (runtimeRules == compiledGraph.getKeyStrategyRules()) {
+		if (runtimeRules.isEmpty()) {
 			return compiledGraph.cloneState(data);
 		}
 		return compiledGraph.cloneState(data, overallState);
