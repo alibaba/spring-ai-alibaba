@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.interceptor.toolretry;
 
+import com.alibaba.cloud.ai.graph.agent.AgentTool;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
@@ -92,6 +93,9 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 				// A non-success status is treated as a failure so it can be retried.
 				String result = response.getResult() != null ? response.getResult() : "unknown error";
 				throw new RuntimeException(result);
+			}
+			catch (AgentTool.Interrupted pause) {
+				throw pause;
 			}
 			catch (Exception e) {
 				lastException = e;
