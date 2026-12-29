@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
@@ -29,7 +30,9 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback.FeedbackResult;
 import com.alibaba.cloud.ai.graph.agent.interceptor.toolselection.ToolSelectionInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog;
+import com.alibaba.cloud.ai.graph.agent.tool.DeferredToolCatalog.Descriptor;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,6 +59,30 @@ class DeferredToolCatalogTest {
 
 	@TempDir
 	Path checkpointDirectory;
+
+	@Test
+	void prioritizesAnExactNameWithinTheSearchLimitWithoutLoadingTools() throws Exception {
+		Supplier<ToolCallback> factory = () -> {
+			throw new AssertionError("Search should only read descriptors");
+		};
+		var catalog = DeferredToolCatalog.builder().maxResults(2)
+			.tool("flight_status_archive", "Historical data", factory)
+			.tool("flight_status_backup", "Historical backup", factory)
+			.tool("flight_status", "Current data", factory).build();
+		var search = catalog.discoveryTools("trip").stream()
+			.filter(tool -> tool.getToolDefinition().name().equals(DeferredToolCatalog.SEARCH_TOOL_NAME))
+			.findFirst().orElseThrow();
+		var mapper = new ObjectMapper();
+
+		assertThat(mapper.readValue(search.call("{\"query\":\" flight_status \"}"), Descriptor[].class))
+			.extracting(Descriptor::name).containsExactly("flight_status", "flight_status_archive");
+		assertThat(mapper.readValue(search.call("{\"query\":\"flight_status_archive\"}"), Descriptor[].class))
+			.extracting(Descriptor::name).containsExactly("flight_status_archive");
+		assertThat(mapper.readValue(search.call("{\"query\":\"FLIGHT_STATUS\"}"), Descriptor[].class))
+			.extracting(Descriptor::name).containsExactly("flight_status_archive", "flight_status_backup");
+		assertThat(mapper.readValue(search.call("{\"query\":\"FLIGHT backup\"}"), Descriptor[].class))
+			.extracting(Descriptor::name).containsExactly("flight_status_backup");
+	}
 
 	@Test
 	void searchesDescriptorsAndBindsLoadedToolsForTheNextRequestOnly() throws Exception {
