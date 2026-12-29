@@ -147,11 +147,60 @@ class DefaultTaskRepositoryTest {
 	}
 
 	@Test
+	void directHandoffAllowsAParentToWaitForItsChild() throws Exception {
+		ThreadPoolExecutor pool = DefaultTaskRepository.createDefaultExecutor();
+		pool.setCorePoolSize(1);
+		pool.setMaximumPoolSize(2);
+		DefaultTaskRepository tasks = new DefaultTaskRepository(pool);
+		try {
+			var parent = tasks.putTask("parent", () -> {
+				var child = tasks.putTask("child", () -> "ready");
+				try {
+					return child.waitForCompletion(3000) ? child.getResult() : "timeout";
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+					return "interrupted";
+				}
+			});
+			assertThat(parent.waitForCompletion(5000)).isTrue();
+			assertThat(parent.getResult()).isEqualTo("ready");
+		}
+		finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	void forcedShutdownCancelsQueuedTasksInAnOwnedExecutor() throws Exception {
+		ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
+		DefaultTaskRepository tasks = new DefaultTaskRepository(pool, true);
+		CountDownLatch started = new CountDownLatch(1);
+		try {
+			tasks.putTask("running", () -> block(started));
+			assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+			var queued = tasks.putTask("queued", () -> "not run");
+			var closer = new Thread(() -> {
+				Thread.currentThread().interrupt();
+				tasks.shutdown();
+			});
+			closer.start();
+			closer.join(5000);
+			assertThat(closer.isAlive()).isFalse();
+			assertThat(isCancelled(queued)).isTrue();
+			assertThat(queued.waitForCompletion(100)).isTrue();
+		}
+		finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
 	void defaultPoolBoundsBothWorkersAndPendingTasks() {
 		ThreadPoolExecutor pool = DefaultTaskRepository.createDefaultExecutor();
 		try {
 			assertThat(pool.getMaximumPoolSize()).isPositive().isLessThanOrEqualTo(200);
-			assertThat(pool.getQueue().remainingCapacity()).isEqualTo(1000);
+			assertThat(pool.getQueue().remainingCapacity()).isZero();
 		}
 		finally {
 			pool.shutdownNow();

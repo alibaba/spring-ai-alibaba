@@ -21,7 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -39,25 +39,24 @@ public class DefaultTaskRepository implements TaskRepository {
 
 	private final boolean ownsExecutor;
 
+	private volatile boolean forcedShutdown;
+
 	/**
-	 * Use a bounded pool for background work. If the queue fills up, submission
-	 * fails without displacing an existing task or blocking the caller.
+	 * Use at most 200 workers. As with a cached pool, hand work directly to a worker
+	 * so a child cannot queue behind parents waiting for it. At capacity, reject
+	 * submission without displacing the old task or blocking the caller.
 	 */
 	public DefaultTaskRepository() {
 		this(createDefaultExecutor(), true);
 	}
 
 	static ThreadPoolExecutor createDefaultExecutor() {
-		int threads = Math.min(200, Runtime.getRuntime().availableProcessors() * 4);
-		ThreadPoolExecutor pool = new ThreadPoolExecutor(threads, threads, 60L, TimeUnit.SECONDS,
-				new LinkedBlockingQueue<>(1000), r -> {
-					Thread thread = new Thread(r);
-					thread.setDaemon(true);
-					thread.setName("background-task-" + thread.getId());
-					return thread;
-				});
-		pool.allowCoreThreadTimeOut(true);
-		return pool;
+		return new ThreadPoolExecutor(0, 200, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
+			Thread thread = new Thread(r);
+			thread.setDaemon(true);
+			thread.setName("background-task-" + thread.getId());
+			return thread;
+		});
 	}
 
 	/**
@@ -113,6 +112,10 @@ public class DefaultTaskRepository implements TaskRepository {
 		taskExecutor.execute(worker);
 		BackgroundTask previous = this.backgroundTasks.put(taskId, backgroundTask);
 		cancelIfRunning(previous);
+		// Forced shutdown may have drained the worker between execute() and put().
+		if (this.forcedShutdown) {
+			cancelIfRunning(backgroundTask);
+		}
 		return backgroundTask;
 	}
 
@@ -143,6 +146,13 @@ public class DefaultTaskRepository implements TaskRepository {
 		}
 	}
 
+	private void forceShutdown() {
+		this.forcedShutdown = true;
+		this.executor.shutdownNow();
+		// An owned custom executor may have queued work that will never start.
+		this.backgroundTasks.values().forEach(DefaultTaskRepository::cancelIfRunning);
+	}
+
 	/**
 	 * Shutdown the executor service if this repository owns it.
 	 */
@@ -151,11 +161,11 @@ public class DefaultTaskRepository implements TaskRepository {
 			this.executor.shutdown();
 			try {
 				if (!this.executor.awaitTermination(60, TimeUnit.SECONDS)) {
-					this.executor.shutdownNow();
+					forceShutdown();
 				}
 			}
 			catch (InterruptedException e) {
-				this.executor.shutdownNow();
+				forceShutdown();
 				Thread.currentThread().interrupt();
 			}
 		}
