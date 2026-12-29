@@ -216,7 +216,7 @@ public class CompiledGraph {
 		for (var n : processedData.nodes().elements) {
 			var factory = n.actionFactory();
 			Objects.requireNonNull(factory, format("action factory for node id '%s' is null!", n.id()));
-			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap));
+			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap), keyStrategyRules);
 			nodeFactories.put(n.id(), factory);
 			if (n instanceof SubCompiledGraphNode) {
 				compiledSubgraphs.add(n.id());

@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.agent.agentscope;
 
 import com.alibaba.cloud.ai.graph.GraphResponse;
+import com.alibaba.cloud.ai.graph.KeyStrategyResolver;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -347,7 +348,8 @@ final class AgentScopeRun {
 			}
 			updates.add(message);
 			// A replacing parent graph needs the original history, without rendered instructions.
-			if (!(state.keyStrategies().get("messages") instanceof AppendStrategy)) {
+			var strategy = KeyStrategyResolver.resolve(state.keyStrategies(), state.keyStrategyRules(), "messages");
+			if (!(strategy instanceof AppendStrategy)) {
 				updates.addAll(0, AgentScopeInput.history(state, name));
 			}
 			delta.put("messages", List.copyOf(updates));

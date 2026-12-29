@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.agent.durable;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
@@ -298,6 +299,28 @@ class DurableAgentTest {
 			assertThat(effects).hasValue(1);
 			assertThat(notifications).hasValue(1);
 		}
+	}
+
+	@Test
+	void taskChannelRulesAreValidatedBeforeAdmission() throws Exception {
+		var agent = node((op, data) -> { throw new AssertionError("unexpected admission"); });
+		var saver = FileSystemSaver.builder().targetFolder(directory.resolve("rules")).build();
+		var config = CompileConfig.builder().taskCheckpoints(true)
+			.saverConfig(SaverConfig.builder().register(saver).build()).build();
+		var strategies = KeyStrategy.builder().addSuffixStrategy("Task", KeyStrategy.APPEND);
+		var graph = new StateGraph(strategies.build()).addNode("refund", agent.asNode())
+			.addEdge(StateGraph.START, "refund").addEdge("refund", StateGraph.END);
+		assertThatThrownBy(() -> graph.compile(config)).hasMessageContaining("replace-only");
+
+		var action = agent.asNode().actionFactory().apply(config);
+		var initial = new OverAllState(Map.of("input", "order-42")).registerKeyStrategyRules(strategies.build().rules());
+		var run = RunnableConfig.builder(parent).addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, "task-42").build();
+		assertThatThrownBy(() -> action.apply(initial, run).get(5, TimeUnit.SECONDS))
+			.hasRootCauseMessage("Use a replace-only Durable task channel");
+
+		var exact = strategies.addStrategy("refundTask", KeyStrategy.REPLACE).build();
+		new StateGraph(exact).addNode("refund", agent.asNode())
+			.addEdge(StateGraph.START, "refund").addEdge("refund", StateGraph.END).compile(config);
 	}
 
 	@Test
