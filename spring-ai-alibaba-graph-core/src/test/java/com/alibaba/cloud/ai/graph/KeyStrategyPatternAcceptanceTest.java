@@ -15,6 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.action.AsyncMultiCommandAction;
+import com.alibaba.cloud.ai.graph.action.MultiCommand;
+import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
@@ -32,6 +35,7 @@ import java.util.UUID;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
+import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -336,6 +340,23 @@ class KeyStrategyPatternAcceptanceTest {
 		var explicit = KeyStrategy.builder().addStrategy("messages.a", KeyStrategy.REPLACE).build();
 		var exact = twoStepGraph(explicit).compile(config).invoke(initial, RunnableConfig.builder().build());
 		assertEquals(List.of("second"), exact.orElseThrow().value("messages.a").orElseThrow());
+	}
+
+	@Test
+	void sendInputsReplaceParentValuesButBranchWritesStillUseRules() throws Exception {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		AsyncMultiCommandAction dispatch = (state, config) -> completedFuture(MultiCommand.dispatch(
+				List.of(new Send("worker", Map.of("messages.a", List.of("branch")))), Map.of()));
+		var graph = new StateGraph(factory)
+			.addNode("dispatch", dispatch, Map.of("worker", "worker"))
+			.addNode("worker", node_async(state -> Map.of("seen", state.value("messages.a").orElseThrow(),
+					"messages.a", List.of("written"))))
+			.addEdge(START, "dispatch")
+			.addEdge("worker", END)
+			.compile();
+		var result = graph.invoke(Map.of("messages.a", List.of("parent"))).orElseThrow();
+		assertEquals(List.of("branch"), result.value("seen").orElseThrow());
+		assertEquals(List.of("parent", "written"), result.value("messages.a").orElseThrow());
 	}
 
 	private static StateGraph twoStepGraph(KeyStrategyFactory factory) throws Exception {

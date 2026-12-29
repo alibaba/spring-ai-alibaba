@@ -361,7 +361,8 @@ public final class OverAllState implements Serializable {
 	 */
 	public void updateStateWithKeyStrategies(Map<String, Object> partialState, Map<String, KeyStrategy> keyStrategyMap) {
 		partialState.keySet().forEach(key -> {
-			KeyStrategy strategy = strategyOf(keyStrategyMap, this.keyStrategyRules, key);
+			// Only use the supplied map. Send uses an empty map for task-local overrides.
+			KeyStrategy strategy = keyStrategyMap != null ? keyStrategyMap.get(key) : null;
 			// If no specific strategy is found, use the default REPLACE strategy
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
