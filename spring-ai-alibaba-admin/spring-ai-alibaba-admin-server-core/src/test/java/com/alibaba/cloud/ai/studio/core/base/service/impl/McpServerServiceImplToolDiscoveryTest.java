@@ -135,9 +135,10 @@ class McpServerServiceImplToolDiscoveryTest {
 		try {
 			service.populateToolsConcurrently(entities, details, new RequestContext(), 1);
 			assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
-			// Drain the single worker thread so its finally block has finished before asserting close count
-			tightPool.submit(() -> {
-			}).get(2, TimeUnit.SECONDS);
+			// A cancelled task can still occupy the only queue slot. Wait for cleanup
+			// without submitting another task to the saturated executor.
+			tightPool.shutdown();
+			assertThat(tightPool.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
 			verify(slowClient, times(1)).close();
 			for (McpServerDetail detail : details) {
 				assertThat(detail.getTools()).isNotNull().isEmpty();
