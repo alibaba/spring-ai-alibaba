@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.agent.tools;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.extension.interceptor.SubAgentInterceptor;
+import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallbackAdapter;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tools.task.DefaultTaskRepository;
 import com.alibaba.cloud.ai.graph.agent.tools.task.TaskTool;
@@ -125,11 +126,12 @@ class TaskShellSessionReleaseTest {
 	}
 
 	/**
-	 * With sync tools wrapped as async and the tool executor saturated, the task's shell
-	 * call is still queued when it times out and the task ends: the thread has no session
-	 * and no start in flight yet, so the release finds nothing to stop. When the executor
-	 * gets to the call afterwards, it must fail instead of starting a shell for the
-	 * discarded thread, which nothing would stop.
+	 * With an async shell tool and its executor saturated, the task's shell call is still
+	 * queued when it times out and the task ends: the thread has no session and no start
+	 * in flight yet, so the release finds nothing to stop. The tool node skips a queued
+	 * call only for a sync tool it wrapped itself, so the executor still gets to this call
+	 * afterwards. It must fail instead of starting a shell for the discarded thread, which
+	 * nothing would stop.
 	 */
 	@Test
 	@Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -146,11 +148,8 @@ class TaskShellSessionReleaseTest {
 			ReactAgent subAgent = ReactAgent.builder()
 				.name("worker")
 				.model(chatModel)
-				.tools(recordingShell(lateCall))
+				.tools(new AsyncToolCallbackAdapter(recordingShell(lateCall), toolExecutor, Duration.ofMillis(200)))
 				.saver(new MemorySaver())
-				.executor(toolExecutor)
-				.wrapSyncToolsAsAsync(true)
-				.toolExecutionTimeout(Duration.ofMillis(200))
 				.build();
 			TaskTool taskTool = new TaskTool(Map.of("Worker", subAgent), new DefaultTaskRepository());
 			long shellsBefore = liveChildProcesses();
