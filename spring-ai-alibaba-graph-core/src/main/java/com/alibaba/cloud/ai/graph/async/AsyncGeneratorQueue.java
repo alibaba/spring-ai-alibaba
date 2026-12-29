@@ -79,6 +79,8 @@ public class AsyncGeneratorQueue {
 		@Override
 		public synchronized Data<E> next() {
 			while (isEnd == null) {
+				// Observe completion before polling so a final enqueue cannot be skipped.
+				boolean finished = producerFinished.get();
 				Data<E> value = queue.poll();
 				if (value != null) {
 					if (value.isDone()) {
@@ -86,7 +88,7 @@ public class AsyncGeneratorQueue {
 					}
 					return value;
 				}
-				if (producerFinished.get()) {
+				if (finished) {
 					Data<E> error = terminalError.getAndSet(null);
 					if (error != null) {
 						return error;

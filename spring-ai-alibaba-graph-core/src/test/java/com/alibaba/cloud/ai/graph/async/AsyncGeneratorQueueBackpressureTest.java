@@ -39,6 +39,32 @@ class AsyncGeneratorQueueBackpressureTest {
 
 	@Test
 	@Timeout(5)
+	void drainsLastItemWhenProducerFinishesDuringEmptyPoll() {
+		AtomicReference<Runnable> producer = new AtomicReference<>();
+		BlockingQueue<AsyncGenerator.Data<String>> queue = new LinkedBlockingQueue<>(1) {
+
+			@Override
+			public AsyncGenerator.Data<String> poll() {
+				AsyncGenerator.Data<String> value = super.poll();
+				Runnable task = producer.getAndSet(null);
+				if (task != null) {
+					task.run();
+				}
+				return value;
+			}
+
+		};
+		AsyncGenerator<String> generator = AsyncGeneratorQueue.of(queue, q -> q.add(AsyncGenerator.Data.of("last")),
+				producer::set);
+
+		AsyncGenerator.Data<String> last = generator.next();
+		assertFalse(last.isDone());
+		assertEquals("last", last.getData().join());
+		assertTrue(generator.next().isDone());
+	}
+
+	@Test
+	@Timeout(5)
 	void boundedQueueDoesNotDropErrorOrDoneSignalUnderSlowConsumer() {
 		BlockingQueue<AsyncGenerator.Data<String>> boundedQueue = new LinkedBlockingQueue<>(1);
 		ExecutorService executor = Executors.newSingleThreadExecutor();
