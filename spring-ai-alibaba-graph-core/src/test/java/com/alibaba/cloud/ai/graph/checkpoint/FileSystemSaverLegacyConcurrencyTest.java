@@ -35,6 +35,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,6 +56,24 @@ class FileSystemSaverLegacyConcurrencyTest {
 
 	@TempDir
 	Path directory;
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void legacyWriteLockUsesTheSameDirectoryAsTheCheckpoint() throws Exception {
+		Path data = Files.createDirectory(directory.resolve("data"));
+		Path child = Files.createDirectory(data.resolve("child"));
+		Path actual = Files.createDirectory(data.resolve("checkpoints"));
+		Path link = Files.createSymbolicLink(directory.resolve("shortcut"), child);
+		Path alias = link.resolve("..").resolve("checkpoints");
+		assertTrue(Files.isSameFile(alias, actual));
+		var saver = FileSystemSaver.builder().targetFolder(alias).managedCheckpoints(false).build();
+		var config = RunnableConfig.builder().threadId("alias").build();
+		var initial = checkpoint("initial");
+		saver.put(config, initial);
+		saver.putIfLatest(config, initial.getId(), checkpoint("next"));
+		assertTrue(Files.exists(actual.resolve("thread-alias.saver")));
+		assertTrue(Files.exists(actual.resolve("thread-alias.saver.write.lock")));
+	}
 
 	private FileSystemSaver newSaver() {
 		return FileSystemSaver.builder()
