@@ -106,6 +106,8 @@ public class GraphRunnerContext {
 
 	private final UUID executionId = UUID.randomUUID();
 
+	private final List<KeyStrategyRule> runtimeRules;
+
 	private volatile Checkpoint currentCheckpoint;
 
 	private boolean replayingHistoricalCheckpoint;
@@ -134,6 +136,16 @@ public class GraphRunnerContext {
 	GraphRunnerContext(OverAllState initialState, RunnableConfig config, CompiledGraph compiledGraph,
 			ParallelBranchPath branchPath, boolean nodeOutputsRequested) throws Exception {
 		this.compiledGraph = compiledGraph;
+		var graphRules = compiledGraph.getKeyStrategyRules();
+		var initialRules = initialState.keyStrategyRules();
+		if (initialRules.isEmpty() || initialRules.equals(graphRules)) {
+			this.runtimeRules = graphRules;
+		}
+		else {
+			var combined = new ArrayList<>(graphRules);
+			combined.addAll(initialRules);
+			this.runtimeRules = List.copyOf(combined);
+		}
 		if (config.metadata(ChildCheckpoint.KEY).isPresent()) {
 			config = RunnableConfig.builder(config).removeMetadata(ChildCheckpoint.KEY).build();
 		}
@@ -243,7 +255,7 @@ public class GraphRunnerContext {
 
 		// A child starts from the parent state already materialized by its reducers.
 		this.overallState = stateCreate(isParallelBranch() || isEmbeddedRun()
-				? inputs : compiledGraph.getInitialState(inputs, config, true), initialState);
+				? inputs : compiledGraph.getInitialState(inputs, config, true, runtimeRules), initialState);
 		this.currentNodeId = START;
 		this.nextNodeId = null;
 	}
@@ -253,22 +265,16 @@ public class GraphRunnerContext {
 	// This temporary fix is to make sure the message provided by user is always the
 	// last element in the messages list.
 	private OverAllState stateCreate(Map<String, Object> inputs, OverAllState initialState) {
-		var strategies = new HashMap<>(compiledGraph.getKeyStrategyMap());
+		var strategies = new HashMap<>(compiledGraph.strategiesFor(runtimeRules));
 		// A strategy that the caller registered on the initial state wins over the one
 		// of the graph.
 		strategies.putAll(initialState.keyStrategies());
-		var builder = OverAllStateBuilder.builder()
+		return OverAllStateBuilder.builder()
 				.withKeyStrategies(strategies)
-				.withKeyStrategyRules(compiledGraph.getKeyStrategyRules())
+				.withKeyStrategyRules(runtimeRules)
 				.withData(compiledGraph.liveCheckpointValues(inputs))
-				.withStore(initialState.getStore());
-		for (String key : compiledGraph.compileConfig.untrackedCheckpointKeys()) {
-			if (!initialState.containStrategy(key)) {
-				builder.withKeyStrategy(key, KeyStrategyResolver.resolve(compiledGraph.getKeyStrategyMap(),
-						compiledGraph.getKeyStrategyRules(), key));
-			}
-		}
-		return builder.build();
+				.withStore(initialState.getStore())
+				.build();
 	}
 
 	// Helper methods
@@ -649,7 +655,7 @@ public class GraphRunnerContext {
 
 	public NodeOutput buildOutput(String nodeId, Optional<Checkpoint> checkpoint) throws Exception {
 		if (checkpoint.isPresent() && config.streamMode() == CompiledGraph.StreamMode.SNAPSHOTS) {
-			return StateSnapshot.of(getKeyStrategyMap(), checkpoint.get(), config,
+			return StateSnapshot.of(overallState, checkpoint.get(), config,
 					compiledGraph.stateGraph.getStateSerializer().stateFactory());
 		}
 		return buildNodeOutput(nodeId);
@@ -684,7 +690,10 @@ public class GraphRunnerContext {
 	}
 
 	public OverAllState cloneState(Map<String, Object> data) throws Exception {
-		return compiledGraph.cloneState(data);
+		if (runtimeRules == compiledGraph.getKeyStrategyRules()) {
+			return compiledGraph.cloneState(data);
+		}
+		return compiledGraph.cloneState(data, overallState);
 	}
 
 	private OverAllState nodeOutputState() throws Exception {
@@ -859,7 +868,7 @@ public class GraphRunnerContext {
 	public NodeOutput buildOutput(String nodeId, Map<String, Object> updateStates, Optional<Checkpoint> checkpoint, boolean streaming)
 			throws Exception {
 		if (checkpoint.isPresent() && config.streamMode() == CompiledGraph.StreamMode.SNAPSHOTS) {
-			return StateSnapshot.of(getKeyStrategyMap(), checkpoint.get(), config,
+			return StateSnapshot.of(overallState, checkpoint.get(), config,
 					compiledGraph.stateGraph.getStateSerializer().stateFactory());
 		}
 		return buildNodeOutput(nodeId, updateStates, streaming);

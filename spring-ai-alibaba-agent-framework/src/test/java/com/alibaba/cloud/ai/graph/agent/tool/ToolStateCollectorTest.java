@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -47,6 +48,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @DisplayName("ToolStateCollector Tests")
 class ToolStateCollectorTest {
+
+	@Test
+	void resolvesPatternStrategiesForConcurrentUpdates() {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		var collector = new ToolStateCollector(2, factory.apply(), factory.rules());
+		collector.createToolUpdateMap(0).put("messages.a", List.of("first"));
+		collector.createToolUpdateMap(1).put("messages.a", List.of("second"));
+		assertEquals(List.of("first", "second"), collector.mergeAll().get("messages.a"));
+	}
 
 	@Nested
 	@DisplayName("Basic Functionality Tests")

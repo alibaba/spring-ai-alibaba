@@ -69,6 +69,8 @@ final class CheckpointDelta {
 			readers.put(idOf(strategy), strategy);
 		}
 		strategies.values().stream().filter(CheckpointDeltaReducer.class::isInstance).forEach(this::register);
+		rules.stream().map(KeyStrategyRule::strategy).filter(CheckpointDeltaReducer.class::isInstance)
+			.forEach(this::register);
 		readOnlyReducers.forEach(this::register);
 		for (String key : keys) {
 			var id = idOf(KeyStrategyResolver.resolve(strategies, rules, key));

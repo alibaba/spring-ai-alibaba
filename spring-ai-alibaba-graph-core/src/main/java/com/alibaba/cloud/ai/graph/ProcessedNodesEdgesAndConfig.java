@@ -109,12 +109,15 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 		var parallelJoins = new LinkedHashMap<>(stateGraph.parallelJoins);
 		var inlinePaths = new LinkedHashMap<String, List<String>>();
 
+		// Collect descendants separately. Rules are resolved from last to first,
+		// so an enclosing graph must come after all its inline descendants.
+		List<KeyStrategyRule> descendantRules = new ArrayList<>();
 		for (var subgraphNode : subgraphNodes) {
 
 			var sgWorkflow = subgraphNode.subGraph();
 
 			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config);
-			mergeStrategies(keyStrategyMap, keyStrategyRules, processedSubGraph.keyStrategyMap(),
+			mergeStrategies(keyStrategyMap, descendantRules, processedSubGraph.keyStrategyMap(),
 					processedSubGraph.keyStrategyRules());
 
 			StateGraph.Nodes processedSubGraphNodes = processedSubGraph.nodes;
@@ -219,6 +222,7 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 			}
 		}
 
+		keyStrategyRules.addAll(0, descendantRules);
 		return new ProcessedNodesEdgesAndConfig(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap,
 				List.copyOf(keyStrategyRules), Map.copyOf(parallelJoins), Map.copyOf(inlinePaths));
 	}

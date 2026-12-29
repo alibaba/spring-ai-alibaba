@@ -120,6 +120,8 @@ public class CompiledGraph {
 
 	private final List<KeyStrategyRule> keyStrategyRules;
 
+	private final Set<String> untrackedFallbacks = new LinkedHashSet<>();
+
 	private final ProcessedNodesEdgesAndConfig processedData;
 
 	public List<String> inlineGraphPath(String nodeId) {
@@ -168,7 +170,12 @@ public class CompiledGraph {
 		var rules = new ArrayList<KeyStrategyRule>(processedData.keyStrategyRules());
 		rules.addAll(stateGraph.getKeyStrategyFactory().rules());
 		this.keyStrategyRules = List.copyOf(rules);
-		compileConfig.untrackedCheckpointKeys().forEach(key -> keyStrategyMap.putIfAbsent(key, KeyStrategy.REPLACE));
+		for (String key : compileConfig.untrackedCheckpointKeys()) {
+			if (!KeyStrategyResolver.contains(keyStrategyMap, keyStrategyRules, key)) {
+				keyStrategyMap.put(key, KeyStrategy.REPLACE);
+				untrackedFallbacks.add(key);
+			}
+		}
 
 		var appendKeys = compileConfig.appendDeltaCheckpointKeys();
 		var deltaKeys = compileConfig.deltaCheckpointKeys();
@@ -876,6 +883,26 @@ public class CompiledGraph {
 	}
 
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval) {
+		return getInitialState(inputs, config, checkPendingApproval, keyStrategyRules);
+	}
+
+	// Generated fallbacks must not hide rules provided by an invocation.
+	Map<String, KeyStrategy> strategiesFor(List<KeyStrategyRule> rules) {
+		if (rules == keyStrategyRules || untrackedFallbacks.isEmpty()) {
+			return keyStrategyMap;
+		}
+		var strategies = new HashMap<>(keyStrategyMap);
+		for (String key : untrackedFallbacks) {
+			if (KeyStrategyResolver.contains(null, rules, key)) {
+				strategies.remove(key, KeyStrategy.REPLACE);
+			}
+		}
+		return strategies;
+	}
+
+	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval,
+			List<KeyStrategyRule> rules) {
+		var strategies = strategiesFor(rules);
 		return compileConfig.checkpointSaver()
 				.flatMap(saver -> loadCheckpoint(saver, config))
 				.map(cp -> {
@@ -883,9 +910,9 @@ public class CompiledGraph {
 						throw new IllegalStateException("The thread has a pending approval. Resume it before starting a new turn.");
 					}
 						return OverAllState.updateState(liveCheckpointValues(restoreCheckpoint(cp).getState()), inputs,
-								keyStrategyMap, keyStrategyRules);
+								strategies, rules);
 				})
-				.orElseGet(() -> OverAllState.updateState(new HashMap<>(), inputs, keyStrategyMap, keyStrategyRules));
+				.orElseGet(() -> OverAllState.updateState(new HashMap<>(), inputs, strategies, rules));
 	}
 
 	/**
@@ -896,7 +923,7 @@ public class CompiledGraph {
 	 */
 	OverAllState cloneState(Map<String, Object> data, OverAllState overAllState)
 			throws IOException, ClassNotFoundException {
-		return new OverAllState(copyState(data), overAllState.keyStrategies(),
+		return new OverAllState(copyState(data), new HashMap<>(overAllState.keyStrategies()),
 				overAllState.keyStrategyRules(), overAllState.getStore());
 	}
 
@@ -907,7 +934,7 @@ public class CompiledGraph {
 	 * @return the over all state
 	 */
 	public OverAllState cloneState(Map<String, Object> data) throws IOException, ClassNotFoundException {
-		return new OverAllState(copyState(data), getKeyStrategyMap(), getKeyStrategyRules());
+		return new OverAllState(copyState(data), new HashMap<>(getKeyStrategyMap()), getKeyStrategyRules(), null);
 	}
 
 	private Map<String, Object> copyState(Map<String, Object> data) throws IOException, ClassNotFoundException {

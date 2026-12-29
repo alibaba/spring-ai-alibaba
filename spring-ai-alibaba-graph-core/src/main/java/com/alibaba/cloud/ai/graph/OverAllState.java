@@ -186,17 +186,6 @@ public final class OverAllState implements Serializable {
 	}
 
 	/**
-	 * Instantiates a new Over all state.
-	 * @param data the data
-	 * @param keyStrategies the key strategies
-	 * @param keyStrategyRules the rules that apply to the matching state keys
-	 */
-	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies,
-			List<KeyStrategyRule> keyStrategyRules) {
-		this(data, keyStrategies, keyStrategyRules, null);
-	}
-
-	/**
 	 * Instantiates a new Over all state with Store.
 	 * @param data the data
 	 * @param keyStrategies the key strategies
@@ -218,7 +207,7 @@ public final class OverAllState implements Serializable {
 			List<KeyStrategyRule> keyStrategyRules, Store store) {
 		this.data = copyData(data);
 		this.keyStrategies = keyStrategies != null ? keyStrategies : new HashMap<>();
-		this.keyStrategyRules = keyStrategyRules != null ? keyStrategyRules : KeyStrategyRule.NONE;
+		this.keyStrategyRules = keyStrategyRules != null ? List.copyOf(keyStrategyRules) : KeyStrategyRule.NONE;
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 		this.store = store;
 	}
@@ -272,9 +261,12 @@ public final class OverAllState implements Serializable {
 		}
 
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
-		input.keySet().stream().filter(key -> strategyOf(keyStrategies, keyStrategyRules, key) != null).forEach(key -> {
-			applyUpdate(data, key, input, strategyOf(keyStrategies, keyStrategyRules, key), false);
-		});
+		for (String key : input.keySet()) {
+			var strategy = strategyOf(keyStrategies, keyStrategyRules, key);
+			if (strategy != null) {
+				applyUpdate(data, key, input, strategy, false);
+			}
+		}
 		return this;
 	}
 	/**
@@ -304,7 +296,7 @@ public final class OverAllState implements Serializable {
 	 * @return the over all state
 	 */
 	public OverAllState registerKeyStrategyRules(List<KeyStrategyRule> keyStrategyRules) {
-		this.keyStrategyRules = keyStrategyRules != null ? keyStrategyRules : KeyStrategyRule.NONE;
+		this.keyStrategyRules = keyStrategyRules != null ? List.copyOf(keyStrategyRules) : KeyStrategyRule.NONE;
 		return this;
 	}
 

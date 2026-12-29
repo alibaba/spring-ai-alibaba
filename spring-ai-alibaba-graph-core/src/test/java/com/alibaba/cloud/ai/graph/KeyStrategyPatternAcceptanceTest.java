@@ -99,7 +99,7 @@ class KeyStrategyPatternAcceptanceTest {
 	@Test
 	void theStateDoesNotSerializeTheRules() throws Exception {
 		var factory = KeyStrategy.builder().addPatternStrategy("messages\\..*", KeyStrategy.APPEND).build();
-		var state = new OverAllState(Map.of("messages.a", List.of("first")), factory.apply(), factory.rules());
+		var state = new OverAllState(Map.of("messages.a", List.of("first")), factory.apply(), factory.rules(), null);
 
 		// The rules hold a lambda, so the state cannot be serialized as a Java object.
 		// The state itself never is: the checkpoint stores the data of the state, and
@@ -288,6 +288,54 @@ class KeyStrategyPatternAcceptanceTest {
 			// The checkpoint holds the data of the state, never the rules of the graph.
 			assertFalse(checkpoint.getState().containsKey("__key_strategy_rules__"));
 		}
+	}
+
+	@Test
+	void untrackedKeysDoNotHideRules() throws Exception {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		var compiled = twoStepGraph(factory)
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("messages.a").build());
+		var state = compiled.invoke(Map.of()).orElseThrow();
+		assertEquals(List.of("first", "second"), state.value("messages.a").orElseThrow());
+	}
+
+	@Test
+	void invocationRetainsTheInitialStatesRules() throws Exception {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		var initial = OverAllStateBuilder.builder().withKeyStrategyRules(factory.rules()).build();
+		var compiled = twoStepGraph(KeyStrategy.builder().build()).compile();
+		var result = compiled.invoke(initial, RunnableConfig.builder().build()).orElseThrow();
+		assertEquals(List.of("first", "second"), result.value("messages.a").orElseThrow());
+		assertTrue(result.containStrategy("messages.a"));
+	}
+
+	@Test
+	void enclosingInlineGraphTakesPrecedenceOverItsOwnChild() throws Exception {
+		var leaf = twoStepGraph(KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build());
+		var middle = new StateGraph("middle",
+				KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.REPLACE).build())
+			.addNode("leaf", leaf).addEdge(START, "leaf").addEdge("leaf", END);
+		var graph = new StateGraph().addNode("middle", middle).addEdge(START, "middle").addEdge("middle", END);
+		var compiled = graph.compile();
+		assertEquals(KeyStrategy.REPLACE,
+				KeyStrategyResolver.resolve(compiled.getKeyStrategyMap(), compiled.getKeyStrategyRules(), "messages.a"));
+	}
+
+	@Test
+	void invocationRuleBeatsAnUntrackedFallbackButNotAnExplicitStrategy() throws Exception {
+		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
+		var initial = OverAllStateBuilder.builder().withKeyStrategyRules(factory.rules()).build();
+		var config = CompileConfig.builder().untrackedCheckpointKeys("messages.a").build();
+		var graph = twoStepGraph(KeyStrategy.builder().build()).compile(config);
+		var result = graph.invoke(initial, RunnableConfig.builder().build()).orElseThrow();
+		assertEquals(List.of("first", "second"), result.value("messages.a").orElseThrow());
+		result.updateState(Map.of("messages.a", List.of("third")));
+		assertEquals(List.of("first", "second", "third"), result.value("messages.a").orElseThrow());
+		assertEquals(List.of("second"), graph.invoke(Map.of()).orElseThrow().value("messages.a").orElseThrow());
+
+		var explicit = KeyStrategy.builder().addStrategy("messages.a", KeyStrategy.REPLACE).build();
+		var exact = twoStepGraph(explicit).compile(config).invoke(initial, RunnableConfig.builder().build());
+		assertEquals(List.of("second"), exact.orElseThrow().value("messages.a").orElseThrow());
 	}
 
 	private static StateGraph twoStepGraph(KeyStrategyFactory factory) throws Exception {
