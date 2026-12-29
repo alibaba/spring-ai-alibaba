@@ -556,8 +556,10 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		try {
 			// Resolve symlinks before ".." so the lock and the checkpoint share a parent.
 			Path checkpointPath = getPath(config).toAbsolutePath();
-			Path lockPath = checkpointPath.getParent().toRealPath()
-					.resolve(checkpointPath.getFileName() + ".write.lock");
+			// Replace the extension so a valid checkpoint filename always leaves room for its lock.
+			String name = checkpointPath.getFileName().toString();
+			String lockName = name.substring(0, name.length() - EXTENSION.length()) + ".wlock";
+			Path lockPath = checkpointPath.getParent().toRealPath().resolve(lockName);
 			stripeLock = LEGACY_WRITE_LOCKS[Math.floorMod(lockPath.hashCode(), LEGACY_WRITE_LOCKS.length)];
 			stripeLock.lock();
 			channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);

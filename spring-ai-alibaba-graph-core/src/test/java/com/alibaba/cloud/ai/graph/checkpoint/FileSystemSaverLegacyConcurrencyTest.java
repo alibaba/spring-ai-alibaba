@@ -38,6 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -72,7 +74,23 @@ class FileSystemSaverLegacyConcurrencyTest {
 		saver.put(config, initial);
 		saver.putIfLatest(config, initial.getId(), checkpoint("next"));
 		assertTrue(Files.exists(actual.resolve("thread-alias.saver")));
-		assertTrue(Files.exists(actual.resolve("thread-alias.saver.write.lock")));
+		assertTrue(Files.exists(actual.resolve("thread-alias.wlock")));
+	}
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void writeLockFitsWhenTheCheckpointNameIsNearTheFileSystemLimit() throws Exception {
+		String id = "a".repeat(232);
+		var config = RunnableConfig.builder().threadId(id).build();
+		var saver = newSaver();
+		var initial = checkpoint("first");
+		saver.put(config, initial);
+		saver.putIfLatest(config, initial.getId(), checkpoint("second"));
+		assertEquals(2, saver.list(config).size());
+		saver.release(config);
+		assertTrue(Files.exists(directory.resolve("thread-" + id + "-v1.saver")));
+		saver.put(config, checkpoint("next"));
+		assertTrue(saver.deleteFile(config));
 	}
 
 	private FileSystemSaver newSaver() {
@@ -141,7 +159,7 @@ class FileSystemSaverLegacyConcurrencyTest {
 			assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
 		}
 
-		assertTrue(Files.exists(directory.resolve("thread-legacy-concurrency.saver.write.lock")));
+		assertTrue(Files.exists(directory.resolve("thread-legacy-concurrency.wlock")));
 	}
 
 	@Test
@@ -154,9 +172,7 @@ class FileSystemSaverLegacyConcurrencyTest {
 		String baseId = initial.getId();
 		assertEquals(1, parentSaver.list(config).size());
 
-		Path checkpointFile = directory.resolve("thread-" + threadId + ".saver").toAbsolutePath().normalize();
-		Path lockPath = checkpointFile.getParent().toRealPath()
-				.resolve(checkpointFile.getFileName() + ".write.lock");
+		Path lockPath = directory.toRealPath().resolve("thread-" + threadId + ".wlock");
 
 		Process firstChild = null;
 		Process staleChild = null;
@@ -169,13 +185,13 @@ class FileSystemSaverLegacyConcurrencyTest {
 
 				waitForFile(ready);
 				assertFalse(firstChild.waitFor(1500, TimeUnit.MILLISECONDS),
-						() -> "child must block on write.lock while parent holds FileLock:\n" + readLog("first-child.log"));
+						() -> "child must block on the write lock while parent holds FileLock:\n" + readLog("first-child.log"));
 				assertFalse(Files.exists(success));
 				assertEquals(1, parentSaver.list(config).size());
 			}
 
 			assertTrue(firstChild.waitFor(20, TimeUnit.SECONDS),
-					() -> "child did not finish after write.lock release:\n" + readLog("first-child.log"));
+					() -> "child did not finish after the write lock release:\n" + readLog("first-child.log"));
 			assertEquals(0, firstChild.exitValue(), () -> readLog("first-child.log"));
 			assertTrue(Files.exists(directory.resolve("first-child-success")));
 			List<Checkpoint> afterAppend = List.copyOf(parentSaver.list(config));
@@ -239,6 +255,8 @@ class FileSystemSaverLegacyConcurrencyTest {
 
 	public static class ChildProcess {
 
+		private static final Logger log = LoggerFactory.getLogger(ChildProcess.class);
+
 		public static void main(String[] args) throws Exception {
 			Path targetFolder = Path.of(args[0]);
 			String expectedId = args[1];
@@ -261,7 +279,7 @@ class FileSystemSaverLegacyConcurrencyTest {
 				saver.putIfLatest(config, expectedId, candidate);
 			}
 			catch (IllegalStateException ex) {
-				System.out.println("guard rejected: " + ex.getMessage());
+				log.info("Guard rejected stale checkpoint: {}", ex.getMessage());
 				System.exit(42);
 				return;
 			}
