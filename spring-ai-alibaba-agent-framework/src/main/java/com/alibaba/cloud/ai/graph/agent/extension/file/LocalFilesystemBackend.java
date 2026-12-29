@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
@@ -32,6 +33,7 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -42,6 +44,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -65,6 +69,7 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 	private static final String EMPTY_CONTENT_WARNING = "System reminder: File exists but has empty contents";
 	private static final int MAX_LINE_LENGTH = 10000;
 	private static final int LINE_NUMBER_WIDTH = 6;
+	private static final Duration RIPGREP_TIMEOUT = Duration.ofSeconds(30);
 
 	private final Path cwd;
 	private final boolean virtualMode;
@@ -108,6 +113,7 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			if (!full.startsWith(cwd)) {
 				throw new IllegalArgumentException("Path:" + full + " outside root directory: " + cwd);
 			}
+			verifyResolvedPathWithinRoot(full);
 			return full;
 		}
 
@@ -116,6 +122,55 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			return path;
 		}
 		return cwd.resolve(path).normalize();
+	}
+
+	private void verifyResolvedPathWithinRoot(Path candidate) {
+		Path realRoot;
+		try {
+			realRoot = realPathWithMissingTail(cwd);
+		}
+		catch (IOException e) {
+			throw new IllegalArgumentException("Root directory is not accessible: " + cwd, e);
+		}
+
+		Path relative = cwd.relativize(candidate);
+		Path current = realRoot;
+		for (Path component : relative) {
+			Path next = current.resolve(component);
+			if (!Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
+				return;
+			}
+			Path realNext;
+			try {
+				realNext = next.toRealPath();
+			}
+			catch (IOException e) {
+				throw new IllegalArgumentException("Path cannot be resolved: " + candidate, e);
+			}
+			if (!realNext.startsWith(realRoot)) {
+				throw new IllegalArgumentException("Path:" + candidate + " outside root directory: " + cwd);
+			}
+			current = realNext;
+		}
+	}
+
+	private static Path realPathWithMissingTail(Path path) throws IOException {
+		Path absolute = path.toAbsolutePath().normalize();
+		Path tail = null;
+		Path cursor = absolute;
+		while (cursor != null && !Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+			Path name = cursor.getFileName();
+			if (name == null) {
+				return absolute;
+			}
+			tail = tail == null ? name : name.resolve(tail);
+			cursor = cursor.getParent();
+		}
+		if (cursor == null) {
+			return absolute;
+		}
+		Path real = cursor.toRealPath();
+		return tail == null ? real : real.resolve(tail).normalize();
 	}
 
 	@Override
@@ -231,6 +286,9 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			if (!Files.exists(resolvedPath) || !Files.isRegularFile(resolvedPath, LinkOption.NOFOLLOW_LINKS)) {
 				return "Error: File '" + filePath + "' not found";
 			}
+			if (Files.size(resolvedPath) > maxFileSizeBytes) {
+				return fileTooLargeMessage(filePath);
+			}
 
 			String content = new String(Files.readAllBytes(resolvedPath), StandardCharsets.UTF_8);
 
@@ -297,6 +355,9 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 
 			if (!Files.exists(resolvedPath) || !Files.isRegularFile(resolvedPath, LinkOption.NOFOLLOW_LINKS)) {
 				return new EditResult(null, 0, "Error: File '" + filePath + "' not found", null);
+			}
+			if (Files.size(resolvedPath) > maxFileSizeBytes) {
+				return new EditResult(null, 0, fileTooLargeMessage(filePath), null);
 			}
 
 			String content = new String(Files.readAllBytes(resolvedPath), StandardCharsets.UTF_8);
@@ -466,63 +527,160 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 		cmd.add("--");
 		cmd.add(pattern);
 		cmd.add(baseFull.toString());
+		return executeRipgrepCommand(cmd, RIPGREP_TIMEOUT);
+	}
 
+	// Package-private so tests can exercise process handling without depending on an installed rg binary.
+	Map<String, List<LineMatch>> executeRipgrepCommand(List<String> command, Duration timeout) {
+		Process process = null;
 		try {
-			ProcessBuilder pb = new ProcessBuilder(cmd);
-			Process process = pb.start();
+			ProcessBuilder pb = new ProcessBuilder(command);
+			process = pb.start();
 
 			Map<String, List<LineMatch>> results = new HashMap<>();
 			ObjectMapper mapper = new ObjectMapper();
+			AtomicReference<Exception> readFailure = new AtomicReference<>();
+			Process runningProcess = process;
 
-			try (BufferedReader reader = new BufferedReader(
-					new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-				String line;
-				while ((line = reader.readLine()) != null) {
-					try {
-						JsonNode data = mapper.readTree(line);
-						if (!"match".equals(data.path("type").asText())) {
-							continue;
-						}
-						JsonNode pdata = data.path("data");
-						String ftext = pdata.path("path").path("text").asText(null);
-						if (ftext == null) {
-							continue;
-						}
-						Path p = Paths.get(ftext);
-						String virt;
-						if (virtualMode) {
-							try {
-								Path resolved = p.toAbsolutePath().normalize();
-								Path relative = cwd.relativize(resolved);
-								virt = "/" + relative.toString().replace("\\", "/");
-							} catch (Exception e) {
-								continue;
-							}
-						} else {
-							virt = p.toString();
-						}
-						Integer ln = pdata.path("line_number").asInt(0);
-						if (ln == 0) {
-							continue;
-						}
-						String lt = pdata.path("lines").path("text").asText("");
-						if (lt.endsWith("\n")) {
-							lt = lt.substring(0, lt.length() - 1);
-						}
-						results.computeIfAbsent(virt, k -> new ArrayList<>())
-							.add(new LineMatch(ln, lt));
-					} catch (Exception ignored) {
-						// Skip malformed JSON lines
+			Thread stderrDrainer = new Thread(() -> drainStream(runningProcess.getErrorStream()), "ripgrep-stderr");
+			stderrDrainer.setDaemon(true);
+			stderrDrainer.start();
+
+			Thread stdoutReader = new Thread(() -> {
+				try (BufferedReader reader = new BufferedReader(
+						new InputStreamReader(runningProcess.getInputStream(), StandardCharsets.UTF_8))) {
+					String line;
+					while ((line = reader.readLine()) != null) {
+						parseRipgrepLine(line, mapper, results);
 					}
 				}
+				catch (Exception e) {
+					readFailure.set(e);
+				}
+			}, "ripgrep-stdout");
+			stdoutReader.setDaemon(true);
+			stdoutReader.start();
+
+			long timeoutNanos = Math.max(0L, timeout.toNanos());
+			long deadlineNanos = System.nanoTime() + timeoutNanos;
+			boolean finished = process.waitFor(TimeUnit.NANOSECONDS.toMillis(timeoutNanos), TimeUnit.MILLISECONDS);
+			if (!finished) {
+				abortProcess(process);
+				joinQuietly(stdoutReader, 500L);
+				joinQuietly(stderrDrainer, 500L);
+				return null;
 			}
 
-			process.waitFor();
-			return results;
-		} catch (Exception e) {
+			long remainingNanos = Math.max(0L, deadlineNanos - System.nanoTime());
+			stdoutReader.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+			if (stdoutReader.isAlive()) {
+				abortProcess(process);
+				return null;
+			}
+			stderrDrainer.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(Math.max(0L, deadlineNanos - System.nanoTime()))));
+			return readFailure.get() == null ? results : null;
+		}
+		catch (Exception e) {
+			if (process != null) {
+				abortProcess(process);
+			}
+			if (e instanceof InterruptedException) {
+				Thread.currentThread().interrupt();
+			}
 			// Ripgrep not available or failed, return null to fallback to Java search
 			return null;
 		}
+	}
+
+	private void parseRipgrepLine(String line, ObjectMapper mapper, Map<String, List<LineMatch>> results) {
+		try {
+			JsonNode data = mapper.readTree(line);
+			if (!"match".equals(data.path("type").asText())) {
+				return;
+			}
+			JsonNode pdata = data.path("data");
+			String ftext = pdata.path("path").path("text").asText(null);
+			if (ftext == null) {
+				return;
+			}
+			Path p = Paths.get(ftext);
+			String virt;
+			if (virtualMode) {
+				try {
+					Path resolved = p.toAbsolutePath().normalize();
+					Path relative = cwd.relativize(resolved);
+					virt = "/" + relative.toString().replace("\\", "/");
+				}
+				catch (Exception e) {
+					return;
+				}
+			}
+			else {
+				virt = p.toString();
+			}
+			Integer ln = pdata.path("line_number").asInt(0);
+			if (ln == 0) {
+				return;
+			}
+			String lt = pdata.path("lines").path("text").asText("");
+			if (lt.endsWith("\n")) {
+				lt = lt.substring(0, lt.length() - 1);
+			}
+			results.computeIfAbsent(virt, k -> new ArrayList<>()).add(new LineMatch(ln, lt));
+		}
+		catch (Exception ignored) {
+			// Skip malformed JSON lines
+		}
+	}
+
+	private static void drainStream(InputStream stream) {
+		try (InputStream input = stream) {
+			byte[] buffer = new byte[4096];
+			while (input.read(buffer) != -1) {
+				// Discard stderr so a full pipe cannot block the child process.
+			}
+		}
+		catch (IOException ignored) {
+			// Process was destroyed or pipe closed.
+		}
+	}
+
+	private static void abortProcess(Process process) {
+		process.destroyForcibly();
+		try {
+			process.waitFor(1, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+		try {
+			process.getInputStream().close();
+		}
+		catch (IOException ignored) {
+		}
+		try {
+			process.getErrorStream().close();
+		}
+		catch (IOException ignored) {
+		}
+		try {
+			process.getOutputStream().close();
+		}
+		catch (IOException ignored) {
+		}
+	}
+
+	private static void joinQuietly(Thread thread, long timeoutMillis) {
+		try {
+			thread.join(timeoutMillis);
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private String fileTooLargeMessage(String filePath) {
+		return "Error: File '" + filePath + "' exceeds maximum size of " + maxFileSizeBytes + " bytes";
 	}
 
 	private Map<String, List<LineMatch>> javaSearch(String pattern, Path baseFull, String includeGlob) {
@@ -646,7 +804,7 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
 	}
 
-	private static class LineMatch {
+	static class LineMatch {
 		final int lineNum;
 		final String lineText;
 

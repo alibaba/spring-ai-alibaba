@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.store.StoreItem;
 import com.alibaba.cloud.ai.graph.store.StoreSearchRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.math.BigInteger;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -205,13 +206,35 @@ public abstract class BaseStore implements Store {
 			Map<String, Object> itemValue = item.getValue();
 			for (Map.Entry<String, Object> filter : filters.entrySet()) {
 				Object itemVal = itemValue.get(filter.getKey());
-				if (!Objects.equals(itemVal, filter.getValue())) {
+				if (!matchesFilterValue(itemVal, filter.getValue())) {
 					return false;
 				}
 			}
 		}
 
 		return true;
+	}
+
+	private static boolean matchesFilterValue(Object actual, Object expected) {
+		if (Objects.equals(actual, expected)) {
+			return true;
+		}
+		// JSON stores can read back a Long as an Integer. Keep integral comparisons exact.
+		if (actual instanceof Number a && expected instanceof Number b && a.getClass() != b.getClass()) {
+			BigInteger value = integralValue(a);
+			return value != null && value.equals(integralValue(b));
+		}
+		return false;
+	}
+
+	private static BigInteger integralValue(Number number) {
+		if (number instanceof BigInteger integer) {
+			return integer;
+		}
+		if (number instanceof Byte || number instanceof Short || number instanceof Integer || number instanceof Long) {
+			return BigInteger.valueOf(number.longValue());
+		}
+		return null;
 	}
 
 	/**

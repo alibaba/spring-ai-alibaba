@@ -39,6 +39,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.URL;
@@ -49,8 +50,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.cloud.ai.studio.runtime.enums.ErrorCode.MCP_PARSE_CONFIG_ERROR;
 import static com.alibaba.cloud.ai.studio.runtime.enums.ErrorCode.MCP_PARSE_URL_ERROR;
@@ -65,11 +68,28 @@ import static com.alibaba.cloud.ai.studio.core.utils.LogUtils.SUCCESS;
 @Component
 public class MCPManager {
 
+	private static final Duration DEFAULT_CLIENT_TIMEOUT = Duration.ofSeconds(60);
+
+	private static final Duration DEFAULT_DISCOVERY_TIMEOUT = Duration.ofSeconds(3);
+
 	/** Redis manager for caching operations */
 	private final RedisManager redisManager;
 
+	/** Executor used by single-server {@link #getTools(McpServerEntity)} calls */
+	private final ExecutorService toolTaskExecutor;
+
+	/** Timeout applied to MCP tool discovery calls */
+	private final Duration discoveryTimeout;
+
+	@Autowired
 	public MCPManager(RedisManager redisManager) {
+		this(redisManager, ThreadPoolUtils.TOOL_TASK_EXECUTOR, DEFAULT_DISCOVERY_TIMEOUT);
+	}
+
+	public MCPManager(RedisManager redisManager, ExecutorService toolTaskExecutor, Duration discoveryTimeout) {
 		this.redisManager = redisManager;
+		this.toolTaskExecutor = toolTaskExecutor;
+		this.discoveryTimeout = discoveryTimeout;
 	}
 
 	/**
@@ -78,6 +98,19 @@ public class MCPManager {
 	 * @return Synchronous MCP client instance
 	 */
 	public McpSyncClient getMcpSyncClient(McpServerEntity entity) {
+		return getMcpSyncClient(entity, DEFAULT_CLIENT_TIMEOUT);
+	}
+
+	/**
+	 * Creates a synchronous MCP client with an explicit timeout for connect,
+	 * initialization, and request operations.
+	 * @param entity Server entity containing deployment configuration
+	 * @param timeout Timeout duration for HTTP connect and MCP requests
+	 * @return Synchronous MCP client instance
+	 */
+	public McpSyncClient getMcpSyncClient(McpServerEntity entity, Duration timeout) {
+		Duration effectiveTimeout = (timeout != null && !timeout.isNegative() && !timeout.isZero()) ? timeout
+				: DEFAULT_CLIENT_TIMEOUT;
 		McpServerDeployConfig deployConfig = JsonUtils.fromJson(entity.getDeployConfig(), McpServerDeployConfig.class);
 
 		String remoteEndpoint = deployConfig.getRemoteEndpoint();
@@ -88,14 +121,14 @@ public class MCPManager {
 		LogUtils.error("Client host", host, entity.getServerCode());
 		HttpClient.Builder builder1 = HttpClient.newBuilder()
 			.version(HttpClient.Version.HTTP_1_1)
-			.connectTimeout(Duration.ofSeconds(60));
+			.connectTimeout(effectiveTimeout);
 		McpClientTransport transport = HttpClientSseClientTransport.builder(host)
 			.clientBuilder(builder1)
 			.sseEndpoint(remoteEndpoint)
 			.build();
 		McpClient.SyncSpec builder = McpClient.sync(transport)
-			.requestTimeout(Duration.ofSeconds(60))
-			.initializationTimeout(Duration.ofSeconds(60))
+			.requestTimeout(effectiveTimeout)
+			.initializationTimeout(effectiveTimeout)
 			.capabilities(McpSchema.ClientCapabilities.builder().roots(true).build());
 		return builder.build();
 	}
@@ -108,7 +141,7 @@ public class MCPManager {
 	 */
 	public List<McpTool> getTools(McpServerEntity entity) {
 		long start = System.currentTimeMillis();
-		if (entity == null || !entity.getStatus().equals(McpServerStatusEnum.Normal.getCode())) {
+		if (entity == null || !McpServerStatusEnum.Normal.getCode().equals(entity.getStatus())) {
 			return new ArrayList<>();
 		}
 		String cacheKey = "mcp_tools_cache_" + entity.getServerCode();
@@ -119,57 +152,125 @@ public class MCPManager {
 				return toolList;
 			}
 		}
-		Future<Object> future = ThreadPoolUtils.TOOL_TASK_EXECUTOR.submit(new Callable<Object>() {
-			@Override
-			public Object call() throws Exception {
-				McpSyncClient client = getMcpSyncClient(entity);
-				try {
-					client.initialize();
-					McpSchema.ListToolsResult toolsResult = client.listTools();
-					List<McpSchema.Tool> toolsList = toolsResult.tools();
-					List<McpTool> tools = new ArrayList<>();
-					if (CollectionUtils.isEmpty(toolsList)) {
-						return tools;
-					}
-					toolsList.forEach(e -> {
-						McpTool tool = new McpTool();
-						tool.setName(e.name());
-						tool.setDescription(e.description());
-						McpSchema.JsonSchema jsonSchema = e.inputSchema();
-						InputSchema inputSchema = new InputSchema();
-						inputSchema.setType(jsonSchema.type());
-						inputSchema.setProperties(jsonSchema.properties());
-						inputSchema.setRequired(jsonSchema.required());
-						inputSchema.setAdditionalProperties(jsonSchema.additionalProperties());
-						tool.setInputSchema(inputSchema);
-						tools.add(tool);
-					});
-					LogUtils.error("FromServer GetTool", entity.getServerCode(), System.currentTimeMillis() - start,
-							tools.size());
-					return tools;
-				}
-				catch (Exception ex) {
-					LogUtils.error("getTools error", ex, entity.getServerCode(), entity.getHost());
-				}
-				finally {
-					if (client != null) {
-						client.close();
-					}
-				}
-				return new ArrayList<>();
-			}
-		});
+		AtomicReference<McpSyncClient> clientRef = new AtomicReference<>();
+		Future<List<McpTool>> future = null;
 		try {
-			List<McpTool> result = (List<McpTool>) future.get(3, TimeUnit.SECONDS);
+			future = toolTaskExecutor.submit(new Callable<List<McpTool>>() {
+				@Override
+				public List<McpTool> call() {
+					return fetchToolsFromServer(entity, discoveryTimeout, clientRef, start);
+				}
+			});
+			List<McpTool> result = future.get(discoveryTimeout.toMillis(), TimeUnit.MILLISECONDS);
 			if (result != null && !result.isEmpty() && needCache) {
 				redisManager.put(cacheKey, result, CacheConstants.CACHE_EMPTY_TTL);
 			}
 			LogUtils.error("FromServer Last", entity.getServerCode(), System.currentTimeMillis() - start, result);
-			return result;
+			return result != null ? result : new ArrayList<>();
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			abortDiscovery(future, clientRef);
+			LogUtils.error("toolsGetFuture Interrupted", ex, entity.getServerCode());
+			return new ArrayList<>();
 		}
 		catch (Exception ex) {
+			abortDiscovery(future, clientRef);
 			LogUtils.error("toolsGetFuture Exception", ex, entity.getServerCode());
 			return new ArrayList<>();
+		}
+	}
+
+	/**
+	 * Retrieves available tools directly on the calling thread without submitting a
+	 * nested task to {@link ThreadPoolUtils#TOOL_TASK_EXECUTOR}. Intended for batch
+	 * callers that already fan out across worker threads so they cannot self-deadlock on
+	 * the shared executor.
+	 * @param entity Server entity to query tools from
+	 * @param timeout Timeout duration aligned with the caller's discovery SLA
+	 * @param clientRef Holder populated with the active client so callers can close it on
+	 * abort
+	 * @return List of available tools
+	 */
+	public List<McpTool> getToolsDirect(McpServerEntity entity, Duration timeout,
+			AtomicReference<McpSyncClient> clientRef) {
+		long start = System.currentTimeMillis();
+		if (entity == null || !McpServerStatusEnum.Normal.getCode().equals(entity.getStatus())) {
+			return new ArrayList<>();
+		}
+		String cacheKey = "mcp_tools_cache_" + entity.getServerCode();
+		boolean needCache = !"SSE".equals(entity.getInstallType());
+		if (needCache) {
+			List<McpTool> toolList = redisManager.get(cacheKey);
+			if (toolList != null) {
+				return toolList;
+			}
+		}
+		AtomicReference<McpSyncClient> holder = clientRef != null ? clientRef : new AtomicReference<>();
+		List<McpTool> result = fetchToolsFromServer(entity, timeout, holder, start);
+		if (result != null && !result.isEmpty() && needCache) {
+			redisManager.put(cacheKey, result, CacheConstants.CACHE_EMPTY_TTL);
+		}
+		return result != null ? result : new ArrayList<>();
+	}
+
+	private List<McpTool> fetchToolsFromServer(McpServerEntity entity, Duration timeout,
+			AtomicReference<McpSyncClient> clientRef, long start) {
+		try {
+			McpSyncClient client = getMcpSyncClient(entity, timeout);
+			clientRef.set(client);
+			if (Thread.currentThread().isInterrupted()) {
+				return new ArrayList<>();
+			}
+			client.initialize();
+			McpSchema.ListToolsResult toolsResult = client.listTools();
+			List<McpSchema.Tool> toolsList = toolsResult.tools();
+			List<McpTool> tools = new ArrayList<>();
+			if (CollectionUtils.isEmpty(toolsList)) {
+				return tools;
+			}
+			toolsList.forEach(e -> {
+				McpTool tool = new McpTool();
+				tool.setName(e.name());
+				tool.setDescription(e.description());
+				McpSchema.JsonSchema jsonSchema = e.inputSchema();
+				InputSchema inputSchema = new InputSchema();
+				inputSchema.setType(jsonSchema.type());
+				inputSchema.setProperties(jsonSchema.properties());
+				inputSchema.setRequired(jsonSchema.required());
+				inputSchema.setAdditionalProperties(jsonSchema.additionalProperties());
+				tool.setInputSchema(inputSchema);
+				tools.add(tool);
+			});
+			LogUtils.error("FromServer GetTool", entity.getServerCode(), System.currentTimeMillis() - start,
+					tools.size());
+			return tools;
+		}
+		catch (Exception ex) {
+			LogUtils.error("getTools error", ex, entity.getServerCode(), entity.getHost());
+		}
+		finally {
+			closeClientQuietly(clientRef.getAndSet(null));
+		}
+		return new ArrayList<>();
+	}
+
+	private void abortDiscovery(Future<?> future, AtomicReference<McpSyncClient> clientRef) {
+		if (future != null) {
+			future.cancel(true);
+		}
+		closeClientQuietly(clientRef.getAndSet(null));
+	}
+
+	public static void closeClientQuietly(McpSyncClient client) {
+		if (client == null) {
+			return;
+		}
+		try {
+			client.close();
+		}
+		catch (Exception ex) {
+			log.debug("Failed to close MCP sync client quietly", ex);
 		}
 	}
 

@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallback;
+import com.alibaba.cloud.ai.graph.agent.tool.AsyncToolCallbackAdapter;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tool.StateAwareToolCallback;
@@ -44,6 +45,7 @@ import org.springframework.ai.tool.execution.DefaultToolExecutionExceptionProces
 import org.springframework.ai.tool.resolution.ToolCallbackResolver;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -801,6 +803,34 @@ class AgentToolNodeIntegrationTest {
 	@Nested
 	@DisplayName("Async Tool Execution Tests")
 	class AsyncToolExecutionIntegrationTests {
+
+		@ParameterizedTest
+		@CsvSource({ "true,0", "false,1" })
+		void timeoutSkipsQueuedCallsOnlyForAutomaticallyWrappedTools(boolean autoWrap, int expectedCalls)
+				throws Exception {
+			var queue = new ArrayDeque<Runnable>();
+			var calls = new AtomicInteger();
+			var timeout = Duration.ofMillis(20);
+			var sync = createSimpleTool("count", args -> Integer.toString(calls.incrementAndGet()));
+			ToolCallback tool = autoWrap ? sync : new AsyncToolCallbackAdapter(sync, queue::add, timeout);
+			var node = baseBuilder.toolCallbacks(List.of(tool))
+				.parallelToolExecution(false)
+				.wrapSyncToolsAsAsync(true)
+				.toolExecutionTimeout(timeout)
+				.build();
+			var config = RunnableConfig.builder()
+				.addParallelNodeExecutor(RunnableConfig.AGENT_TOOL_NAME, queue::add)
+				.build();
+			var state = createStateWithMessages(createAssistantMessageWithToolCalls(createToolCall("1", "count", "{}")));
+
+			var response = (ToolResponseMessage) node.apply(state, config).get("messages");
+
+			assertTrue(response.getResponses().get(0).responseData().contains("timed out"));
+			assertEquals(0, calls.get());
+			assertEquals(1, queue.size());
+			queue.remove().run();
+			assertEquals(expectedCalls, calls.get());
+		}
 
 		@Test
 		@DisplayName("should execute async tool successfully")

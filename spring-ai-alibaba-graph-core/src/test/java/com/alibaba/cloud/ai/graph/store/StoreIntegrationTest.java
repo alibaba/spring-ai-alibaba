@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.store.stores.MemoryStore;
 import com.alibaba.cloud.ai.graph.store.stores.MongoStore;
 import com.alibaba.cloud.ai.graph.store.stores.RedisStore;
 
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 /**
  * Integration tests for all Store implementations.
@@ -43,6 +45,40 @@ public class StoreIntegrationTest {
 
 	@TempDir
 	Path tempDir;
+
+	@Test
+	void integralFiltersSurviveStoreRoundTrips() {
+		List<Store> stores = List.of(new MemoryStore(), new FileSystemStore(tempDir), createDatabaseStore(),
+				new RedisStore(), new MongoStore());
+		var namespace = List.of("tasks");
+		var request = StoreSearchRequest.builder().namespace(namespace).filter(Map.of("owner", 42L)).build();
+		assertAll(stores.stream().map(store -> () -> {
+			store.putItem(StoreItem.of(namespace, "match", Map.of("owner", 42L)));
+			store.putItem(StoreItem.of(namespace, "text", Map.of("owner", "42")));
+			store.putItem(StoreItem.of(namespace, "floating", Map.of("owner", 42.0)));
+			store.putItem(StoreItem.of(namespace, "other", Map.of("owner", 43)));
+			var result = store.searchItems(request);
+			assertThat(result.getItems()).as(store.getClass().getSimpleName()).extracting(StoreItem::getKey)
+				.containsExactly("match");
+			assertThat(result.getTotalCount()).isEqualTo(1);
+		}));
+	}
+
+	@Test
+	void integralFiltersDoNotTruncateOrRoundLargeIds() {
+		var store = new MemoryStore();
+		var namespace = List.of("tasks");
+		long id = 1L << 53;
+		var expected = BigInteger.valueOf(id);
+		store.putItem(StoreItem.of(namespace, "match", Map.of("owner", id)));
+		store.putItem(StoreItem.of(namespace, "adjacent", Map.of("owner", id + 1)));
+		store.putItem(StoreItem.of(namespace, "overflow", Map.of("owner", expected.setBit(64))));
+
+		var request = StoreSearchRequest.builder().namespace(namespace).filter(Map.of("owner", expected)).build();
+		assertThat(store.searchItems(request).getItems()).extracting(StoreItem::getKey).containsExactly("match");
+		request.setFilter(Map.of("owner", id));
+		assertThat(store.searchItems(request).getItems()).extracting(StoreItem::getKey).containsExactly("match");
+	}
 
 	@Test
 	void testAllStoreImplementations() {

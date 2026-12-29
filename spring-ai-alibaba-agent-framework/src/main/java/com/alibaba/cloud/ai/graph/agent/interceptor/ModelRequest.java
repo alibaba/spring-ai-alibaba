@@ -39,6 +39,7 @@ public class ModelRequest {
 	private final ToolCallingChatOptions options;
 	private final ModelTarget modelTarget;
 	private final List<String> tools;
+	private final List<ToolCallback> registeredToolCallbacks;
 	private final Set<String> contextSourceTools;
 	private final boolean toolSelectionSpecified;
 	// dynamic tool callbacks for current request.
@@ -51,18 +52,19 @@ public class ModelRequest {
 			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
 			Map<String, Object> context) {
 		this(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions, context, tools != null, null,
-				Set.of());
+				List.of(), Set.of());
 	}
 
 	private ModelRequest(SystemMessage systemMessage, List<Message> messages, ToolCallingChatOptions options,
 			List<String> tools, List<ToolCallback> dynamicToolCallbacks, Map<String, String> toolDescriptions,
 			Map<String, Object> context, boolean toolSelectionSpecified, ModelTarget modelTarget,
-			Set<String> contextSourceTools) {
+			List<ToolCallback> registeredToolCallbacks, Set<String> contextSourceTools) {
 		this.systemMessage = systemMessage;
 		this.messages = messages;
 		this.options = options;
 		this.modelTarget = modelTarget;
 		this.tools = tools != null ? tools : List.of();
+		this.registeredToolCallbacks = registeredToolCallbacks;
 		this.contextSourceTools = contextSourceTools;
 		this.toolSelectionSpecified = toolSelectionSpecified;
 		this.dynamicToolCallbacks = dynamicToolCallbacks;
@@ -81,6 +83,7 @@ public class ModelRequest {
 				.options(request.options)
 				.modelTarget(request.modelTarget)
 				.availableTools(request.tools)
+				.registeredToolCallbacks(request.registeredToolCallbacks)
 				.contextSourceTools(request.contextSourceTools)
 				.dynamicToolCallbacks(request.dynamicToolCallbacks)
 				.toolDescriptions(request.toolDescriptions)
@@ -113,6 +116,11 @@ public class ModelRequest {
 		return toolSelectionSpecified;
 	}
 
+	/** Registered callbacks for tool selection when the model has no tool-calling options. */
+	public List<ToolCallback> getRegisteredToolCallbacks() {
+		return registeredToolCallbacks;
+	}
+
 	/** Registered context sources, subject to the current tool selection. */
 	public Set<String> getContextSourceTools() {
 		return contextSourceTools;
@@ -136,6 +144,7 @@ public class ModelRequest {
 		private ToolCallingChatOptions options;
 		private ModelTarget modelTarget;
 		private List<String> tools = List.of();
+		private List<ToolCallback> registeredToolCallbacks = List.of();
 		private Set<String> contextSourceTools = Set.of();
 		private boolean toolSelectionSpecified;
 		private List<ToolCallback> dynamicToolCallbacks = List.of();
@@ -184,6 +193,11 @@ public class ModelRequest {
 			return this;
 		}
 
+		public Builder registeredToolCallbacks(List<ToolCallback> registeredToolCallbacks) {
+			this.registeredToolCallbacks = List.copyOf(registeredToolCallbacks);
+			return this;
+		}
+
 		public Builder contextSourceTools(Set<String> contextSourceTools) {
 			this.contextSourceTools = Set.copyOf(contextSourceTools);
 			return this;
@@ -212,7 +226,7 @@ public class ModelRequest {
 
 		public ModelRequest build() {
 			return new ModelRequest(systemMessage, messages, options, tools, dynamicToolCallbacks, toolDescriptions,
-					context, toolSelectionSpecified, modelTarget, contextSourceTools);
+					context, toolSelectionSpecified, modelTarget, registeredToolCallbacks, contextSourceTools);
 		}
 	}
 }

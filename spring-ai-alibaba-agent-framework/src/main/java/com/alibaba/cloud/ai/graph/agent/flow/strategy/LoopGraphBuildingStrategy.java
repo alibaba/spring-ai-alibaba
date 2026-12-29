@@ -84,20 +84,10 @@ public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy
 			this.graph.addNode(subAgent.name(), subAgent.getGraph());
 		}
 
-		// Connect beforeModel hooks in the loop (execute before EVERY iteration)
-		String loopEntryNode = connectIterationHooks(subAgent.name());
-
-		// Connect afterModel hooks in the loop (execute after EVERY iteration)
-		String afterSubAgentNode;
-		if (!this.afterModelHooks.isEmpty()) {
-			afterSubAgentNode = connectAfterModelHookEdges(this.graph, subAgent.name(), this.afterModelHooks);
-		}
-		else {
-			afterSubAgentNode = subAgent.name();
-		}
-
-		// Connect back to loop dispatch for next iteration
-		this.graph.addEdge(afterSubAgentNode, loopStrategy.loopDispatchNodeName());
+		String loopEntryNode = connectIterationHooks(this.beforeModelHooks, ".beforeModel", subAgent.name());
+		String afterSubAgentNode = connectIterationHooks(this.afterModelHooks, ".afterModel",
+				loopStrategy.loopDispatchNodeName());
+		this.graph.addEdge(subAgent.name(), afterSubAgentNode);
 
 		// Add conditional edges for loop control
 		this.graph.addConditionalEdges(loopStrategy.loopDispatchNodeName(), edge_async(state -> {
@@ -107,13 +97,13 @@ public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy
 	}
 
 	@Override
-	void addBeforeModelHookNode(Hook hook, AsyncNodeActionWithConfig action) throws GraphStateException {
+	void addModelHookNode(Hook hook, String suffix, AsyncNodeActionWithConfig action) throws GraphStateException {
 		if (!hook.canJumpTo().contains(end)) {
-			super.addBeforeModelHookNode(hook, action);
+			super.addModelHookNode(hook, suffix, action);
 			return;
 		}
 		// An edge sees merged state. Only a jump written by this hook can end the loop.
-		super.addBeforeModelHookNode(hook, (state, config) -> action.apply(state, config).thenApply(update -> {
+		super.addModelHookNode(hook, suffix, (state, config) -> action.apply(state, config).thenApply(update -> {
 			if (update.containsKey("jump_to") || !hasEndJump(state)) {
 				return update;
 			}
@@ -123,10 +113,10 @@ public class LoopGraphBuildingStrategy extends AbstractFlowGraphBuildingStrategy
 		}));
 	}
 
-	private String connectIterationHooks(String next) throws GraphStateException {
-		for (int i = this.beforeModelHooks.size() - 1; i >= 0; i--) {
-			Hook hook = this.beforeModelHooks.get(i);
-			String name = Hook.getFullHookName(hook) + ".beforeModel";
+	private String connectIterationHooks(List<Hook> hooks, String suffix, String next) throws GraphStateException {
+		for (int i = hooks.size() - 1; i >= 0; i--) {
+			Hook hook = hooks.get(i);
+			String name = Hook.getFullHookName(hook) + suffix;
 			if (hook.canJumpTo().contains(end)) {
 				this.graph.addConditionalEdges(name, AsyncCommandAction.node_async((state, config) -> {
 					if (hasEndJump(state)) {
