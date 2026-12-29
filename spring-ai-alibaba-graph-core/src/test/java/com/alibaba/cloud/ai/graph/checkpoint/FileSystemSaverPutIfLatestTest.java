@@ -24,6 +24,8 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -116,6 +118,73 @@ class FileSystemSaverPutIfLatestTest {
 		saver.putIfLatest(config, base, checkpoint("next-turn"));
 
 		assertEquals(List.of("next-turn", "initial"), labels(saver, config));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestAppendsWithSelectedConfig(boolean managed) throws Exception {
+		FileSystemSaver saver = newSaver(managed);
+		RunnableConfig config = RunnableConfig.builder().threadId("selected-config-" + managed).build();
+
+		Checkpoint initial = checkpoint("A");
+		RunnableConfig selected = saver.put(config, initial);
+		saver.putIfLatest(selected, initial.getId(), checkpoint("C"));
+
+		assertEquals(List.of("C", "A"), labels(saver, config));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestRejectsStaleSelectedConfig(boolean managed) throws Exception {
+		FileSystemSaver a = newSaver(managed);
+		FileSystemSaver b = newSaver(managed);
+		RunnableConfig config = RunnableConfig.builder().threadId("stale-selected-" + managed).build();
+
+		Checkpoint initial = checkpoint("A");
+		RunnableConfig selected = a.put(config, initial);
+		b.put(config, checkpoint("B"));
+
+		assertThrows(IllegalStateException.class, () -> a.putIfLatest(selected, initial.getId(), checkpoint("C")));
+		assertEquals("A", a.get(selected).orElseThrow().getState().get("label"));
+		assertEquals(List.of("B", "A"), labels(a, config));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestNullExpectedInitializesOnlyOnce(boolean managed) throws Exception {
+		FileSystemSaver a = newSaver(managed);
+		FileSystemSaver b = newSaver(managed);
+		RunnableConfig config = RunnableConfig.builder().threadId("empty-initializer-" + managed).build();
+
+		a.putIfLatest(config, null, checkpoint("A"));
+
+		assertThrows(IllegalStateException.class, () -> b.putIfLatest(config, null, checkpoint("B")));
+		assertEquals(List.of("A"), labels(a, config));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestRejectsNonNullExpectedOnEmptyThread(boolean managed) throws Exception {
+		FileSystemSaver saver = newSaver(managed);
+		RunnableConfig config = RunnableConfig.builder().threadId("empty-nonnull-expected-" + managed).build();
+
+		assertThrows(IllegalStateException.class,
+				() -> saver.putIfLatest(config, "missing", checkpoint("A")));
+		assertEquals(List.of(), labels(saver, config));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestAppendsWhenSelectorIsOlderThanExpected(boolean managed) throws Exception {
+		FileSystemSaver saver = newSaver(managed);
+		RunnableConfig config = RunnableConfig.builder().threadId("older-selector-" + managed).build();
+
+		RunnableConfig selectedA = saver.put(config, checkpoint("A"));
+		Checkpoint latestB = checkpoint("B");
+		saver.put(config, latestB);
+		saver.putIfLatest(selectedA, latestB.getId(), checkpoint("C"));
+
+		assertEquals(List.of("C", "B", "A"), labels(saver, config));
 	}
 
 }
