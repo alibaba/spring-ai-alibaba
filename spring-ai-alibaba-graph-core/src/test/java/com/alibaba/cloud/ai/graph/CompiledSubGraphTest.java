@@ -169,6 +169,24 @@ public class CompiledSubGraphTest {
 	}
 
 	@Test
+	void childUntrackedFallbackDoesNotMaskAParentRule() throws Exception {
+		var child = new StateGraph()
+			.addNode("noop", node_async(state -> Map.of()))
+			.addEdge(START, "noop").addEdge("noop", END)
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("trace.a").build());
+		var strategies = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build();
+		var graph = new StateGraph(strategies)
+			.addNode("first", node_async(state -> Map.of("trace.a", List.of("first"))))
+			.addNode("second", node_async(state -> Map.of("trace.a", List.of("second"))))
+			.addNode("read", node_async(state -> Map.of("seen", state.value("trace.a").orElseThrow())))
+			.addNode("child", child)
+			.addEdge(START, "first").addEdge("first", "second").addEdge("second", "read")
+			.addEdge("read", "child").addEdge("child", END).compile();
+		assertEquals(List.of("first", "second"), graph.invoke(Map.of()).orElseThrow().value("seen").orElseThrow());
+		assertEquals(KeyStrategy.REPLACE, child.getKeyStrategyMap().get("trace.a"));
+	}
+
+	@Test
 	void startsACompiledChildInsideAnInlineGraphWhenResumingBeforeIt() throws Exception {
 		var child = new StateGraph().addNode("write", node_async(state -> Map.of("written", true)))
 			.addEdge(START, "write").addEdge("write", END).compile();

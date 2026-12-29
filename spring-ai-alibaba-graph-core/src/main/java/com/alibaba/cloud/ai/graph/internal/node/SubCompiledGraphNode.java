@@ -25,7 +25,6 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.SubGraphNode;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -89,7 +88,7 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 
 	@Override
 	public Map<String, KeyStrategy> keyStrategies() {
-		var strategies = new HashMap<>(subGraph.getKeyStrategyMap());
+		var strategies = subGraph.copyDeclaredKeyStrategies();
 		if (outputKeys != null) {
 			strategies.keySet().retainAll(outputKeys);
 		}

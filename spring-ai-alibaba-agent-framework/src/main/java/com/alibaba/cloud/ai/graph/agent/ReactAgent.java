@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.KeyStrategyFactory;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -1168,7 +1169,12 @@ public class ReactAgent extends BaseAgent {
 
 		@Override
 		public Map<String, KeyStrategy> keyStrategies() {
-			return subGraph.getKeyStrategyMap();
+			return subGraph.copyDeclaredKeyStrategies();
+		}
+
+		@Override
+		public List<KeyStrategyRule> keyStrategyRules() {
+			return subGraph.getKeyStrategyRules();
 		}
 	}
 }

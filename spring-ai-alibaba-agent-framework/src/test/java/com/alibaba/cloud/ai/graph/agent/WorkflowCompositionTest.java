@@ -73,6 +73,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WorkflowCompositionTest {
 
 	@Test
+	void reactAgentForwardsNestedRulesToTheEnclosingGraph() throws Exception {
+		var strategies = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build();
+		var inner = new StateGraph(strategies)
+			.addNode("record", node_async(state -> Map.of("trace.a", List.of("recorded"))))
+			.addEdge(START, "record").addEdge("record", END);
+		var agent = ReactAgent.builder().name("worker").model(new RecordingModel(prompt -> "ok")).build();
+		agent.compiledGraph = new StateGraph().addNode("inner", inner)
+			.addEdge(START, "inner").addEdge("inner", END).compile();
+		var parent = new StateGraph().addNode("worker", agent.asNode(true, false))
+			.addEdge(START, "worker").addEdge("worker", END).compile();
+		assertThat(parent.getKeyStrategyRules()).containsExactlyElementsOf(strategies.rules());
+	}
+
+	@Test
 	void streamsAnAgentWithOnlyWorkflowInputAndLeavesBusinessStateForTheNextNode() throws Exception {
 		var model = new RecordingModel(prompt -> "agent:" + prompt.getUserMessage().getText());
 		var worker = ReactAgent.builder().name("worker").outputKey("answer").model(model).build();

@@ -973,6 +973,19 @@ public class CompiledGraph {
 	}
 
 	/**
+	 * Copy exact registrations for an enclosing graph. Replacement strategies generated
+	 * solely for this graph's untracked keys are local to its checkpoint policy.
+	 * @return a mutable copy that a subgraph adapter can project onto its outputs
+	 */
+	public Map<String, KeyStrategy> copyDeclaredKeyStrategies() {
+		var declared = new HashMap<>(keyStrategyMap);
+		for (String key : untrackedFallbacks) {
+			declared.remove(key, KeyStrategy.REPLACE);
+		}
+		return declared;
+	}
+
+	/**
 	 * The rules that apply a strategy to every state key matching a predicate.
 	 * @return the rules of this graph
 	 */
