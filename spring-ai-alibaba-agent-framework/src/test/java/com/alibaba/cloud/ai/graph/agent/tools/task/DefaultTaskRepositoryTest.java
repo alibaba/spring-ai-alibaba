@@ -18,12 +18,17 @@ package com.alibaba.cloud.ai.graph.agent.tools.task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DefaultTaskRepositoryTest {
 
@@ -99,10 +104,58 @@ class DefaultTaskRepositoryTest {
 		return "finished";
 	}
 
-	private static boolean isCancelled(BackgroundTask task) throws Exception {
-		java.lang.reflect.Field field = BackgroundTask.class.getDeclaredField("future");
-		field.setAccessible(true);
-		return ((java.util.concurrent.CompletableFuture<?>) field.get(task)).isCancelled();
+	private static boolean isCancelled(BackgroundTask task) {
+		return task.getError() instanceof CancellationException;
+	}
+
+	@Test
+	void removingTaskInterruptsItsWorker() throws Exception {
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch interrupted = new CountDownLatch(1);
+		this.repository.putTask("running", () -> {
+			String result = block(started);
+			if (Thread.currentThread().isInterrupted()) {
+				interrupted.countDown();
+			}
+			return result;
+		});
+		assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+		this.repository.removeTask("running");
+		assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+	}
+
+	@Test
+	void rejectedReplacementKeepsTheOldTaskAndRemovalFreesQueueSpace() throws Exception {
+		ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
+		DefaultTaskRepository tasks = new DefaultTaskRepository(pool);
+		CountDownLatch started = new CountDownLatch(1);
+		try {
+			tasks.putTask("running", () -> block(started));
+			assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+			BackgroundTask queued = tasks.putTask("queued", () -> "original");
+			assertThatThrownBy(() -> tasks.putTask("queued", () -> "replacement"))
+				.isInstanceOf(RejectedExecutionException.class);
+			assertThat(tasks.getTask("queued")).isSameAs(queued);
+			assertThat(queued.isCompleted()).isFalse();
+			tasks.removeTask("queued");
+			assertThat(pool.getQueue()).isEmpty();
+			assertThat(isCancelled(queued)).isTrue();
+		}
+		finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	void defaultPoolBoundsBothWorkersAndPendingTasks() {
+		ThreadPoolExecutor pool = DefaultTaskRepository.createDefaultExecutor();
+		try {
+			assertThat(pool.getMaximumPoolSize()).isPositive().isLessThanOrEqualTo(200);
+			assertThat(pool.getQueue().remainingCapacity()).isEqualTo(1000);
+		}
+		finally {
+			pool.shutdownNow();
+		}
 	}
 
 }

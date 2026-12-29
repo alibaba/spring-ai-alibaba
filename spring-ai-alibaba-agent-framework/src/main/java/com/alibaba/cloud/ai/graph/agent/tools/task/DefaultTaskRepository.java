@@ -16,10 +16,13 @@
 package com.alibaba.cloud.ai.graph.agent.tools.task;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -37,15 +40,24 @@ public class DefaultTaskRepository implements TaskRepository {
 	private final boolean ownsExecutor;
 
 	/**
-	 * Create a repository with a default cached thread pool executor.
+	 * Use a bounded pool for background work. If the queue fills up, submission
+	 * fails without displacing an existing task or blocking the caller.
 	 */
 	public DefaultTaskRepository() {
-		this(Executors.newCachedThreadPool(r -> {
-			Thread thread = new Thread(r);
-			thread.setDaemon(true);
-			thread.setName("background-task-" + thread.getId());
-			return thread;
-		}), true);
+		this(createDefaultExecutor(), true);
+	}
+
+	static ThreadPoolExecutor createDefaultExecutor() {
+		int threads = Math.min(200, Runtime.getRuntime().availableProcessors() * 4);
+		ThreadPoolExecutor pool = new ThreadPoolExecutor(threads, threads, 60L, TimeUnit.SECONDS,
+				new LinkedBlockingQueue<>(1000), r -> {
+					Thread thread = new Thread(r);
+					thread.setDaemon(true);
+					thread.setName("background-task-" + thread.getId());
+					return thread;
+				});
+		pool.allowCoreThreadTimeOut(true);
+		return pool;
 	}
 
 	/**
@@ -70,8 +82,35 @@ public class DefaultTaskRepository implements TaskRepository {
 
 	@Override
 	public BackgroundTask putTask(String taskId, Supplier<String> taskExecution) {
-		CompletableFuture<String> future = CompletableFuture.supplyAsync(taskExecution, this.executor);
-		BackgroundTask backgroundTask = new BackgroundTask(taskId, future);
+		Objects.requireNonNull(taskId, "taskId");
+		Objects.requireNonNull(taskExecution, "taskExecution");
+		CompletableFuture<String> future = new CompletableFuture<>();
+		// CompletableFuture cancellation alone cannot interrupt a running supplier.
+		FutureTask<Void> worker = new FutureTask<>(() -> {
+			try {
+				future.complete(taskExecution.get());
+			}
+			catch (Throwable ex) {
+				future.completeExceptionally(ex);
+			}
+		}, null);
+		ExecutorService taskExecutor = this.executor;
+		BackgroundTask backgroundTask = new BackgroundTask(taskId, future) {
+
+			@Override
+			public boolean cancel(boolean mayInterruptIfRunning) {
+				if (!super.cancel(mayInterruptIfRunning)) {
+					return false;
+				}
+				worker.cancel(mayInterruptIfRunning);
+				if (taskExecutor instanceof ThreadPoolExecutor pool) {
+					pool.remove(worker);
+				}
+				return true;
+			}
+
+		};
+		taskExecutor.execute(worker);
 		BackgroundTask previous = this.backgroundTasks.put(taskId, backgroundTask);
 		cancelIfRunning(previous);
 		return backgroundTask;
@@ -84,9 +123,11 @@ public class DefaultTaskRepository implements TaskRepository {
 
 	@Override
 	public void clear() {
-		for (String taskId : this.backgroundTasks.keySet()) {
-			removeTask(taskId);
-		}
+		this.backgroundTasks.forEach((id, task) -> {
+			if (this.backgroundTasks.remove(id, task)) {
+				cancelIfRunning(task);
+			}
+		});
 	}
 
 	/**
