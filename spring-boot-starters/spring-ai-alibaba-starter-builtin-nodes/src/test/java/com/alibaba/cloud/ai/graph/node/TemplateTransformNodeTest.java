@@ -368,6 +368,71 @@ class TemplateTransformNodeTest {
 	}
 
 	@Test
+	void testPrimitiveIntArrayAccess() {
+		OverAllState state = new OverAllState(Map.of("scores", new int[] { 10, 20 }));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("{{scores[0]}}-{{scores[1]}}")
+			.build();
+
+		Map<String, Object> result = node.apply(state);
+
+		assertEquals("10-20", result.get("result"));
+	}
+
+	@Test
+	void testPrimitiveLongArrayAccess() {
+		OverAllState state = new OverAllState(Map.of("ids", new long[] { 100L, 200L }));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("{{ids[0]}},{{ids[1]}}")
+			.build();
+
+		Map<String, Object> result = node.apply(state);
+
+		assertEquals("100,200", result.get("result"));
+	}
+
+	@Test
+	void testReferenceIntegerArrayAccess() {
+		OverAllState state = new OverAllState(Map.of("scores", new Integer[] { 10, 20 }));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("{{scores[0]}}-{{scores[1]}}")
+			.build();
+
+		Map<String, Object> result = node.apply(state);
+
+		assertEquals("10-20", result.get("result"));
+	}
+
+	@Test
+	void testPrimitiveArrayIndexOutOfBounds() {
+		OverAllState state = new OverAllState(Map.of("scores", new int[] { 10, 20 }));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("Score: {{scores[5]}}")
+			.build();
+
+		Map<String, Object> result = node.apply(state);
+
+		assertEquals("Score: {{scores[5]}}", result.get("result"));
+	}
+
+	@Test
+	void testPrimitiveArrayElvisOperator() {
+		OverAllState state = new OverAllState(Map.of("scores", new int[] { 10 }));
+
+		TemplateTransformNode node = TemplateTransformNode.builder()
+			.template("Second: {{scores[1] ?: 0}}")
+			.build();
+
+		Map<String, Object> result = node.apply(state);
+
+		assertEquals("Second: 0", result.get("result"));
+	}
+
+	@Test
 	void testPojoReflectionAccess() {
 		TestUser user = new TestUser("Charlie", "charlie@example.com", 28);
 		OverAllState state = new OverAllState(Map.of("user", user));
