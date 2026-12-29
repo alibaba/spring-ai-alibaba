@@ -46,14 +46,22 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpError;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.cloud.ai.studio.core.base.constants.CacheConstants.CACHE_APP_WORKSPACE_ID_PREFIX;
 import static com.alibaba.cloud.ai.studio.core.base.constants.CacheConstants.CACHE_EMPTY_ID;
@@ -77,9 +85,18 @@ public class McpServerServiceImpl extends ServiceImpl<McpServerMapper, McpServer
 	/** Manager for handling Redis cache operations */
 	private final RedisManager redisManager;
 
+	/** Executor used to fan out per-server tool discovery */
+	private final ExecutorService toolTaskExecutor;
+
+	@Autowired
 	public McpServerServiceImpl(MCPManager mcpManager, RedisManager redisManager) {
+		this(mcpManager, redisManager, TOOL_TASK_EXECUTOR);
+	}
+
+	McpServerServiceImpl(MCPManager mcpManager, RedisManager redisManager, ExecutorService toolTaskExecutor) {
 		this.mcpManager = mcpManager;
 		this.redisManager = redisManager;
+		this.toolTaskExecutor = toolTaskExecutor;
 	}
 
 	/**
@@ -238,35 +255,7 @@ public class McpServerServiceImpl extends ServiceImpl<McpServerMapper, McpServer
 			}
 
 			if (query.getNeedTools()) {
-				CountDownLatch latch = new CountDownLatch(pageResult.getRecords().size());
-				HashMap<String, List<McpTool>> tools = new HashMap<>();
-				for (McpServerEntity entity : pageResult.getRecords()) {
-					TOOL_TASK_EXECUTOR.submit(() -> {
-						try {
-							tools.put(entity.getServerCode(), mcpManager.getTools(entity));
-						}
-						catch (Exception e) {
-							LogUtils.error("get tools error,requestId:{}", context.getWorkspaceId(), e);
-						}
-						finally {
-							latch.countDown();
-						}
-					});
-				}
-				try {
-					latch.await(3, TimeUnit.SECONDS);
-				}
-				catch (InterruptedException e) {
-					throw new RuntimeException(e);
-				}
-				for (McpServerDetail detail : details) {
-					if (tools.get(detail.getServerCode()) == null) {
-						detail.setTools(new ArrayList<>());
-					}
-					else {
-						detail.setTools(tools.get(detail.getServerCode()));
-					}
-				}
+				populateToolsConcurrently(pageResult.getRecords(), details, context, 3);
 			}
 
 		}
@@ -296,39 +285,75 @@ public class McpServerServiceImpl extends ServiceImpl<McpServerMapper, McpServer
 				details.add(mcpServerDTO);
 			}
 			if (query.getNeedTools()) {
-				CountDownLatch latch = new CountDownLatch(McpServerEntities.size());
-				HashMap<String, List<McpTool>> tools = new HashMap<>();
-				for (McpServerEntity entity : McpServerEntities) {
-					TOOL_TASK_EXECUTOR.submit(() -> {
-						try {
-							tools.put(entity.getServerCode(), mcpManager.getTools(entity));
-						}
-						catch (Exception e) {
-							LogUtils.error("get tools error,requestId:{}", context.getWorkspaceId(), e);
-						}
-						finally {
-							latch.countDown();
-						}
-					});
-				}
-				try {
-					latch.await(5, TimeUnit.SECONDS);
-				}
-				catch (InterruptedException e) {
-					throw new RuntimeException(e);
-				}
-				for (McpServerDetail detail : details) {
-					if (tools.get(detail.getServerCode()) == null) {
-						detail.setTools(new ArrayList<>());
-					}
-					else {
-						detail.setTools(tools.get(detail.getServerCode()));
-					}
-				}
+				populateToolsConcurrently(McpServerEntities, details, context, 5);
 			}
 		}
 
 		return details;
+	}
+
+	void populateToolsConcurrently(List<McpServerEntity> entities, List<McpServerDetail> details, RequestContext context,
+			long timeoutSeconds) {
+		CountDownLatch latch = new CountDownLatch(entities.size());
+		Map<String, List<McpTool>> tools = new ConcurrentHashMap<>();
+		List<Future<?>> futures = new ArrayList<>(entities.size());
+		List<AtomicReference<McpSyncClient>> activeClients = new ArrayList<>(entities.size());
+		Duration discoveryTimeout = Duration.ofSeconds(timeoutSeconds);
+
+		for (McpServerEntity entity : entities) {
+			AtomicReference<McpSyncClient> clientRef = new AtomicReference<>();
+			activeClients.add(clientRef);
+			try {
+				futures.add(toolTaskExecutor.submit(() -> {
+					try {
+						List<McpTool> discovered = mcpManager.getToolsDirect(entity, discoveryTimeout, clientRef);
+						if (discovered != null && entity.getServerCode() != null) {
+							tools.put(entity.getServerCode(), discovered);
+						}
+					}
+					catch (Exception e) {
+						LogUtils.error("get tools error,requestId:{}", context != null ? context.getWorkspaceId() : "",
+								e);
+					}
+					finally {
+						latch.countDown();
+					}
+				}));
+			}
+			catch (RejectedExecutionException e) {
+				LogUtils.error("get tools rejected,requestId:{}", context != null ? context.getWorkspaceId() : "", e);
+				latch.countDown();
+			}
+		}
+
+		boolean completed;
+		try {
+			completed = latch.await(timeoutSeconds, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			cancelInFlightDiscovery(futures, activeClients);
+			throw new RuntimeException(e);
+		}
+		if (!completed) {
+			cancelInFlightDiscovery(futures, activeClients);
+		}
+
+		for (McpServerDetail detail : details) {
+			List<McpTool> serverTools = detail.getServerCode() != null ? tools.get(detail.getServerCode()) : null;
+			detail.setTools(serverTools != null ? serverTools : new ArrayList<>());
+		}
+	}
+
+	private void cancelInFlightDiscovery(List<Future<?>> futures, List<AtomicReference<McpSyncClient>> activeClients) {
+		for (Future<?> future : futures) {
+			if (!future.isDone()) {
+				future.cancel(true);
+			}
+		}
+		for (AtomicReference<McpSyncClient> clientRef : activeClients) {
+			MCPManager.closeClientQuietly(clientRef.getAndSet(null));
+		}
 	}
 
 	/**
