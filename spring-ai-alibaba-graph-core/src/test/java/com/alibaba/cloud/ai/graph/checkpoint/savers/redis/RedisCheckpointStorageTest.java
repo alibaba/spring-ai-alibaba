@@ -69,6 +69,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.Redisson;
 import org.redisson.api.NameMapper;
+import org.redisson.api.RMap;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.ByteArrayCodec;
@@ -389,6 +390,52 @@ class RedisCheckpointStorageTest {
 			assertEquals(List.of(winner.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
 		}
 		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void legacyFirstAppendCannotStealAnInProgressPlainReopen() throws Exception {
+		var run = thread("reopen-race");
+		var metaKey = "graph:thread:meta:reopen-race";
+		var meta = client.<String, String>getMap(metaKey);
+		var writer = saver(client, false);
+		writer.put(run, checkpoint("initial"));
+		writer.release(run);
+		var previous = meta.get("thread_id");
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var mapped = new CountDownLatch(1);
+		var finish = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newFixedThreadPool(2);
+		try {
+			var paused = saver(blockCommit(other, keyPrefix + metaKey, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, null, checkpoint("stale")));
+			await(ready);
+			assertTrue(client.getLock("graph:checkpoint:lock:reopen-race").forceUnlock());
+
+			var reopening = saver(blockAfterThreadId(client, metaKey, mapped, finish), false);
+			var winner = checkpoint("winner");
+			var plain = executor.submit(() -> reopening.put(run, winner));
+			await(mapped);
+			var generation = meta.get("thread_id");
+			assertNotEquals(previous, generation);
+			assertEquals("true", meta.get("is_released"));
+			proceed.countDown();
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			var conflict = assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+
+			finish.countDown();
+			assertEquals(winner.getId(), plain.get(15, TimeUnit.SECONDS).checkPointId().orElseThrow());
+			assertEquals(generation, meta.get("thread_id"));
+			assertEquals(List.of(winner.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			proceed.countDown();
+			finish.countDown();
 			executor.shutdownNow();
 			other.shutdown();
 		}
@@ -954,6 +1001,27 @@ class RedisCheckpointStorageTest {
 
 	private static long collectTwice(RedisCheckpointBlobStore blobs) {
 		return blobs.collectGarbage(Duration.ZERO, 100).deleted() + blobs.collectGarbage(Duration.ZERO, 100).deleted();
+	}
+
+	// Stop plain put between publishing the new thread_id and clearing is_released.
+	private static RedissonClient blockAfterThreadId(RedissonClient client, String metaKey, CountDownLatch mapped,
+			CountDownLatch finish) {
+		return (RedissonClient) Proxy.newProxyInstance(RedissonClient.class.getClassLoader(),
+				new Class<?>[] { RedissonClient.class }, (proxy, method, args) -> {
+					Object result = invoke(client, method, args);
+					if (result instanceof RMap<?, ?> map && metaKey.equals(args[0])) {
+						return Proxy.newProxyInstance(RMap.class.getClassLoader(), new Class<?>[] { RMap.class },
+								(ignored, called, supplied) -> {
+									Object value = invoke(map, called, supplied);
+									if (called.getName().equals("put") && "thread_id".equals(supplied[0])) {
+										mapped.countDown();
+										await(finish);
+									}
+									return value;
+								});
+					}
+					return result;
+				});
 	}
 
 	private static RedissonClient blockCommit(RedissonClient client, String key, CountDownLatch ready, CountDownLatch finish) {

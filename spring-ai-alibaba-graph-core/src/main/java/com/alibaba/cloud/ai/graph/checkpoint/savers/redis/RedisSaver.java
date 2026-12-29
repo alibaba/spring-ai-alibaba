@@ -110,7 +110,9 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 				local released = redis.call('HGET', meta, releasedField) == ARGV[8]
 				if (redis.call('GET', KEYS[2]) or '') ~= ARGV[4] then return -1 end
 				if reverse then
-					-- Initialize only if no other writer has opened a generation.
+					-- A plain reopen writes the new id before clearing the release flag.
+					-- Only the lock owner may publish a new generation in that window.
+					if redis.call('HEXISTS', KEYS[5], ARGV[12]) == 0 then return -3 end
 					if id and not released then return -2 end
 					local active, nameField, name = ARGV[9], ARGV[10], ARGV[11]
 					redis.call('HSET', reverse, nameField, name, releasedField, active)
@@ -643,6 +645,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	/**
 	 * {@inheritDoc}
 	 * Legacy mode requires the metadata, history and lease keys to share a Redis slot.
+	 * Initializing a generation also requires the thread lock in that slot.
 	 */
 	@Override
 	public RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint)
@@ -722,7 +725,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 				if (conditional && !lock.isHeldByCurrentThread()) {
 					throw new IllegalStateException("checkpoint append rejected: thread lock lost");
 				}
-				var guard = conditional ? new AppendGuard(threadName, threadId, initialize, snapshot) : null;
+				var guard = conditional ? new AppendGuard(threadName, threadId, initialize ? lock : null, snapshot) : null;
 				commitGuarded(bucket, content, lease, guard);
 			}
 			else if (ttl > 0) {
@@ -747,7 +750,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		}
 	}
 
-	private record AppendGuard(String threadName, String threadId, boolean initialize, byte[] snapshot) {
+	private record AppendGuard(String threadName, String threadId, RLock initializationLock, byte[] snapshot) {
 	}
 
 	// release() changes the mapping without modifying the history. Check both in
@@ -771,11 +774,16 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			args.add(encode(value, guard.threadId()));
 			args.add(encode(field, FIELD_IS_RELEASED));
 			args.add(encode(value, "true"));
-			if (guard.initialize()) {
+			var lock = guard.initializationLock();
+			if (lock != null) {
 				keys.add(rawName(redisson.getMap(THREAD_REVERSE_PREFIX + guard.threadId())).getBytes(UTF_8));
+				String lockName = lock instanceof RedissonObject object ? object.getRawName() : lock.getName();
+				keys.add(lockName.getBytes(UTF_8));
 				args.add(encode(value, "false"));
 				args.add(encode(field, FIELD_THREAD_NAME));
 				args.add(encode(value, guard.threadName()));
+				// RedissonBaseLock.getLockName uses the client id and Java thread id as the hash field.
+				args.add((redisson.getId() + ":" + Thread.currentThread().getId()).getBytes(UTF_8));
 			}
 		}
 		long result = redisson.getScript(ByteArrayCodec.INSTANCE).eval(bucket.getName(), RScript.Mode.READ_WRITE,
@@ -783,6 +791,9 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (result == 0) {
 			throw lease == null ? new IllegalStateException("A durable graph execution is already active")
 					: lease.expired();
+		}
+		if (result == -3) {
+			throw new IllegalStateException("checkpoint append rejected: thread lock lost");
 		}
 		if (result == -2) {
 			throw new IllegalStateException("checkpoint append rejected: thread changed or released during commit");
