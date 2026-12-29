@@ -32,6 +32,7 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata.ToolFeedback.Feedb
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
 import com.alibaba.cloud.ai.graph.agent.context.ModelCapacity;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.toolselection.ToolSelectionInterceptor;
 import com.alibaba.cloud.ai.graph.agent.model.ModelRoutingPolicy;
 import com.alibaba.cloud.ai.graph.agent.model.ModelTarget;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
@@ -265,6 +266,29 @@ class AgentModelRoutingTest {
 
 		assertThatThrownBy(() -> agent.stream("question").blockLast(TIMEOUT)).hasMessageContaining("provider failed");
 		assertThat(calls).hasValue(0);
+	}
+
+	@Test
+	void budgetsRegisteredInputSchemasWhenRoutingFromPlainChatOptions() throws Exception {
+		var large = FunctionToolCallback.builder("large", args -> "done").description("test").inputType(Map.class)
+			.inputSchema("{\"type\":\"object\",\"description\":\"" + "x".repeat(800) + "\"}").build();
+		var compact = FunctionToolCallback.builder("compact", args -> "done").description("test").inputType(Map.class)
+			.inputSchema("{\"type\":\"object\"}").build();
+		var source = new StubModel(ChatOptions.builder().build(), prompt -> answer("default"));
+		var target = new StubModel(ToolCallingChatOptions.builder().build(), prompt -> {
+			var options = (ToolCallingChatOptions) prompt.getOptions();
+			assertThat(options.getToolCallbacks()).extracting(tool -> tool.getToolDefinition())
+				.containsExactly(compact.getToolDefinition());
+			return answer("routed");
+		});
+		var policy = ModelRoutingPolicy.builder("default").route("default", new ModelTarget(source))
+			.route("target", new ModelTarget(target)).selector(request -> "target").build();
+		var selection = ToolSelectionInterceptor.builder().maxToolSchemaTokens(32)
+			.selectionModel(prompt -> answer("{\"tools\":[\"large\",\"compact\"]}")).build();
+		var agent = ReactAgent.builder().name("routing").modelRouting(policy).tools(large, compact)
+			.interceptors(selection).build();
+
+		assertThat(agent.call("choose").getText()).isEqualTo("routed");
 	}
 
 	@Test
