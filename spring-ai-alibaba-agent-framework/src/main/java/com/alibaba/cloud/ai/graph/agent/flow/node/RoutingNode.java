@@ -31,6 +31,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.util.StringUtils;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,6 +40,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.stream.Collectors;
 
 /**
@@ -114,6 +116,9 @@ public class RoutingNode implements MultiCommandAction {
 		RoutingDecision decision;
 		try {
 			decision = getDecisionWithRetry(messagesWithInstruction, DEFAULT_MAX_RETRIES);
+		}
+		catch (CancellationException e) {
+			throw e;
 		}
 		catch (Exception e) {
 			MultiCommand fallbackCommand = createFallbackCommand(state, messages);
@@ -289,6 +294,10 @@ public class RoutingNode implements MultiCommandAction {
 				throw e;
 			}
 			catch (Exception e) {
+				CancellationException cancellation = ExceptionUtils.throwableOfType(e, CancellationException.class);
+				if (cancellation != null) {
+					throw cancellation;
+				}
 				if (attempt == maxRetries) {
 					logger.error("RoutingAgent {} failed on final attempt {}/{}", rootAgent.name(), attempt, maxRetries, e);
 					throw e;
