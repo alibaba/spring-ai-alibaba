@@ -243,14 +243,28 @@ record MongoCheckpointStorage(MongoSaver saver, MongoCheckpointDatabase database
 
 	@Override
 	public RunnableConfig commit(Write write, ReadLease lease) {
-		return commit(write, runLease(lease), true);
+		return commit(write, runLease(lease), true, null);
 	}
 
 	RunnableConfig commitDirect(RunnableConfig config, Checkpoint checkpoint) {
-		return commit(new Write(config, checkpoint, Map.of(), 0), null, false);
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, null);
 	}
 
-	private RunnableConfig commit(Write write, MongoCheckpointBlobStore.ReadLease lease, boolean strict) {
+	RunnableConfig commitDirectIfLatest(RunnableConfig config, MongoSaver.ExpectedLatest expected, Checkpoint checkpoint) {
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, expected);
+	}
+
+	private String latestId(ClientSession session, Document head) {
+		if (head == null || head.getBoolean("released", false)) {
+			return null;
+		}
+		var latest = database.checkpoints.find(session, eq("generation", head.getString("generation")))
+			.sort(descending("sequence")).projection(include("checkpointId")).first();
+		return latest == null ? null : latest.getString("checkpointId");
+	}
+
+	private RunnableConfig commit(Write write, MongoCheckpointBlobStore.ReadLease lease, boolean strict,
+			MongoSaver.ExpectedLatest expected) {
 		long started = System.nanoTime();
 		var prepared = prepare(write);
 		Committed committed = null;
@@ -259,7 +273,12 @@ record MongoCheckpointStorage(MongoSaver saver, MongoCheckpointDatabase database
 				var config = write.config();
 				saver.fence(session, config);
 				var head = importThread(session, threadName(config));
-				var result = publish(session, prepared, head, config.checkPointId().orElse(null), strict);
+				// A transaction retry must check the caller's original base again.
+				if (expected != null) {
+					expected.check(latestId(session, head));
+				}
+				String replacing = expected == null ? config.checkPointId().orElse(null) : null;
+				var result = publish(session, prepared, head, replacing, strict);
 				var reader = pin(session, prepared.refs(), lease);
 				saver.checkpointsNumRetained(config).ifPresent(count -> pruneHistory(session, result.generation(), count));
 				return new Committed(result, reader);
