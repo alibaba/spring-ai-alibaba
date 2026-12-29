@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.file.FileSystemSaver;
+import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.serializer.std.SpringAIStateSerializer;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
@@ -30,6 +31,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.SystemMessage;
 
+import java.io.IOException;
+import java.io.ObjectInput;
+import java.io.ObjectOutput;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -83,6 +87,53 @@ class ParallelTaskResumeTest {
 		restarted.stream(Map.of(), config).blockLast(Duration.ofSeconds(5));
 		assertEquals(taskIds.get(0), taskIds.get(1));
 		assertNotEquals(taskIds.get(1), taskIds.get(2));
+	}
+
+	@Test
+	void keepsCompletedSiblingWhenSavingTerminalWrites() throws Exception {
+		var receipt = new CompletableFuture<Map<String, Object>>();
+		var posts = new AtomicInteger();
+		var calls = new AtomicInteger();
+		var serializer = new StateSerializer(OverAllState::new) {
+			@Override
+			public void writeData(Map<String, Object> data, ObjectOutput out) throws IOException {
+				// Complete the other branch while the failure checkpoint is copying the state.
+				if (data.containsKey("calls")) {
+					receipt.complete(Map.of("receipt", "R1"));
+				}
+				StateGraph.DEFAULT_JACKSON_SERIALIZER.writeData(data, out);
+			}
+
+			@Override
+			public Map<String, Object> readData(ObjectInput in) throws IOException, ClassNotFoundException {
+				return StateGraph.DEFAULT_JACKSON_SERIALIZER.readData(in);
+			}
+		};
+		var definition = new StateGraph(Map::of, serializer)
+				.addNode("post", (state, config) -> {
+					posts.incrementAndGet();
+					return receipt;
+				})
+				.addNode("model", (state, config) -> {
+					if (calls.incrementAndGet() == 1) {
+						throw new DeferredNodeFailure(new IllegalStateException("model failed"), Map.of(), Map.of("calls", 1));
+					}
+					return CompletableFuture.completedFuture(Map.of("reply", "ok"));
+				})
+				.addEdge(START, "post").addEdge(START, "model")
+				.addEdge("post", END).addEdge("model", END);
+		var run = RunnableConfig.builder().threadId("terminal-writes").defaultParallelExecutor(Runnable::run).build();
+		var first = definition.compile(durableFileConfig());
+		var failure = assertThrows(IllegalStateException.class,
+				() -> first.stream(Map.of(), run).blockLast(Duration.ofSeconds(5)));
+		assertEquals("model failed", failure.getMessage());
+
+		var resumed = definition.compile(durableFileConfig()).stream(Map.of(), run.withResume())
+				.blockLast(Duration.ofSeconds(5)).state();
+		assertEquals(1, posts.get());
+		assertEquals(2, calls.get());
+		assertEquals(1, resumed.value("calls").orElseThrow());
+		assertEquals("R1", resumed.value("receipt").orElseThrow());
 	}
 
 	@Test
