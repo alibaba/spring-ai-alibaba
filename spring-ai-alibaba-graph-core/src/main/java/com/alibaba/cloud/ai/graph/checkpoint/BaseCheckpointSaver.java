@@ -75,8 +75,13 @@ public interface BaseCheckpointSaver {
 	 * still {@code expectedCheckpointId}. Implementations that support conditional
 	 * writes must evaluate the condition atomically with the append; the default falls
 	 * back to an unconditional {@link #put} for savers that do not override it.
+	 * Implementations that support conditional writes always append; a checkpoint id
+	 * selector in {@code config} is not treated as a replacement target. For these
+	 * implementations, {@code null} {@code expectedCheckpointId} requires the thread
+	 * to have no active latest checkpoint.
 	 * @param config the thread to append to
-	 * @param expectedCheckpointId the id of the latest checkpoint this append was based on
+	 * @param expectedCheckpointId the id of the latest checkpoint this append was based on,
+	 * or {@code null} to require no active latest checkpoint
 	 * @param checkpoint the checkpoint to append
 	 * @return the config carrying the new checkpoint id
 	 * @throws IllegalStateException if the latest checkpoint no longer matches

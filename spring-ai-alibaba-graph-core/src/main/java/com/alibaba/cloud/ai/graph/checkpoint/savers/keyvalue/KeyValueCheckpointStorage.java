@@ -34,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -307,7 +308,7 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 	}
 
 	public RunnableConfig commitDirect(RunnableConfig config, Checkpoint checkpoint) {
-		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, null);
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, null, false);
 	}
 
 	/**
@@ -316,15 +317,15 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 	 */
 	public RunnableConfig commitDirectIfLatest(RunnableConfig config, String expectedCheckpointId,
 			Checkpoint checkpoint) {
-		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, expectedCheckpointId);
+		return commit(new Write(config, checkpoint, Map.of(), 0), null, false, expectedCheckpointId, true);
 	}
 
 	private RunnableConfig commit(Write write, KeyValueCheckpointBlobStore.ReadLease runLease, boolean strict) {
-		return commit(write, runLease, strict, null);
+		return commit(write, runLease, strict, null, false);
 	}
 
 	private RunnableConfig commit(Write write, KeyValueCheckpointBlobStore.ReadLease runLease, boolean strict,
-			String expectedCheckpointId) {
+			String expectedCheckpointId, boolean conditional) {
 		var prepared = prepare(write);
 		var lease = availableLease(runLease);
 		long started = System.nanoTime();
@@ -335,8 +336,8 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 				saver.fence(tx, config);
 				String thread = saver.threadName(config);
 				var head = importThread(tx, thread);
-				var result = publish(tx, prepared, head, config.checkPointId().orElse(null), strict,
-						expectedCheckpointId);
+				String replacing = conditional ? null : config.checkPointId().orElse(null);
+				var result = publish(tx, prepared, head, replacing, strict, expectedCheckpointId, conditional);
 				pin(tx, prepared.refs(), lease);
 				saver.checkpointsNumRetained(config).ifPresent(count -> pruneHistory(tx, result.generation(), count));
 				return result;
@@ -400,11 +401,11 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 
 	private Registered publish(CheckpointKeyValueDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
 			boolean strict) {
-		return publish(tx, prepared, head, replacing, strict, null);
+		return publish(tx, prepared, head, replacing, strict, null, false);
 	}
 
 	private Registered publish(CheckpointKeyValueDatabase.Txn tx, Prepared prepared, ThreadHead head, String replacing,
-			boolean strict, String expectedCheckpointId) {
+			boolean strict, String expectedCheckpointId, boolean conditional) {
 		var write = prepared.write();
 		var checkpoint = write.checkpoint();
 		String id = checkpoint.getId();
@@ -413,9 +414,9 @@ public record KeyValueCheckpointStorage(Owner saver, CheckpointKeyValueDatabase 
 		long sequence;
 		long revision;
 		if (replacing == null) {
-			if (expectedCheckpointId != null) {
+			if (conditional) {
 				String actualLatest = latestId(tx, head);
-				if (!expectedCheckpointId.equals(actualLatest)) {
+				if (!Objects.equals(expectedCheckpointId, actualLatest)) {
 					throw new IllegalStateException("checkpoint append rejected: expected latest '" + expectedCheckpointId
 							+ "' but current latest is '" + actualLatest + "'");
 				}
