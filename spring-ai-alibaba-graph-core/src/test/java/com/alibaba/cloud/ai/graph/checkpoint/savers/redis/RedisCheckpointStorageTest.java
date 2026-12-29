@@ -65,6 +65,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.Redisson;
 import org.redisson.api.NameMapper;
@@ -219,8 +220,8 @@ class RedisCheckpointStorageTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(booleans = { true, false })
-	void putIfLatestAllowsOnlyOneConcurrentWriter(boolean managed) throws Exception {
+	@CsvSource({ "true, true", "true, false", "false, true", "false, false" })
+	void putIfLatestAllowsOnlyOneConcurrentWriter(boolean managed, boolean empty) throws Exception {
 		var other = newClient();
 		var executor = Executors.newFixedThreadPool(2);
 		try {
@@ -228,8 +229,10 @@ class RedisCheckpointStorageTest {
 			var second = saver(other, managed);
 			var run = thread("race");
 			var initial = checkpoint("initial");
-			first.put(run, initial);
-			var base = initial.getId();
+			if (!empty) {
+				first.put(run, initial);
+			}
+			var base = empty ? null : initial.getId();
 			var ready = new CountDownLatch(2);
 			var a = executor.submit(() -> tryAppend(first, run, base, checkpoint("a"), ready));
 			var b = executor.submit(() -> tryAppend(second, run, base, checkpoint("b"), ready));
@@ -237,7 +240,8 @@ class RedisCheckpointStorageTest {
 			var secondId = b.get(20, TimeUnit.SECONDS);
 			assertTrue((firstId == null) != (secondId == null), "Exactly one append should succeed");
 			var winner = firstId != null ? firstId : secondId;
-			assertEquals(List.of(winner, base), second.list(run).stream().map(Checkpoint::getId).toList());
+			assertEquals(empty ? List.of(winner) : List.of(winner, base),
+					second.list(run).stream().map(Checkpoint::getId).toList());
 		}
 		finally {
 			executor.shutdownNow();
@@ -247,7 +251,7 @@ class RedisCheckpointStorageTest {
 
 	private static String tryAppend(RedisSaver saver, RunnableConfig run, String base, Checkpoint next,
 			CountDownLatch ready) throws Exception {
-		assertEquals(base, saver.get(run).orElseThrow().getId());
+		assertEquals(base, saver.get(run).map(Checkpoint::getId).orElse(null));
 		ready.countDown();
 		await(ready);
 		try {
@@ -315,6 +319,81 @@ class RedisCheckpointStorageTest {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void legacyAppendCannotCommitAfterReleaseBetweenPreflightAndEval(boolean reopen) throws Exception {
+		var run = thread("release-race");
+		var initial = checkpoint("initial");
+		var writer = saver(client, false);
+		writer.put(run, initial);
+		var id = client.getMap("graph:thread:meta:release-race").get("thread_id");
+		var key = "graph:checkpoint:content:" + id;
+		var history = client.<byte[]>getBucket(key, ByteArrayCodec.INSTANCE);
+		var before = history.get();
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var paused = saver(blockCommit(other, keyPrefix + key, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, initial.getId(), checkpoint("stale")));
+			var next = checkpoint("new generation");
+			try {
+				await(ready);
+				assertTrue(client.getLock("graph:checkpoint:lock:release-race").forceUnlock());
+				var tag = writer.release(run);
+				assertEquals(List.of(initial.getId()), tag.checkpoints().stream().map(Checkpoint::getId).toList());
+				if (reopen) {
+					writer.put(run, next);
+				}
+			}
+			finally {
+				proceed.countDown();
+			}
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			var conflict = assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+			assertArrayEquals(before, history.get());
+			assertEquals(reopen ? List.of(next.getId()) : List.of(), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void legacyFirstAppendCannotReplaceAGenerationOpenedBeforeEval() throws Exception {
+		var run = thread("first-race");
+		var writer = saver(client, false);
+		var winner = checkpoint("winner");
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var meta = "graph:thread:meta:first-race";
+			var paused = saver(blockCommit(other, keyPrefix + meta, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, null, checkpoint("stale")));
+			try {
+				await(ready);
+				assertFalse(client.getMap(meta).isExists());
+				assertTrue(client.getLock("graph:checkpoint:lock:first-race").forceUnlock());
+				writer.putIfLatest(run, null, winner);
+			}
+			finally {
+				proceed.countDown();
+			}
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertEquals(List.of(winner.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
 	@Test
 	void putIfLatestCannotRestoreHistoryThatExpiresDuringLegacySerialization() throws Exception {
 		var run = thread("expire-during-write");
@@ -356,9 +435,14 @@ class RedisCheckpointStorageTest {
 		var run = thread("ttl");
 		var initial = checkpoint("initial");
 		var next = checkpoint("next");
-		saver.put(run, initial);
+		saver.putIfLatest(run, null, initial);
 		saver.putIfLatest(run, initial.getId(), next);
-		var threadId = client.getMap("graph:thread:meta:ttl").get("thread_id");
+		var meta = client.getMap("graph:thread:meta:ttl");
+		var threadId = meta.get("thread_id");
+		var reverse = client.getMap("graph:thread:reverse:" + threadId);
+		assertEquals("ttl", reverse.get("thread_name"));
+		assertTrue(meta.remainTimeToLive() > 0);
+		assertTrue(reverse.remainTimeToLive() > 0);
 		var content = client.getBucket("graph:checkpoint:content:" + threadId);
 		long remaining = content.remainTimeToLive();
 		assertTrue(remaining > 0 && remaining <= TimeUnit.MINUTES.toMillis(1));
@@ -403,15 +487,21 @@ class RedisCheckpointStorageTest {
 
 	@ParameterizedTest
 	@ValueSource(booleans = { true, false })
-	void putIfLatestRequiresAnExplicitBaseAndAnAppend(boolean managed) throws Exception {
+	void putIfLatestAcceptsNullOnlyForAnEmptyHistoryAndIgnoresSelectors(boolean managed) throws Exception {
 		var saver = saver(client, managed);
 		var run = thread("append-only");
 		var initial = checkpoint("initial");
-		var selected = saver.put(run, initial);
-		assertThrows(IllegalArgumentException.class, () -> saver.putIfLatest(run, null, checkpoint("no base")));
-		assertThrows(IllegalArgumentException.class,
-				() -> saver.putIfLatest(selected, initial.getId(), checkpoint("replacement")));
-		assertEquals(List.of(initial.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
+		var selected = saver.putIfLatest(run, null, initial);
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, null, checkpoint("already initialized")));
+		var next = checkpoint("next");
+		saver.putIfLatest(selected, initial.getId(), next);
+		assertThrows(IllegalStateException.class,
+				() -> saver.putIfLatest(selected, initial.getId(), checkpoint("stale")));
+		assertEquals(List.of(next.getId(), initial.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
+		saver.release(run);
+		var reopened = checkpoint("reopened");
+		saver.putIfLatest(run, null, reopened);
+		assertEquals(List.of(reopened.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
 	}
 
 	@ParameterizedTest
@@ -874,8 +964,10 @@ class RedisCheckpointStorageTest {
 					if (result instanceof RScript scripts && method.getName().equals("getScript")) {
 						return Proxy.newProxyInstance(RScript.class.getClassLoader(), new Class<?>[] { RScript.class },
 								(ignored, called, supplied) -> {
-									if (called.getName().equals("eval") && supplied.length == 5
-											&& supplied[3] instanceof List<?> keys && keys.contains(key)
+									if (called.getName().equals("eval")
+											&& supplied[supplied.length - 2] instanceof List<?> keys
+											&& keys.stream().anyMatch(k -> k instanceof byte[] bytes
+													? key.equals(new String(bytes, UTF_8)) : key.equals(k))
 											&& first.compareAndSet(true, false)) {
 										ready.countDown();
 										await(finish);
