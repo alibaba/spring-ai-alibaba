@@ -87,6 +87,11 @@ public interface JacksonDeserializer<T> {
 		 */
 		CONVERT_VALUE,
 		/**
+		 * Use readValue with the serializer's own mapper and the type id, for fields that
+		 * were written with their type
+		 */
+		READ_WITH_TYPE_INFO,
+		/**
 		 * Cannot instantiate, degrade to Map
 		 */
 		DEGRADE_TO_MAP
@@ -174,6 +179,15 @@ public interface JacksonDeserializer<T> {
 				STRATEGY_CACHE.remove(targetClass);
 			}
 		}
+		else if (cachedStrategy == DeserializationStrategy.READ_WITH_TYPE_INFO) {
+			try {
+				return readWithTypeInfo(node, targetClass, objectMapper);
+			}
+			catch (IOException | RuntimeException e) {
+				// Strategy might be outdated, clear cache and retry
+				STRATEGY_CACHE.remove(targetClass);
+			}
+		}
 		else if (cachedStrategy == DeserializationStrategy.DEGRADE_TO_MAP) {
 			return degradeToMap(node, objectMapper, typeMapper);
 		}
@@ -198,7 +212,20 @@ public interface JacksonDeserializer<T> {
 				return result;
 			}
 			catch (RuntimeException convertEx) {
-				// Both methods failed, degrade to Map
+				// Fields of a non-final type such as BigDecimal or Date are written with
+				// their type, which only the serializer's own mapper reads
+				try {
+					Object result = readWithTypeInfo(node, targetClass, objectMapper);
+					cacheStrategy(targetClass, DeserializationStrategy.READ_WITH_TYPE_INFO);
+					logStrategyFallback(targetClass, "convertValue", "readValue with type information");
+					return result;
+				}
+				catch (IOException | RuntimeException typedEx) {
+					if (logger.isTraceEnabled()) {
+						logger.trace("readValue with type information failed for {}", targetClass.getName(), typedEx);
+					}
+				}
+				// All methods failed, degrade to Map
 				if (logger.isDebugEnabled()) {
 					logger.debug("Both readValue and convertValue failed for {}, degrading to Map", 
 						targetClass.getName(), convertEx);
@@ -208,6 +235,17 @@ public interface JacksonDeserializer<T> {
 				return degradeToMap(node, objectMapper, typeMapper);
 			}
 		}
+	}
+
+	/**
+	 * Read the node with the serializer's own mapper and the type id that the caller
+	 * removed, so that fields written with their type are read back.
+	 */
+	private static Object readWithTypeInfo(ObjectNode node, Class<?> targetClass, ObjectMapper objectMapper)
+			throws IOException {
+		ObjectNode typed = node.deepCopy();
+		typed.put("@class", targetClass.getName());
+		return objectMapper.readValue(objectMapper.treeAsTokens(typed), targetClass);
 	}
 
 	/**
