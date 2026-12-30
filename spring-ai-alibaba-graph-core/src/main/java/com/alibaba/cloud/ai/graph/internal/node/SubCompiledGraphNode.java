@@ -25,13 +25,13 @@ import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.SubGraphNode;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 import static com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent;
 
@@ -89,18 +89,12 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 
 	@Override
 	public Map<String, KeyStrategy> keyStrategies() {
-		var strategies = subGraph.copyDeclaredKeyStrategies();
+		var strategies = new HashMap<>(subGraph.getKeyStrategyMap());
 		if (outputKeys != null) {
 			strategies.keySet().retainAll(outputKeys);
 		}
 		strategies.put(outputKey, new ReplaceStrategy());
 		return strategies;
-	}
-
-	@Override
-	public Set<String> resumeFallbackKeys() {
-		var keys = subGraph.resumeFallbackKeys();
-		return outputKeys == null ? keys : keys.stream().filter(outputKeys::contains).collect(Collectors.toSet());
 	}
 
 	@Override

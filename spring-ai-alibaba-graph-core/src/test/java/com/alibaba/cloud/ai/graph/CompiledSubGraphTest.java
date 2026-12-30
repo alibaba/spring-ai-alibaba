@@ -226,7 +226,8 @@ public class CompiledSubGraphTest {
 			.addEdge(START, "first").addEdge("first", "second").addEdge("second", "read")
 			.addEdge("read", "child").addEdge("child", END).compile();
 		assertEquals(List.of("first", "second"), graph.invoke(Map.of()).orElseThrow().value("seen").orElseThrow());
-		assertEquals(KeyStrategy.REPLACE, child.getKeyStrategyMap().get("trace.a"));
+		var fallback = assertInstanceOf(ReplaceStrategy.class, child.getKeyStrategyMap().get("trace.a"));
+		assertEquals("new", fallback.apply("old", "new"));
 	}
 
 	@Test

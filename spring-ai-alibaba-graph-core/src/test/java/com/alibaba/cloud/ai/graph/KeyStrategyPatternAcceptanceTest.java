@@ -326,6 +326,41 @@ class KeyStrategyPatternAcceptanceTest {
 	}
 
 	@Test
+	void clonedAndRestoredFallbacksYieldToInvocationRules() throws Exception {
+		var graph = twoStepGraph(KeyStrategy.builder().build())
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("messages.a").build());
+		var rules = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build().rules();
+		var run = RunnableConfig.builder().threadId("original").build();
+		graph.invoke(Map.of(), run);
+		for (var initial : List.of(graph.cloneState(Map.of()), graph.getState(run).state())) {
+			initial.registerKeyStrategyRules(rules);
+			var result = graph.invoke(initial, RunnableConfig.builder().threadId(UUID.randomUUID().toString()).build())
+				.orElseThrow();
+			assertEquals(List.of("first", "second"), result.value("messages.a").orElseThrow());
+		}
+	}
+
+	@Test
+	void explicitReplaceOnACloneStillBeatsAnInvocationRule() throws Exception {
+		var graph = twoStepGraph(KeyStrategy.builder().build())
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("messages.a").build());
+		var rules = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build().rules();
+		var initial = graph.cloneState(Map.of()).registerKeyStrategyRules(rules)
+			.registerKeyAndStrategy("messages.a", KeyStrategy.REPLACE);
+		var result = graph.invoke(initial, RunnableConfig.builder().build()).orElseThrow();
+		assertEquals(List.of("second"), result.value("messages.a").orElseThrow());
+	}
+
+	@Test
+	void incomingFallbackDoesNotOverrideAnExactGraphStrategy() throws Exception {
+		var origin = twoStepGraph(KeyStrategy.builder().build())
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("messages.a").build());
+		var graph = twoStepGraph(KeyStrategy.builder().addStrategy("messages.a", KeyStrategy.APPEND).build()).compile();
+		var result = graph.invoke(origin.cloneState(Map.of()), RunnableConfig.builder().build()).orElseThrow();
+		assertEquals(List.of("first", "second"), result.value("messages.a").orElseThrow());
+	}
+
+	@Test
 	void invocationRuleBeatsAnUntrackedFallbackButNotAnExplicitStrategy() throws Exception {
 		var factory = KeyStrategy.builder().addPrefixStrategy("messages.", KeyStrategy.APPEND).build();
 		var initial = OverAllStateBuilder.builder().withKeyStrategyRules(factory.rules()).build();

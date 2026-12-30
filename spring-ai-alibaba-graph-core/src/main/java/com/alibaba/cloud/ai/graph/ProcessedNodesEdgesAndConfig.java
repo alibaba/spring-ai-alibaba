@@ -20,7 +20,6 @@ import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -86,17 +85,11 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 	static ProcessedNodesEdgesAndConfig process(StateGraph stateGraph, CompileConfig config)
 			throws GraphStateException {
 
-		return process(stateGraph, config, new LinkedHashSet<>());
-	}
-
-	static ProcessedNodesEdgesAndConfig process(StateGraph stateGraph, CompileConfig config,
-			Set<String> resumeFallbackKeys) throws GraphStateException {
 		var subgraphNodes = stateGraph.nodes.onlySubStateGraphNodes();
 		Map<String, KeyStrategy> keyStrategyMap = new LinkedHashMap<>();
 		List<KeyStrategyRule> keyStrategyRules = new ArrayList<>();
 		for (var node : stateGraph.nodes.elements) {
 			if (node instanceof SubGraphNode subGraphNode) {
-				resumeFallbackKeys.addAll(subGraphNode.resumeFallbackKeys());
 				mergeStrategies(keyStrategyMap, keyStrategyRules, subGraphNode.keyStrategies(),
 						subGraphNode.keyStrategyRules());
 			}
@@ -123,7 +116,7 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 
 			var sgWorkflow = subgraphNode.subGraph();
 
-			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config, resumeFallbackKeys);
+			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config);
 			mergeStrategies(keyStrategyMap, descendantRules, processedSubGraph.keyStrategyMap(),
 					processedSubGraph.keyStrategyRules());
 
@@ -250,7 +243,8 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 	private static void mergeStrategies(Map<String, KeyStrategy> target, List<KeyStrategyRule> targetRules,
 			Map<String, KeyStrategy> source, List<KeyStrategyRule> sourceRules) {
 		for (var entry : source.entrySet()) {
-			target.putIfAbsent(entry.getKey(), entry.getValue());
+			target.merge(entry.getKey(), entry.getValue(), (existing, incoming) ->
+					existing == KeyStrategyResolver.UNTRACKED_FALLBACK ? incoming : existing);
 		}
 		if (sourceRules != null) {
 			targetRules.addAll(sourceRules);

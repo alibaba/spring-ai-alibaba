@@ -120,8 +120,6 @@ public class CompiledGraph {
 
 	private final List<KeyStrategyRule> keyStrategyRules;
 
-	private final Set<String> untrackedFallbacks = new LinkedHashSet<>();
-
 	private final ProcessedNodesEdgesAndConfig processedData;
 
 	public List<String> inlineGraphPath(String nodeId) {
@@ -157,8 +155,7 @@ public class CompiledGraph {
 				.map(e -> Map.entry(e.getKey(), e.getValue()))
 				.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
-		var resumeKeys = new LinkedHashSet<>(compileConfig.untrackedCheckpointKeys());
-		this.processedData = ProcessedNodesEdgesAndConfig.process(stateGraph, compileConfig, resumeKeys);
+		this.processedData = ProcessedNodesEdgesAndConfig.process(stateGraph, compileConfig);
 
 		// set extra Key and KeyStrategy defined from sub Graphs (StateGraph)
 		for (var entry : processedData.keyStrategyMap().entrySet()) {
@@ -171,14 +168,8 @@ public class CompiledGraph {
 		var rules = new ArrayList<KeyStrategyRule>(processedData.keyStrategyRules());
 		rules.addAll(stateGraph.getKeyStrategyFactory().rules());
 		this.keyStrategyRules = List.copyOf(rules);
-		// A child may need an input on resume. Only synthesize REPLACE after every
-		// explicit strategy and matching rule has had a chance to handle that key.
-		for (String key : resumeKeys) {
-			if (!KeyStrategyResolver.contains(keyStrategyMap, keyStrategyRules, key)) {
-				keyStrategyMap.put(key, KeyStrategy.REPLACE);
-				untrackedFallbacks.add(key);
-			}
-		}
+		compileConfig.untrackedCheckpointKeys().forEach(key ->
+				keyStrategyMap.putIfAbsent(key, KeyStrategyResolver.UNTRACKED_FALLBACK));
 
 		var appendKeys = compileConfig.appendDeltaCheckpointKeys();
 		var deltaKeys = compileConfig.deltaCheckpointKeys();
@@ -892,20 +883,6 @@ public class CompiledGraph {
 		return getInitialState(inputs, config, checkPendingApproval, keyStrategyMap, keyStrategyRules);
 	}
 
-	// Generated fallbacks must not hide rules provided by an invocation.
-	Map<String, KeyStrategy> strategiesFor(List<KeyStrategyRule> rules) {
-		if (rules == keyStrategyRules || untrackedFallbacks.isEmpty()) {
-			return keyStrategyMap;
-		}
-		var strategies = new HashMap<>(keyStrategyMap);
-		for (String key : untrackedFallbacks) {
-			if (KeyStrategyResolver.contains(null, rules, key)) {
-				strategies.remove(key, KeyStrategy.REPLACE);
-			}
-		}
-		return strategies;
-	}
-
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval,
 			Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules) {
 		return compileConfig.checkpointSaver()
@@ -973,24 +950,6 @@ public class CompiledGraph {
 	 */
 	public Map<String, KeyStrategy> getKeyStrategyMap() {
 		return keyStrategyMap;
-	}
-
-	/** Keys whose implicit replacement may be overridden by an enclosing graph. */
-	public Set<String> resumeFallbackKeys() {
-		return Set.copyOf(untrackedFallbacks);
-	}
-
-	/**
-	 * Copy exact registrations for an enclosing graph. Replacement strategies generated
-	 * solely for this graph's untracked keys are local to its checkpoint policy.
-	 * @return a mutable copy that a subgraph adapter can project onto its outputs
-	 */
-	public Map<String, KeyStrategy> copyDeclaredKeyStrategies() {
-		var declared = new HashMap<>(keyStrategyMap);
-		for (String key : untrackedFallbacks) {
-			declared.remove(key, KeyStrategy.REPLACE);
-		}
-		return declared;
 	}
 
 	/**

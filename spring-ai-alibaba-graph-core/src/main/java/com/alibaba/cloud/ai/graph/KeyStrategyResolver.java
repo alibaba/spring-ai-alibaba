@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
+
 import java.util.List;
 import java.util.Map;
 
@@ -27,6 +29,10 @@ import java.util.Map;
  * </p>
  */
 public final class KeyStrategyResolver {
+
+	// A distinct instance survives shallow strategy-map copies in clones and snapshots.
+	// Unlike an explicitly registered REPLACE, it only makes the key eligible for resume.
+	static final KeyStrategy UNTRACKED_FALLBACK = new ReplaceStrategy();
 
 	private KeyStrategyResolver() {
 	}
@@ -50,11 +56,9 @@ public final class KeyStrategyResolver {
 	 * @return the strategy that applies to the key, or null when none applies
 	 */
 	public static KeyStrategy resolve(Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules, String key) {
-		if (strategies != null) {
-			var exact = strategies.get(key);
-			if (exact != null) {
-				return exact;
-			}
+		var exact = strategies == null ? null : strategies.get(key);
+		if (exact != null && exact != UNTRACKED_FALLBACK) {
+			return exact;
 		}
 		// Observation listeners rely on the execution ID being a scalar. A broad
 		// application rule must not reduce this engine-generated value.
@@ -66,7 +70,7 @@ public final class KeyStrategyResolver {
 				}
 			}
 		}
-		return null;
+		return exact;
 	}
 
 	/**

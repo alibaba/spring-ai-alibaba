@@ -1169,12 +1169,7 @@ public class ReactAgent extends BaseAgent {
 
 		@Override
 		public Map<String, KeyStrategy> keyStrategies() {
-			return subGraph.copyDeclaredKeyStrategies();
-		}
-
-		@Override
-		public Set<String> resumeFallbackKeys() {
-			return subGraph.resumeFallbackKeys();
+			return subGraph.getKeyStrategyMap();
 		}
 
 		@Override

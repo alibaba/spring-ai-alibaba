@@ -153,8 +153,15 @@ public class GraphRunnerContext {
 			combined.addAll(initialRules);
 			this.runtimeRules = List.copyOf(combined);
 		}
-		this.runtimeStrategies = new HashMap<>(compiledGraph.strategiesFor(runtimeRules));
-		this.runtimeStrategies.putAll(initialState.keyStrategies());
+		this.runtimeStrategies = new HashMap<>(compiledGraph.getKeyStrategyMap());
+		initialState.keyStrategies().forEach((key, strategy) -> {
+			if (strategy == KeyStrategyResolver.UNTRACKED_FALLBACK) {
+				runtimeStrategies.putIfAbsent(key, strategy);
+			}
+			else {
+				runtimeStrategies.put(key, strategy);
+			}
+		});
 		if (config.metadata(ChildCheckpoint.KEY).isPresent()) {
 			config = RunnableConfig.builder(config).removeMetadata(ChildCheckpoint.KEY).build();
 		}
