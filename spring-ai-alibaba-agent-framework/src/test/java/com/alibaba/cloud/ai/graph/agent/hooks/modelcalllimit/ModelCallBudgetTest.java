@@ -32,6 +32,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackI
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -51,6 +52,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -168,6 +170,37 @@ class ModelCallBudgetTest {
 		}
 		assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, stream, "a"));
 		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void checkedStreamFailureConsumesTheThreadSlotAndPreservesTheError() throws Exception {
+		var failure = new IOException("connection reset");
+		var streamingModel = new ChatModel() {
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				throw new AssertionError("Expected a streaming request");
+			}
+
+			@Override
+			public Flux<ChatResponse> stream(Prompt prompt) {
+				var chunk = new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
+				return Flux.defer(() -> calls.incrementAndGet() == 1
+						? Flux.just(chunk).concatWith(Flux.error(failure)) : Flux.just(chunk));
+			}
+		};
+		var hook = ModelCallLimitHook.builder().threadLimit(1).runLimit(1)
+			.exitBehavior(ModelCallLimitHook.ExitBehavior.ERROR).build();
+		var agent = ReactAgent.builder().name("stream").model(streamingModel).hooks(hook).saver(new MemorySaver()).build();
+		var config = RunnableConfig.builder().threadId("a").addMetadata("_stream_", true).build();
+
+		var terminal = agent.stream("hello", config).materialize().blockLast(Duration.ofSeconds(10));
+		assertSame(failure, terminal.getThrowable());
+		var limit = assertThrows(ModelCallLimitExceededException.class, () -> invoke(agent, true, "a"));
+		assertEquals(1, limit.getThreadCount());
+		assertEquals(0, limit.getRunCount());
+		assertEquals(1, calls.get());
+		assertEquals("ok", invoke(agent, true, "b"));
+		assertEquals(2, calls.get());
 	}
 
 	@Test
