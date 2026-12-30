@@ -196,6 +196,35 @@ public class ToolNodeTest {
 	}
 
 	@Test
+	public void testFallsBackToSingleMessageWhenLlmResponseKeyAbsent() throws Exception {
+		ToolCallback calculator = toolCallback("calculator", "3");
+		AssistantMessage response = messageWithToolCalls(
+				new AssistantMessage.ToolCall("call_1", "function", "calculator", "{}"));
+		OverAllState state = stateOf(Map.of("messages", response));
+		ToolNode node = ToolNode.builder().toolCallbacks(List.of(calculator)).build();
+
+		var result = (ToolResponseMessage) node.apply(state).get("messages");
+
+		assertEquals(List.of(new ToolResponseMessage.ToolResponse("call_1", "calculator", "3")), result.getResponses());
+	}
+
+	@Test
+	public void testPrefersLlmResponseKeyOverMessages() throws Exception {
+		ToolCallback calculator = toolCallback("calculator", "3");
+		AssistantMessage response = messageWithToolCalls(
+				new AssistantMessage.ToolCall("new", "function", "calculator", "{}"));
+		AssistantMessage previous = messageWithToolCalls(
+				new AssistantMessage.ToolCall("old", "function", "calculator", "{}"));
+		OverAllState state = stateOf(Map.of(LlmNode.LLM_RESPONSE_KEY, response, "messages", previous));
+		ToolNode node = ToolNode.builder().toolCallbacks(List.of(calculator)).build();
+
+		var result = (ToolResponseMessage) node.apply(state).get("messages");
+
+		assertEquals(List.of(new ToolResponseMessage.ToolResponse("new", "calculator", "3")), result.getResponses());
+		verify(calculator).call(eq("{}"), any(ToolContext.class));
+	}
+
+	@Test
 	public void testConsumesSingleAssistantMessageFromLlmNode() throws Exception {
 		ToolCallback calculator = toolCallback("calculator", "3");
 		AssistantMessage response = messageWithToolCalls(
