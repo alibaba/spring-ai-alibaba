@@ -91,6 +91,11 @@ public class ScheduleConfig {
 		else if (trigger != null) {
 			this.mode = ScheduleMode.TRIGGER;
 		}
+
+		// A repeating schedule without an initial delay starts right away
+		if (this.initialDelay == null && (mode == ScheduleMode.FIXED_DELAY || mode == ScheduleMode.FIXED_RATE)) {
+			this.initialDelay = 0L;
+		}
 	}
 
 	public String getCronExpression() {
