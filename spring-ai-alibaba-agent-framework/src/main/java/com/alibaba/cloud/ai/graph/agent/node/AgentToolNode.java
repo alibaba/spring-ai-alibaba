@@ -809,7 +809,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			CancellationToken cancellation, ToolEvents events) {
 
 		if (toolCallback instanceof AsyncToolCallback async) {
-			return executeAsyncTool(async, request, toolContextMap, config, cancellationTokens,
+			return executeAsyncTool(async, false, request, toolContextMap, config, cancellationTokens,
 					toolIndex, cancellation, events);
 		}
 		else if (wrapSyncToolsAsAsync && !inParallelExecution) {
@@ -820,7 +820,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 			Executor executor = getToolExecutor(config);
 			AsyncToolCallback wrappedAsync = AsyncToolCallbackAdapter.wrapIfNeeded(toolCallback, executor,
 					toolExecutionTimeout);
-			return executeAsyncTool(wrappedAsync, request, toolContextMap, config,
+			return executeAsyncTool(wrappedAsync, true, request, toolContextMap, config,
 					cancellationTokens, toolIndex, cancellation, events);
 		}
 		else {
@@ -844,6 +844,7 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * can cancel it if needed.
 	 * </p>
 	 * @param callback the async tool callback to execute
+	 * @param autoWrapped true if this node wrapped a synchronous callback for this call
 	 * @param request the tool call request
 	 * @param toolContextMap the tool context
 	 * @param config the runtime configuration
@@ -853,8 +854,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 	 * cancellationTokens)
 	 * @return the tool call response
 	 */
-	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, ToolCallRequest request,
-			Map<String, Object> toolContextMap, RunnableConfig config,
+	private ToolCallResponse executeAsyncTool(AsyncToolCallback callback, boolean autoWrapped,
+			ToolCallRequest request, Map<String, Object> toolContextMap, RunnableConfig config,
 			Map<Integer, DefaultCancellationToken> cancellationTokens, int toolIndex, CancellationToken cancellation,
 			ToolEvents events) {
 
@@ -892,7 +893,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 			cancellation.onCancel(() -> future.cancel(true));
 			var timeout = AgentTool.isAgentTool(callback) ? toolExecutionTimeout : callback.getTimeout();
-			String result = future.copy().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
+			// Completing our own supplyAsync future makes a queued task skip its delegate.
+			// A caller-provided future must remain usable after the node times out.
+			var resultFuture = autoWrapped ? future : future.copy();
+			String result = resultFuture.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
 
 			if (enableActingLog) {
 				logger.info("[ThreadId {}] Agent {} acting, async tool {} finished",
@@ -1350,8 +1354,9 @@ public class AgentToolNode implements NodeActionWithConfig {
 		 * </p>
 		 *
 		 * <p>
-		 * This is especially useful when combined with {@link #parallelToolExecution(boolean)}
-		 * to enable parallel execution of multiple tool calls.
+		 * In sequential execution, a timeout skips a wrapped call that is still queued
+		 * without interrupting a call already in progress. Parallel execution ignores
+		 * this option because it already submits each call to the executor.
 		 * </p>
 		 * @param wrap true to enable automatic wrapping (default: false)
 		 * @return this builder

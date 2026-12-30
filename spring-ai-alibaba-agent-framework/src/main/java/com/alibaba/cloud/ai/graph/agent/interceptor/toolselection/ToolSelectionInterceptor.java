@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
@@ -34,6 +35,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.Message;
@@ -97,7 +99,8 @@ public class ToolSelectionInterceptor extends ModelInterceptor {
 		}
 
 		var options = request.getOptions();
-		var callbacks = ToolCallbackUtils.deduplicateByName(options == null ? null : options.getToolCallbacks(), dynamic);
+		var registered = options == null ? request.getRegisteredToolCallbacks() : options.getToolCallbacks();
+		var callbacks = ToolCallbackUtils.deduplicateByName(registered, dynamic);
 		Map<String, ToolDefinition> definitions = new LinkedHashMap<>();
 		callbacks.forEach(tool -> definitions.put(tool.getToolDefinition().name(), tool.getToolDefinition()));
 		var context = request.getContext();
@@ -186,6 +189,10 @@ public class ToolSelectionInterceptor extends ModelInterceptor {
 				return parseRanking(response.getResult().getOutput().getText(), eligible);
 			}
 			catch (JsonProcessingException | RuntimeException error) {
+				CancellationException cancellation = ExceptionUtils.throwableOfType(error, CancellationException.class);
+				if (cancellation != null) {
+					throw cancellation;
+				}
 				if (attempt >= this.maxSelectionRetries) {
 					log.debug("Tool selection failed after {} attempts ({})", (long) attempt + 1,
 							error.getClass().getSimpleName());

@@ -123,7 +123,7 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 		addBeforeAgentHookNodesToGraph(this.graph, this.beforeAgentHooks);
 		addAfterAgentHookNodesToGraph(this.graph, this.afterAgentHooks);
 		addBeforeModelHookNodes(this.beforeModelHooks);
-		addAfterModelHookNodes(this.graph, this.afterModelHooks);
+		addAfterModelHookNodes(this.afterModelHooks);
 
 		// 4. Determine entry and exit nodes, then add starting edge
 		this.entryNode = determineEntryNode(getRootAgent(), this.beforeAgentHooks, this.beforeModelHooks);
@@ -304,18 +304,18 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 		for (Hook hook : beforeModelHooks) {
 			if (hook instanceof ModelHook modelHook) {
 				if (hook instanceof InterruptionHook interruptionHook) {
-					addBeforeModelHookNode(hook, interruptionHook);
+					addModelHookNode(hook, ".beforeModel", interruptionHook);
 				} else {
-					addBeforeModelHookNode(hook, modelHook::beforeModel);
+					addModelHookNode(hook, ".beforeModel", modelHook::beforeModel);
 				}
 			} else if (hook instanceof MessagesModelHook messagesModelHook) {
-				addBeforeModelHookNode(hook, MessagesModelHook.beforeModelAction(messagesModelHook));
+				addModelHookNode(hook, ".beforeModel", MessagesModelHook.beforeModelAction(messagesModelHook));
 			}
 		}
 	}
 
-	void addBeforeModelHookNode(Hook hook, AsyncNodeActionWithConfig action) throws GraphStateException {
-		this.graph.addNode(Hook.getFullHookName(hook) + ".beforeModel", action);
+	void addModelHookNode(Hook hook, String suffix, AsyncNodeActionWithConfig action) throws GraphStateException {
+		this.graph.addNode(Hook.getFullHookName(hook) + suffix, action);
 	}
 
 	/**
@@ -323,22 +323,20 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 	 * This method only creates the nodes; edge connections should be handled by subclasses
 	 * using {@link #connectAfterModelHookEdges(StateGraph, String, List)}.
 	 *
-	 * @param graph the state graph to add nodes to
 	 * @param afterModelHooks the list of afterModel hooks
 	 * @throws GraphStateException if graph construction fails
 	 */
-	private void addAfterModelHookNodes(StateGraph graph, List<Hook> afterModelHooks)
+	private void addAfterModelHookNodes(List<Hook> afterModelHooks)
 			throws GraphStateException {
 		for (Hook hook : afterModelHooks) {
 			if (hook instanceof ModelHook modelHook) {
 				if (hook instanceof InterruptionHook interruptionHook) {
-					graph.addNode(Hook.getFullHookName(hook) + ".afterModel", interruptionHook);
+					addModelHookNode(hook, ".afterModel", interruptionHook);
 				} else {
-					graph.addNode(Hook.getFullHookName(hook) + ".afterModel", modelHook::afterModel);
+					addModelHookNode(hook, ".afterModel", modelHook::afterModel);
 				}
 			} else if (hook instanceof MessagesModelHook messagesModelHook) {
-				graph.addNode(Hook.getFullHookName(hook) + ".afterModel",
-						MessagesModelHook.afterModelAction(messagesModelHook));
+				addModelHookNode(hook, ".afterModel", MessagesModelHook.afterModelAction(messagesModelHook));
 			}
 		}
 	}
@@ -421,7 +419,7 @@ public abstract class AbstractFlowGraphBuildingStrategy implements FlowGraphBuil
 
 	/**
 	 * Connects afterModel hook nodes in sequence and returns the last node name.
-	 * Note: The hook nodes should already be added to the graph by {@link #addAfterModelHookNodes(StateGraph, List)}.
+	 * Note: The hook nodes should already be added to the graph by {@link #addAfterModelHookNodes(List)}.
 	 * This method only handles edge connections.
 	 *
 	 * @param graph the state graph to add edges to

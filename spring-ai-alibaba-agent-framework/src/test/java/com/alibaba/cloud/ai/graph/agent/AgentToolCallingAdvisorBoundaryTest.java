@@ -42,6 +42,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 import com.alibaba.cloud.ai.graph.agent.tools.ToolContextHelper;
@@ -299,6 +300,39 @@ class AgentToolCallingAdvisorBoundaryTest {
 				complete.getMetadata().get(MessageIdStrategy.MESSAGE_ID));
 		assertEquals(2, parentTools.agentToolNodeExecutions.get());
 		assertEquals(1, childTools.agentToolNodeExecutions.get());
+	}
+
+	@Test
+	void agentToolApprovalBypassesRetryAndErrorFormatting() throws Exception {
+		var tools = new BoundaryTools();
+		var childModel = new ScriptedToolModel(List.of(List.of(toolCall("review", "boundary_tool"))));
+		var worker = ReactAgent.builder().name("worker").description("Worker requiring approval").model(childModel)
+				.tools(ToolCallbacks.from(tools))
+				.hooks(HumanInTheLoopHook.builder().approvalOn("boundary_tool", "Review").build())
+				.saver(new MemorySaver()).build();
+		var call = new AssistantMessage.ToolCall("worker-call", "function", "worker", "{\"input\":\"review\"}");
+		var parentModel = new ScriptedToolModel(List.of(List.of(call)));
+		var checks = new AtomicInteger();
+		var formats = new AtomicInteger();
+		var retry = ToolRetryInterceptor.builder().maxAttempts(3).initialDelay(0).retryOn(error -> {
+			checks.incrementAndGet();
+			return true;
+		}).errorFormatter(error -> {
+			formats.incrementAndGet();
+			return "failed";
+		}).build();
+		var parent = ReactAgent.builder().name("parent").model(parentModel).tools(AgentTool.create(worker))
+				.interceptors(retry).saver(new MemorySaver()).build();
+		var run = RunnableConfig.builder().threadId("retry-approval").build();
+
+		var pause = assertInstanceOf(InterruptionMetadata.class, parent.invokeAndGetOutput("start", run).orElseThrow());
+		assertEquals(0, checks.get());
+		assertEquals(0, formats.get());
+		assertEquals(0, tools.agentToolNodeExecutions.get());
+
+		parent.invokeAndGetOutput(Map.of(), approve(run, pause)).orElseThrow();
+		assertEquals(1, tools.agentToolNodeExecutions.get());
+		assertTrue(parent.getPendingInterruption(run).isEmpty());
 	}
 
 	@Test

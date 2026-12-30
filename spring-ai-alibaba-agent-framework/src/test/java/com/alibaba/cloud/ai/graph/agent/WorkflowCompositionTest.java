@@ -32,6 +32,9 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.loop.LoopMode;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder.FlowGraphConfig;
 import com.alibaba.cloud.ai.graph.agent.hook.AgentHook;
+import com.alibaba.cloud.ai.graph.agent.hook.HookPosition;
+import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
+import com.alibaba.cloud.ai.graph.agent.hook.JumpTo;
 import com.alibaba.cloud.ai.graph.agent.hook.ModelHook;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
@@ -218,6 +221,51 @@ class WorkflowCompositionTest {
 				"beforeModel", "worker", "afterModel",
 				"beforeModel", "worker", "afterModel",
 				"beforeModel", "worker", "afterModel");
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void loopConsumesAfterModelEndBeforeCleanup(boolean stream) throws Exception {
+		var model = new RecordingModel(prompt -> "done");
+		var worker = ReactAgent.builder().name("worker").model(model).build();
+		var calls = new CopyOnWriteArrayList<String>();
+		var cleanup = new AgentHook() {
+			@Override
+			public String getName() {
+				return "cleanup";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> afterAgent(OverAllState state, RunnableConfig config) {
+				calls.add("afterAgent");
+				assertThat(state.value("jump_to")).isEmpty();
+				return CompletableFuture.completedFuture(Map.of());
+			}
+		};
+		var loop = LoopAgent.builder().name("loop").subAgent(worker).loopStrategy(LoopMode.count(3))
+				.hooks(new AfterModelStop(Map.of("jump_to", JumpTo.end)), iterationObserver(calls), cleanup).build();
+
+		var result = stream ? finalState(loop.stream("work").collectList().block(Duration.ofSeconds(6)))
+				: loop.invoke("work").orElseThrow();
+
+		assertThat(model.prompts).hasSize(1);
+		assertThat(calls).containsExactly("beforeModel", "afterAgent");
+		assertThat(result.value("jump_to")).isEmpty();
+		assertThat(result.<List<Message>>value("messages").orElseThrow()).extracting(Message::getText)
+				.containsExactly("work", "done");
+	}
+
+	@Test
+	void loopIgnoresAnEndJumpInheritedByAnAfterModelHook() throws Exception {
+		var model = new RecordingModel(prompt -> "done");
+		var worker = ReactAgent.builder().name("worker").model(model).build();
+		var loop = LoopAgent.builder().name("loop").subAgent(worker).loopStrategy(LoopMode.count(3))
+				.hooks(new AfterModelStop(Map.of())).build();
+
+		var result = loop.invoke(Map.of("input", "work", "jump_to", "end")).orElseThrow();
+
+		assertThat(model.prompts).hasSize(3);
+		assertThat(result.value("jump_to")).isEmpty();
 	}
 
 	@Test
@@ -493,6 +541,31 @@ class WorkflowCompositionTest {
 		return events.stream().filter(StreamingOutput.class::isInstance).map(StreamingOutput.class::cast)
 				.filter(output -> output.getOutputType() == OutputType.AGENT_MODEL_STREAMING)
 				.map(output -> output.message().getText()).toList();
+	}
+
+	@HookPositions(HookPosition.AFTER_MODEL)
+	private static final class AfterModelStop extends ModelHook {
+
+		private final Map<String, Object> update;
+
+		private AfterModelStop(Map<String, Object> update) {
+			this.update = update;
+		}
+
+		@Override
+		public String getName() {
+			return "stop";
+		}
+
+		@Override
+		public List<JumpTo> canJumpTo() {
+			return List.of(JumpTo.end);
+		}
+
+		@Override
+		public CompletableFuture<Map<String, Object>> afterModel(OverAllState state, RunnableConfig config) {
+			return CompletableFuture.completedFuture(update);
+		}
 	}
 
 	private static ModelHook iterationObserver(List<String> calls) {

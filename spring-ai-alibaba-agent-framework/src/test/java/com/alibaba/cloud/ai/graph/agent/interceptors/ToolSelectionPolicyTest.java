@@ -18,8 +18,11 @@ package com.alibaba.cloud.ai.graph.agent.interceptors;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.toolselection.ToolSelectionInterceptor;
@@ -27,6 +30,8 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.toolselection.ToolSelectionI
 import com.alibaba.cloud.ai.graph.agent.tool.ToolCallbackUtils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -43,6 +48,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ToolSelectionPolicyTest {
@@ -84,6 +90,25 @@ class ToolSelectionPolicyTest {
 	}
 
 	@Test
+	void budgetsRegisteredCallbacksBeforeDynamicToolsUnlessOptionsReplaceThem() {
+		var large = tool("lookup", 800);
+		var small = tool("lookup", 20);
+		var other = tool("other", 20);
+		int budget = (int) ToolCallbackUtils.estimateSchemaTokens(small.getToolDefinition());
+		var selection = ToolSelectionInterceptor.builder().maxToolSchemaTokens(budget)
+			.selectionModel(prompt -> answer("{\"tools\":[\"lookup\",\"other\"]}")).build();
+		var original = request().availableTools(List.of("lookup")).registeredToolCallbacks(List.of(large))
+			.dynamicToolCallbacks(List.of(small, other)).build();
+
+		assertThat(selected(selection, ModelRequest.builder(original).build())).containsExactly("other");
+		assertThat(selected(selection, ModelRequest.builder(original).tools(List.of("lookup")).build())).isEmpty();
+		var replacement = ToolCallingChatOptions.builder().toolCallbacks(small).build();
+		var replaced = ModelRequest.builder(original).options(replacement)
+			.dynamicToolCallbacks(List.of(large, other)).build();
+		assertThat(selected(selection, replaced)).containsExactly("lookup");
+	}
+
+	@Test
 	void skipsLargeDefinitionsAndKeepsRequiredToolsWithinTheEstimatedBudget() {
 		var required = tool("required", 20);
 		var compact = tool("compact", 20);
@@ -98,6 +123,34 @@ class ToolSelectionPolicyTest {
 			.options(ToolCallingChatOptions.builder().toolCallbacks(required, large, compact).build()).build();
 
 		assertThat(selected(selection, request)).containsExactly("required", "compact");
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "USE_AVAILABLE, false", "REQUIRED_ONLY, true", "ERROR, true" })
+	void propagatesCancellationWithoutRetryOrDispatch(FailureBehavior behavior, boolean wrapped) {
+		var cancellation = new CancellationException("selection cancelled");
+		ChatModel model = mock(ChatModel.class);
+		when(model.call(any(Prompt.class))).thenThrow(wrapped ? new CompletionException(cancellation) : cancellation);
+		var selection = ToolSelectionInterceptor.builder().selectionModel(model).maxSelectionRetries(1)
+			.onSelectionFailure(behavior).build();
+		var request = request().availableTools(List.of("first", "second")).build();
+		var handler = mock(ModelCallHandler.class);
+
+		assertThatThrownBy(() -> selection.interceptModel(request, handler)).isSameAs(cancellation);
+		verify(model).call(any(Prompt.class));
+		verifyNoInteractions(handler);
+	}
+
+	@Test
+	void retriesOrdinaryModelFailures() {
+		ChatModel model = mock(ChatModel.class);
+		when(model.call(any(Prompt.class))).thenThrow(new IllegalStateException("unavailable"))
+			.thenReturn(answer("{\"tools\":[\"second\"]}"));
+		var selection = ToolSelectionInterceptor.builder().selectionModel(model).maxSelectionRetries(1).build();
+		var request = request().availableTools(List.of("first", "second")).build();
+
+		assertThat(selected(selection, request)).containsExactly("second");
+		verify(model, times(2)).call(any(Prompt.class));
 	}
 
 	@Test

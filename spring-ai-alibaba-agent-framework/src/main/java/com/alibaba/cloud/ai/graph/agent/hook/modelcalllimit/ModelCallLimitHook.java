@@ -185,6 +185,13 @@ public class ModelCallLimitHook extends ModelHook {
 			return Boolean.TRUE.equals(checkpoint.get("ended"));
 		}
 
+		public Exception streamFailed(Exception error) {
+			if (error instanceof RuntimeException runtime) {
+				return failed(runtime);
+			}
+			return runCalls == 0 ? error : deferFailure(error);
+		}
+
 		// Retry interceptors may wrap a terminal failure. Preserve other model errors.
 		public RuntimeException failed(RuntimeException error) {
 			RuntimeException failure = error;
@@ -197,6 +204,10 @@ public class ModelCallLimitHook extends ModelHook {
 			if (runCalls == 0) {
 				return failure;
 			}
+			return deferFailure(failure);
+		}
+
+		private DeferredNodeFailure deferFailure(Exception failure) {
 			if (threadLimit != null && (failure instanceof StructuredOutputException
 					|| failure instanceof ModelCallLimitExceededException)) {
 				checkpoint.put("limitExceeded", failure instanceof ModelCallLimitExceededException);

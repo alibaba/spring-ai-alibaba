@@ -24,6 +24,8 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import reactor.core.publisher.Flux;
@@ -31,9 +33,11 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -210,6 +214,60 @@ class ModelRetryInterceptorTest {
 	}
 
 	@Test
+	void preservesResponseUsageWhenStreamingRetryReturnsCompletedMessage() {
+		var retry = ModelRetryInterceptor.builder().maxAttempts(2).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+		var finalMessage = new AssistantMessage("Revised response");
+		var usage = new DefaultUsage(9, 4, 13);
+		var providerResponse = new ChatResponse(List.of(new Generation(new AssistantMessage("Original response"))),
+				ChatResponseMetadata.builder().id("reply-1").model("test-model").usage(usage)
+					.keyValue("provider-note", "original response details").build());
+
+		var response = retry.interceptModel(ModelRequest.builder().build(), request -> {
+			if (attempts.incrementAndGet() == 1) {
+				return ModelResponse.of(Flux.error(new RuntimeException("I/O error on streaming response")));
+			}
+			return ModelResponse.of(finalMessage, providerResponse);
+		});
+		@SuppressWarnings("unchecked")
+		var chunks = (Flux<ChatResponse>) response.getMessage();
+		var results = chunks.collectList().block(Duration.ofSeconds(2));
+
+		assertNotNull(results);
+		assertEquals(2, attempts.get());
+		assertEquals(1, results.size());
+		var completed = results.get(0);
+		assertSame(finalMessage, completed.getResult().getOutput());
+		assertEquals(9, completed.getMetadata().getUsage().getPromptTokens());
+		assertEquals(4, completed.getMetadata().getUsage().getCompletionTokens());
+		assertEquals(13, completed.getMetadata().getUsage().getTotalTokens());
+		assertEquals("reply-1", completed.getMetadata().getId());
+		assertEquals("test-model", completed.getMetadata().getModel());
+		assertFalse(completed.getMetadata().containsKey("provider-note"));
+	}
+
+	@Test
+	void streamingRetryStillAcceptsCompletedMessageWithoutProviderResponse() {
+		var retry = ModelRetryInterceptor.builder().maxAttempts(2).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+		var finalMessage = new AssistantMessage("Recovered response");
+		var response = retry.interceptModel(ModelRequest.builder().build(), request -> {
+			if (attempts.incrementAndGet() == 1) {
+				return ModelResponse.of(Flux.error(new RuntimeException("I/O error on streaming response")));
+			}
+			return ModelResponse.of(finalMessage);
+		});
+		@SuppressWarnings("unchecked")
+		var chunks = (Flux<ChatResponse>) response.getMessage();
+		var results = chunks.collectList().block(Duration.ofSeconds(2));
+
+		assertNotNull(results);
+		assertEquals(2, attempts.get());
+		assertEquals(1, results.size());
+		assertSame(finalMessage, results.get(0).getResult().getOutput());
+	}
+
+	@Test
 	void testStreamingExceptionMessageRetry() {
 		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
 				.maxAttempts(3)
@@ -320,6 +378,37 @@ class ModelRetryInterceptorTest {
 				() -> responseFlux.collectList().block(Duration.ofSeconds(2)));
 		assertSame(overflow, actual);
 		assertEquals(2, attempts.get());
+	}
+
+	@Test
+	void cancelledModelCallIsNotRetried() {
+		var cancelled = new CancellationException("connection closed by caller");
+		var retry = ModelRetryInterceptor.builder().maxAttempts(3).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+
+		assertSame(cancelled, assertThrows(CancellationException.class,
+				() -> retry.interceptModel(ModelRequest.builder().build(), request -> {
+					attempts.incrementAndGet();
+					throw cancelled;
+				})));
+		assertEquals(1, attempts.get());
+	}
+
+	@Test
+	void wrappedStreamCancellationBeforeFirstChunkIsNotRetried() {
+		var cancelled = new CancellationException("subscriber cancelled");
+		var failure = new IllegalStateException("I/O error while reading the response", cancelled);
+		var retry = ModelRetryInterceptor.builder().maxAttempts(3).initialDelay(0).build();
+		var attempts = new AtomicInteger();
+
+		var response = retry.interceptModel(ModelRequest.builder().build(), request -> {
+			attempts.incrementAndGet();
+			return ModelResponse.of(Flux.error(failure));
+		});
+		var chunks = assertInstanceOf(Flux.class, response.getMessage());
+		assertSame(cancelled, assertThrows(CancellationException.class,
+				() -> chunks.blockLast(Duration.ofSeconds(2))));
+		assertEquals(1, attempts.get());
 	}
 
 	@Test

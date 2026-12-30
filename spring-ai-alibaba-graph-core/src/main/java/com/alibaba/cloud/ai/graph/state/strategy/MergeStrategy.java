@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,7 +96,8 @@ public class MergeStrategy implements KeyStrategy {
 		}
 
 		if (oldValue instanceof Map && newValue instanceof Map) {
-			Map<Object, Object> mergedMap = new HashMap<>((Map<?, ?>) oldValue);
+			// The merged value must also be assignable to fields declared as LinkedHashMap.
+			Map<Object, Object> mergedMap = new LinkedHashMap<>((Map<?, ?>) oldValue);
 			mergedMap.putAll((Map<?, ?>) newValue);
 			return mergedMap;
 		}

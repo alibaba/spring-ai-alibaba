@@ -24,6 +24,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -32,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
@@ -131,9 +133,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 				return modelResponse;
 
 			} catch (Exception e) {
-				RuntimeException limit = findLimitException(e);
-				if (limit != null) {
-					throw limit;
+				RuntimeException terminal = findTerminalException(e);
+				if (terminal != null) {
+					throw terminal;
 				}
 				lastException = e;
 				log.warn("Model call failed (attempted {}/{}): {}", attempt, maxAttempts, e.getMessage());
@@ -185,9 +187,9 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 
 	private Flux<ChatResponse> retryStreamingModelCall(ModelRequest request, ModelCallHandler handler, int failedAttempt,
 			long currentDelay, Throwable error) {
-		RuntimeException limit = findLimitException(error);
-		if (limit != null) {
-			return Flux.error(limit);
+		RuntimeException terminal = findTerminalException(error);
+		if (terminal != null) {
+			return Flux.error(terminal);
 		}
 		Exception exception = toException(error);
 		log.warn("Streaming model call failed (attempted {}/{}): {}", failedAttempt, maxAttempts, exception.getMessage());
@@ -228,7 +230,21 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 						new RuntimeException(message.getText()));
 			}
 			if (message instanceof AssistantMessage assistantMessage) {
-				return Flux.just(new ChatResponse(List.of(new Generation(assistantMessage))));
+				var generations = List.of(new Generation(assistantMessage));
+				var providerResponse = modelResponse.getChatResponse();
+				if (providerResponse != null) {
+					var metadata = providerResponse.getMetadata();
+					// Keep the interceptor's selected message, not the original provider output.
+					// Preserve response attribution and usage without replaying raw provider payloads.
+					var attributed = ChatResponseMetadata.builder()
+							.id(metadata.getId())
+							.model(metadata.getModel());
+					if (metadata.getUsage() != null) {
+						attributed.usage(metadata.getUsage());
+					}
+					return Flux.just(new ChatResponse(generations, attributed.build()));
+				}
+				return Flux.just(new ChatResponse(generations));
 			}
 		}
 		return Flux.error(new IllegalStateException(
@@ -251,10 +267,11 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		return Math.min((long) (currentDelay * backoffMultiplier), maxDelay);
 	}
 
-	// Advisors can wrap a terminal limit failure before it reaches the retry policy.
-	private static RuntimeException findLimitException(Throwable error) {
+	// Advisors can wrap cancellation or an exhausted budget before it reaches the retry policy.
+	private static RuntimeException findTerminalException(Throwable error) {
 		for (Throwable cause : ExceptionUtils.getThrowableList(error)) {
-			if (cause instanceof ContextWindowExceededException || cause instanceof ModelCallLimitExceededException) {
+			if (cause instanceof CancellationException || cause instanceof ContextWindowExceededException
+					|| cause instanceof ModelCallLimitExceededException) {
 				return (RuntimeException) cause;
 			}
 		}

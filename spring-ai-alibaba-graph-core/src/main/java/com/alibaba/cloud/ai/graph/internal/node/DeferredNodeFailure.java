@@ -29,6 +29,11 @@ public final class DeferredNodeFailure extends RuntimeException {
 
 	public DeferredNodeFailure(RuntimeException cause, Map<String, Object> retryContext,
 			Map<String, Object> terminalWrites) {
+		this((Exception) cause, retryContext, terminalWrites);
+	}
+
+	public DeferredNodeFailure(Exception cause, Map<String, Object> retryContext,
+			Map<String, Object> terminalWrites) {
 		super(cause.getMessage(), cause, false, false);
 		this.retryContext = retryContext;
 		this.terminalWrites = terminalWrites;

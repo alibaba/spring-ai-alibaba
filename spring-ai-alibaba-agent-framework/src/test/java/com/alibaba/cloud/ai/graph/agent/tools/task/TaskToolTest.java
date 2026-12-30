@@ -149,6 +149,15 @@ class TaskToolTest {
 	class BackgroundExecutionTests {
 
 		@Test
+		void rejectedSubmissionDoesNotReturnATaskId() {
+			var tasks = new DefaultTaskRepository();
+			tasks.shutdown();
+			var taskTool = new TaskTool(Map.of("Explore", mockSubAgent), tasks);
+			var request = new TaskTool.Request("Explore", "Find files", "Explore", true);
+			assertThat(taskTool.apply(request, new ToolContext(Map.of()))).startsWith("Error:").doesNotContain("task_id:");
+		}
+
+		@Test
 		@DisplayName("Should return task_id when run_in_background is true")
 		void shouldReturnTaskIdWhenRunInBackgroundIsTrue() {
 			TaskTool taskTool = new TaskTool(Map.of("Explore", mockSubAgent), taskRepository);

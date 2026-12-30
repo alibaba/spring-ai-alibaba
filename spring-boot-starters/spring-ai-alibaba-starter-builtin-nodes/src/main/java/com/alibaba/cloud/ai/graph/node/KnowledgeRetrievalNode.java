@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.action.NodeAction;
 import com.alibaba.cloud.ai.model.RerankModel;
 import com.alibaba.cloud.ai.model.RerankRequest;
 import com.alibaba.cloud.ai.model.RerankResponse;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -161,14 +163,7 @@ public class KnowledgeRetrievalNode implements NodeAction {
 			return documents;
 		}
 
-		try {
-			List<Document> rankedDocuments = documentPostProcessor.process(query, documents);
-			return rankedDocuments;
-		}
-		catch (Exception e) {
-			logger.error("ranking error", e);
-			return documents;
-		}
+		return documentPostProcessor.process(query, documents);
 	}
 
 	public static class KnowledgeRetrievalDocumentRanker implements DocumentPostProcessor {
@@ -180,11 +175,6 @@ public class KnowledgeRetrievalNode implements NodeAction {
 		public KnowledgeRetrievalDocumentRanker(RerankModel rerankModel, DashScopeRerankOptions rerankOptions) {
 			this.rerankModel = rerankModel;
 			this.rerankOptions = rerankOptions;
-		}
-
-		@Override
-		public List<Document> apply(Query query, List<Document> documents) {
-			return List.of();
 		}
 
 		@NonNull
@@ -211,6 +201,10 @@ public class KnowledgeRetrievalNode implements NodeAction {
 				return reorderDocs;
 			}
 			catch (Exception e) {
+				CancellationException cancellation = ExceptionUtils.throwableOfType(e, CancellationException.class);
+				if (cancellation != null) {
+					throw cancellation;
+				}
 				logger.error("rank error", e);
 				return documents;
 			}

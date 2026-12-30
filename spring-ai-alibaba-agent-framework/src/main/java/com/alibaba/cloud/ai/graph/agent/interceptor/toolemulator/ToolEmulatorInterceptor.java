@@ -28,7 +28,9 @@ import org.springframework.ai.chat.prompt.Prompt;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -117,6 +119,10 @@ public class ToolEmulatorInterceptor extends ToolInterceptor {
 
 		}
 		catch (Exception e) {
+			CancellationException cancellation = ExceptionUtils.throwableOfType(e, CancellationException.class);
+			if (cancellation != null) {
+				throw cancellation;
+			}
 			log.error("Failed to emulate tool call for: {}", toolName, e);
 			// Fall back to actual execution on emulation failure
 			return handler.call(request);

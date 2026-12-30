@@ -276,6 +276,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			}
 		}
 		requestBuilder.availableTools(toolNames).contextSourceTools(contextSourceTools).toolDescriptions(toolDescriptions);
+		if (initialOptions == null) {
+			requestBuilder.registeredToolCallbacks(configuredCallbacks);
+		}
 
 		if (StringUtils.hasLength(this.systemPrompt)) {
 			requestBuilder.systemMessage(new SystemMessage(this.systemPrompt));
@@ -349,7 +352,7 @@ public class AgentLlmNode implements NodeActionWithConfig {
 			if (output instanceof Flux<?> chunks) {
 				Flux<Object> marked = chunks.map(chunk -> chunk instanceof ChatResponse response
 						? markStreamedResponse(response, scope, config) : chunk);
-				output = budget == null ? marked : marked.onErrorMap(RuntimeException.class, budget::failed);
+				output = budget == null ? marked : marked.onErrorMap(Exception.class, budget::streamFailed);
 			}
 			else if (output instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
 				output = scope.mark(assistant, config);

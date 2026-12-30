@@ -28,7 +28,9 @@ import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.alibaba.cloud.ai.graph.streaming.RunEvent.Channel;
@@ -46,6 +48,10 @@ public final class ModelEvents {
 	private final Map<Integer, String> arguments = new HashMap<>();
 
 	private final Map<String, Integer> indexes = new HashMap<>();
+
+	private final Set<Integer> claimedIndexes = new HashSet<>();
+
+	private int nextFreeIndex;
 
 	public ModelEvents(RunEventContext context) {
 		this.context = context;
@@ -104,7 +110,7 @@ public final class ModelEvents {
 		var call = part.toolCall();
 		int index = contentIndex == null ? position : contentIndex;
 		if (call.id() != null && !call.id().isBlank()) {
-			index = indexes.computeIfAbsent(call.id(), ignored -> contentIndex == null ? position : contentIndex);
+			index = indexes.computeIfAbsent(call.id(), ignored -> claimIndex(contentIndex, position));
 		}
 		String current = call.arguments();
 		String delta = current;
@@ -117,6 +123,19 @@ public final class ModelEvents {
 		}
 		return new RunEvent.ModelDelta(id, contentIndex, null, null,
 				new RunEvent.ToolArgument(index, call.id(), call.name(), delta));
+	}
+
+	private int claimIndex(Integer contentIndex, int position) {
+		// Position restarts in every chunk. Only use it if another identified call has not claimed it.
+		int index = contentIndex != null ? contentIndex : position;
+		if (contentIndex == null && claimedIndexes.contains(index)) {
+			index = nextFreeIndex;
+		}
+		claimedIndexes.add(index);
+		while (claimedIndexes.contains(nextFreeIndex)) {
+			nextFreeIndex++;
+		}
+		return index;
 	}
 
 	public Mono<Void> completedAsync(AssistantMessage message, Usage usage) {
