@@ -323,8 +323,11 @@ public class SubGraphTest {
 		processed.nodes().elements.forEach(System.out::println);
 		processed.edges().elements.forEach(System.out::println);
 
-		assertEquals(5, processed.nodes().elements.size());
-		assertEquals(6, processed.edges().elements.size());
+		// B2's conditional route to END goes through the exit node B-__END__, which
+		// carries B's conditional exit edge
+		assertEquals(6, processed.nodes().elements.size());
+		assertEquals(7, processed.edges().elements.size());
+		assertTrue(processed.nodes().elements.stream().anyMatch(n -> n.id().equals(SubGraphNode.formatId("B", END))));
 
 		var B_B1 = SubGraphNode.formatId("B", "B1");
 		var B_B2 = SubGraphNode.formatId("B", "B2");

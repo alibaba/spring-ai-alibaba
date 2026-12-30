@@ -16,7 +16,9 @@
 package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.alibaba.cloud.ai.graph.internal.edge.Edge;
 import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
+import com.alibaba.cloud.ai.graph.internal.node.Node;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,6 +32,7 @@ import java.util.stream.Collectors;
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static java.lang.String.format;
+import static java.util.concurrent.CompletableFuture.completedFuture;
 
 /**
  * The type Processed nodes edges and config.
@@ -193,11 +196,24 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 				throw new GraphStateException(exceptionMessage);
 			}
 
-			sgEdgesEnd.stream()
-					.map(e -> e.withSourceAndTargetIdsUpdated(subgraphNode, subgraphNode::formatId,
-							id -> (Objects.equals(id, END) ? edgeWithSubgraphSourceId.target()
-									: new EdgeValue(subgraphNode.formatId(id)))))
-					.forEach(edges.elements::add);
+			var exitTarget = edgeWithSubgraphSourceId.target();
+			Function<String, EdgeValue> endTarget = id -> (Objects.equals(id, END) ? exitTarget
+					: new EdgeValue(subgraphNode.formatId(id)));
+			// A conditional route to END inside the subgraph can only name a node, so when
+			// the subgraph's own exit is conditional too, that route goes through an exit
+			// node that carries the parent's exit edge.
+			Function<String, EdgeValue> conditionalEndTarget = endTarget;
+			if (exitTarget.id() == null && sgEdgesEnd.stream().anyMatch(ProcessedNodesEdgesAndConfig::isConditional)) {
+				var exitId = subgraphNode.formatId(END);
+				nodes.elements.add(new Node(exitId, compileConfig -> (state, runnableConfig) -> completedFuture(Map.of())));
+				edges.elements.add(new Edge(exitId, exitTarget));
+				inlinePaths.put(exitId, List.of(subgraphNode.id()));
+				conditionalEndTarget = id -> new EdgeValue(Objects.equals(id, END) ? exitId : subgraphNode.formatId(id));
+			}
+			for (var sgEdgeEnd : sgEdgesEnd) {
+				edges.elements.add(sgEdgeEnd.withSourceAndTargetIdsUpdated(subgraphNode, subgraphNode::formatId,
+						isConditional(sgEdgeEnd) ? conditionalEndTarget : endTarget));
+			}
 			edges.elements.remove(edgeWithSubgraphSourceId);
 
 			//
@@ -225,6 +241,10 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 		keyStrategyRules.addAll(0, descendantRules);
 		return new ProcessedNodesEdgesAndConfig(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap,
 				List.copyOf(keyStrategyRules), Map.copyOf(parallelJoins), Map.copyOf(inlinePaths));
+	}
+
+	private static boolean isConditional(Edge edge) {
+		return edge.targets().stream().anyMatch(target -> target.id() == null);
 	}
 
 	/**
