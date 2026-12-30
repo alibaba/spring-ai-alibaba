@@ -59,7 +59,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
   const { currentThreadId, createThread, isNewlyCreatedThread, appName, userId, mode, selectedGraph } = useThreads();
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const loadThreadMessages = async (threadId: string) => {
+  const loadThreadMessages = async (threadId: string, isCancelled: () => boolean) => {
     if (mode === 'agent' && !appName) return;
     if (mode === 'graph' && !selectedGraph) return;
     setIsLoadingMessages(true);
@@ -70,6 +70,8 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
       const session = mode === 'graph'
         ? await apiClient.getGraphSession(selectedGraph, userId, threadId)
         : await apiClient.getSession(appName, userId, threadId);
+
+      if (isCancelled()) return;
 
       console.log('[Stream] Loaded session:', session);
 
@@ -103,21 +105,25 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
         }
       }
     } catch (error) {
+      if (isCancelled()) return;
       console.error("Failed to load thread messages:", error);
       toast.error("Failed to load thread messages");
       setMessages([]);
     } finally {
-      setIsLoadingMessages(false);
+      if (!isCancelled()) setIsLoadingMessages(false);
     }
   };
 
   // Load messages when thread or selected agent changes
   useEffect(() => {
+    let cancelled = false;
     if (currentThreadId && appName) {
-      loadThreadMessages(currentThreadId);
+      loadThreadMessages(currentThreadId, () => cancelled);
     } else if (!currentThreadId) {
       setMessages([]);
+      setIsLoadingMessages(false);
     }
+    return () => { cancelled = true; };
   }, [currentThreadId, appName, mode, selectedGraph, userId]);
 
   const sendMessage = useCallback(
