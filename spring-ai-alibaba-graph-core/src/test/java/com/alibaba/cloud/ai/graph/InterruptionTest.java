@@ -22,6 +22,7 @@ import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
+import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import com.alibaba.cloud.ai.graph.utils.EdgeMappings;
 
@@ -52,6 +53,33 @@ public class InterruptionTest {
 
 	private AsyncNodeActionWithConfig _nodeAction(String id) {
 		return node_async((state, config) -> Map.of("messages", id));
+	}
+
+	@Test
+	void resumeRemovesMarkedKeysBeforeRunningTheNextNode() throws Exception {
+		var workflow = new StateGraph(() -> Map.of("items", new AppendStrategy(), "draft", KeyStrategy.REPLACE))
+			.addNode("prepare", node_async((state, config) -> Map.of("items", List.of("order-1"), "draft", "pending")))
+			.addNode("check", node_async((state, config) -> Map.of("sawItems", state.value("items").isPresent(),
+					"sawDraft", state.value("draft").isPresent())))
+			.addEdge(START, "prepare")
+			.addEdge("prepare", "check")
+			.addEdge("check", END)
+			.compile(CompileConfig.builder().interruptBefore("check").build());
+
+		var run = RunnableConfig.builder().threadId("resume-removal").build();
+		workflow.invoke(Map.of(), run);
+		var paused = workflow.getState(run);
+		assertEquals("check", paused.next());
+		assertEquals(List.of("order-1"), paused.state().data().get("items"));
+		assertEquals("pending", paused.state().data().get("draft"));
+
+		workflow.invoke(Map.of("items", OverAllState.MARK_FOR_REMOVAL, "draft", OverAllState.MARK_FOR_REMOVAL),
+				run.withResume());
+		var saved = workflow.getState(run).state().data();
+		assertEquals(false, saved.get("sawItems"));
+		assertEquals(false, saved.get("sawDraft"));
+		assertFalse(saved.containsKey("items"));
+		assertFalse(saved.containsKey("draft"));
 	}
 
 	@ParameterizedTest

@@ -239,7 +239,7 @@ public final class OverAllState implements Serializable {
 
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
 		input.keySet().stream().filter(key -> keyStrategies.containsKey(key)).forEach(key -> {
-			applyUpdate(data, key, input, keyStrategies.get(key), false);
+			applyUpdate(data, key, input, keyStrategies.get(key));
 		});
 		return this;
 	}
@@ -287,7 +287,7 @@ public final class OverAllState implements Serializable {
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
 			}
-			applyUpdate(data, key, partialState, strategy, true);
+			applyUpdate(data, key, partialState, strategy);
 		});
 		return data();
 	}
@@ -311,18 +311,18 @@ public final class OverAllState implements Serializable {
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
 			}
-			applyUpdate(data, key, partialState, strategy, true);
+			applyUpdate(data, key, partialState, strategy);
 		});
 	}
 
 	private static void applyUpdate(Map<String, Object> data, String key, Map<String, Object> updates,
-			KeyStrategy strategy, boolean removeMarkedValue) {
+			KeyStrategy strategy) {
 		boolean replace = strategy.getClass() == ReplaceStrategy.class;
 		if (replace && CheckpointStateValues.copyDeferredValue(data, updates, key)) {
 			return;
 		}
 		Object value = updates.get(key);
-		if (removeMarkedValue && value == MARK_FOR_REMOVAL) {
+		if (value == MARK_FOR_REMOVAL) {
 			CheckpointStateValues.removeWithoutReading(data, key);
 		}
 		else if (!CheckpointStateValues.applyDelta(data, key, strategy, value)) {
@@ -418,7 +418,7 @@ public final class OverAllState implements Serializable {
 			}
 			for (String key : partialState.keySet()) {
 				var strategy = keyStrategies == null ? null : keyStrategies.get(key);
-				applyUpdate(result, key, partialState, strategy == null ? KeyStrategy.REPLACE : strategy, true);
+				applyUpdate(result, key, partialState, strategy == null ? KeyStrategy.REPLACE : strategy);
 				if (!CheckpointStateValues.isDeferred(result, key) && result.get(key) == null) {
 					CheckpointStateValues.removeWithoutReading(result, key);
 				}
