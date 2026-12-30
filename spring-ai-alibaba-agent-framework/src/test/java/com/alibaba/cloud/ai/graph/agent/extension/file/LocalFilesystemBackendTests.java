@@ -123,6 +123,46 @@ class LocalFilesystemBackendTests {
 	}
 
 	@Test
+	@Timeout(5)
+	void editRejectsEmptyOldStringWithoutHanging(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("app.yml"), "name: demo\n");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), false, 10);
+
+		EditResult emptyResult = backend.edit("app.yml", "", "feature: true\n", false);
+		assertEquals("Error: old_string cannot be empty", emptyResult.getError());
+		assertEquals(0, emptyResult.getOccurrences());
+		assertEquals("name: demo\n", Files.readString(root.resolve("app.yml")));
+
+		EditResult nullResult = backend.edit("app.yml", null, "feature: true\n", false);
+		assertEquals("Error: old_string cannot be empty", nullResult.getError());
+		assertEquals("name: demo\n", Files.readString(root.resolve("app.yml")));
+	}
+
+	@Test
+	@Timeout(5)
+	void editAllowsWhitespaceOnlyOldString(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("app.yml"), "hello world");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), false, 10);
+
+		EditResult result = backend.edit("app.yml", " ", "-", false);
+		assertNull(result.getError());
+		assertEquals(1, result.getOccurrences());
+		assertEquals("hello-world", Files.readString(root.resolve("app.yml")));
+	}
+
+	@Test
+	@Timeout(5)
+	void editAllowsTabOnlyOldString(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("app.yml"), "hello\tworld");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), false, 10);
+
+		EditResult result = backend.edit("app.yml", "\t", "-", false);
+		assertNull(result.getError());
+		assertEquals(1, result.getOccurrences());
+		assertEquals("hello-world", Files.readString(root.resolve("app.yml")));
+	}
+
+	@Test
 	@Timeout(15)
 	void ripgrepReadsMatchesWhileDrainingLargeStderr(@TempDir Path tempDir) throws Exception {
 		Path target = Files.writeString(tempDir.resolve("target.txt"), "needle");
