@@ -271,7 +271,10 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 		private boolean managedCheckpoints = true;
 
-		/** Enables the transactional checkpoint protocol. Legacy mode is the default. */
+		/**
+		 * Configures the transactional checkpoint protocol, which is enabled by default.
+		 * Pass {@code false} to use legacy mode.
+		 */
 		public Builder managedCheckpoints(boolean enabled) {
 			this.managedCheckpoints = enabled;
 			return this;
