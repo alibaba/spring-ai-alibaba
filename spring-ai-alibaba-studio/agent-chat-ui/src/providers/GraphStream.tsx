@@ -34,11 +34,16 @@ interface GraphStreamContextType {
   clearRun: () => void;
 }
 
-const GraphStreamContext = createContext<GraphStreamContextType | undefined>(undefined);
+const EMPTY_NODE_OUTPUTS: GraphNodeOutput[] = [];
+
+const GraphStreamContext = createContext<GraphStreamContextType | undefined>(
+  undefined,
+);
 
 export function useGraphStream() {
   const ctx = useContext(GraphStreamContext);
-  if (!ctx) throw new Error("useGraphStream must be used within GraphStreamProvider");
+  if (!ctx)
+    throw new Error("useGraphStream must be used within GraphStreamProvider");
   return ctx;
 }
 
@@ -48,11 +53,20 @@ interface GraphStreamProviderProps {
 
 export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
   const { graphName, userId, currentThreadId } = useGraphThreads();
+  const [runOwner, setRunOwner] = useState<{
+    graphName: string;
+    threadId: string;
+  } | null>(null);
   const [nodeOutputs, setNodeOutputs] = useState<GraphNodeOutput[]>([]);
-  const [currentState, setCurrentState] = useState<Record<string, unknown> | null>(null);
+  const [currentState, setCurrentState] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const [accumulatedChunk, setAccumulatedChunk] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
-  const [selectedNodeIndex, setSelectedNodeIndex] = useState<number | null>(null);
+  const [selectedNodeIndex, setSelectedNodeIndex] = useState<number | null>(
+    null,
+  );
   const abortRef = useRef<AbortController | null>(null);
 
   const clearRun = useCallback(() => {
@@ -78,6 +92,7 @@ export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
       abortRef.current?.abort();
       abortRef.current = new AbortController();
       clearRun();
+      setRunOwner({ graphName, threadId: activeThreadId });
       setIsStreaming(true);
 
       let index = 0;
@@ -88,7 +103,7 @@ export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
           userId,
           activeThreadId,
           { messageType: "user", content: content.trim() },
-          abortRef.current.signal
+          abortRef.current.signal,
         )) {
           setNodeOutputs((prev) => [
             ...prev,
@@ -97,7 +112,7 @@ export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
           if (event.state != null) {
             setCurrentState(event.state);
           }
-          const text = event.chunk ?? (event.message?.content ?? "");
+          const text = event.chunk ?? event.message?.content ?? "";
           if (text) {
             setAccumulatedChunk((prev) => prev + text);
           }
@@ -111,24 +126,39 @@ export function GraphStreamProvider({ children }: GraphStreamProviderProps) {
         abortRef.current = null;
       }
     },
-    [graphName, userId, currentThreadId, clearRun]
+    [graphName, userId, currentThreadId, clearRun],
   );
+
+  // The thread selector remains usable while the active run is streaming.
+  const isSelectedRun =
+    runOwner?.graphName === graphName && runOwner.threadId === currentThreadId;
 
   const value = useMemo(
     () => ({
+      nodeOutputs: isSelectedRun ? nodeOutputs : EMPTY_NODE_OUTPUTS,
+      currentState: isSelectedRun ? currentState : null,
+      accumulatedChunk: isSelectedRun ? accumulatedChunk : "",
+      isStreaming,
+      selectedNodeIndex: isSelectedRun ? selectedNodeIndex : null,
+      setSelectedNodeIndex,
+      sendMessage,
+      clearRun,
+    }),
+    [
+      isSelectedRun,
       nodeOutputs,
       currentState,
       accumulatedChunk,
       isStreaming,
       selectedNodeIndex,
-      setSelectedNodeIndex,
       sendMessage,
       clearRun,
-    }),
-    [nodeOutputs, currentState, accumulatedChunk, isStreaming, selectedNodeIndex, sendMessage, clearRun]
+    ],
   );
 
   return (
-    <GraphStreamContext.Provider value={value}>{children}</GraphStreamContext.Provider>
+    <GraphStreamContext.Provider value={value}>
+      {children}
+    </GraphStreamContext.Provider>
   );
 }
