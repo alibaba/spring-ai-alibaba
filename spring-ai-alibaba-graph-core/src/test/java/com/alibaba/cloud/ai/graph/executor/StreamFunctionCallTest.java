@@ -265,6 +265,15 @@ public class StreamFunctionCallTest {
 		String nestedWsArgs = aggregateSingleToolCall(nestedDeltaAfterLeadingWhitespace).arguments();
 		assertEquals(" {\"x\":{\"x\":1}}", nestedWsArgs);
 		assertEquals(1, mapper.readTree(nestedWsArgs).get("x").get("x").asInt());
+
+		List<ChatResponse> cumulativeSnapshotsAfterWhitespaceFirstChunk = List.of(
+				toolCallChunk("call_ws_first_snap", "echo", " "),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":"),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":1"),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":1}"));
+		String wsFirstSnapArgs = aggregateSingleToolCall(cumulativeSnapshotsAfterWhitespaceFirstChunk).arguments();
+		assertEquals(" {\"x\":1}", wsFirstSnapArgs);
+		assertEquals(1, mapper.readTree(wsFirstSnapArgs).get("x").asInt());
 	}
 
 	private static AssistantMessage.ToolCall aggregateSingleToolCall(List<ChatResponse> chunks) {

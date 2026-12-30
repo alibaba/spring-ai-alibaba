@@ -236,6 +236,10 @@ public final class ChatResponseStreamAggregator {
 
         String trimmedPrevious = stripJsonWhitespace(previousArguments);
         if (trimmedPrevious.isEmpty()) {
+            if (currentArguments.startsWith(previousArguments)
+                    && isValidJsonContainerPrefix(stripLeadingJsonWhitespace(currentArguments))) {
+                return currentArguments;
+            }
             return previousArguments + currentArguments;
         }
 
