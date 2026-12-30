@@ -169,6 +169,49 @@ public class CompiledSubGraphTest {
 	}
 
 	@Test
+	void resumeAcceptsEditsForUntrackedChildInputs() throws Exception {
+		var child = new StateGraph()
+			.addNode("read", node_async(state -> Map.of("seen", state.value("temp").orElseThrow())))
+			.addEdge(START, "read").addEdge("read", END)
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("temp").build());
+		var graph = new StateGraph()
+			.addNode("before", node_async(state -> Map.of("temp", "old")))
+			.addNode("child", child)
+			.addEdge(START, "before").addEdge("before", "child").addEdge("child", END)
+			.compile(CompileConfig.builder().interruptBefore("child").build());
+		var run = RunnableConfig.builder().threadId("resume-untracked").build();
+		graph.invoke(Map.of(), run);
+		var result = graph.invoke(Map.of("temp", "new"), run.withResume()).orElseThrow();
+		assertEquals("new", result.value("seen").orElseThrow());
+	}
+
+	@Test
+	void catchAllRuleLeavesExecutionIdAvailableForObservation() throws Exception {
+		var strategies = KeyStrategy.builder().addPatternStrategy(".*", KeyStrategy.APPEND).build();
+		var graph = new StateGraph(strategies)
+			.addNode("record", node_async(state -> Map.of("trace", "event")))
+			.addEdge(START, "record").addEdge("record", END).compile();
+		var result = graph.invoke(Map.of()).orElseThrow();
+		assertInstanceOf(String.class, result.value(GraphLifecycleListener.EXECUTION_ID_KEY).orElseThrow());
+		assertEquals(List.of("event"), result.value("trace").orElseThrow());
+	}
+
+	@Test
+	void projectedChildRulesDoNotReducePrivateKeysInTheParent() throws Exception {
+		var strategies = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build();
+		var child = new StateGraph(strategies)
+			.addNode("record", node_async(state -> Map.of("trace.shared", "event")))
+			.addEdge(START, "record").addEdge("record", END).compile();
+		var graph = new StateGraph()
+			.addNode("child", child, Set.of(), Set.of("trace.shared"))
+			.addNode("next", node_async(state -> Map.of("trace.private", "last", "trace.shared", "next")))
+			.addEdge(START, "child").addEdge("child", "next").addEdge("next", END).compile();
+		var result = graph.invoke(Map.of("trace.private", "first")).orElseThrow();
+		assertEquals("last", result.value("trace.private").orElseThrow());
+		assertEquals(List.of("event", "next"), result.value("trace.shared").orElseThrow());
+	}
+
+	@Test
 	void childUntrackedFallbackDoesNotMaskAParentRule() throws Exception {
 		var child = new StateGraph()
 			.addNode("noop", node_async(state -> Map.of()))

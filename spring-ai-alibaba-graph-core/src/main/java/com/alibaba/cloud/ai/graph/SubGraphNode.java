@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static java.lang.String.format;
 
@@ -39,6 +40,11 @@ public interface SubGraphNode {
 	 * @return {@code StateGraph<State>} representation of the subgraph.
 	 */
 	StateGraph subGraph();
+
+	/** Keys accepted on resume even when the parent has no matching strategy. */
+	default Set<String> resumeFallbackKeys() {
+		return Set.of();
+	}
 
 	default Map<String, KeyStrategy> keyStrategies() {
 		return Map.of();

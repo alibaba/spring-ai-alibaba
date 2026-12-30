@@ -56,7 +56,9 @@ public final class KeyStrategyResolver {
 				return exact;
 			}
 		}
-		if (rules != null) {
+		// Observation listeners rely on the execution ID being a scalar. A broad
+		// application rule must not reduce this engine-generated value.
+		if (rules != null && !GraphLifecycleListener.EXECUTION_ID_KEY.equals(key)) {
 			for (var i = rules.size() - 1; i >= 0; i--) {
 				var rule = rules.get(i);
 				if (rule.matches(key)) {

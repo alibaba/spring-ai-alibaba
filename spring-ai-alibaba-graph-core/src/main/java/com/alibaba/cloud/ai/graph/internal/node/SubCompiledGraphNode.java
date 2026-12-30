@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import static com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent;
 
@@ -97,8 +98,23 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 	}
 
 	@Override
+	public Set<String> resumeFallbackKeys() {
+		var keys = subGraph.resumeFallbackKeys();
+		return outputKeys == null ? keys : keys.stream().filter(outputKeys::contains).collect(Collectors.toSet());
+	}
+
+	@Override
 	public List<KeyStrategyRule> keyStrategyRules() {
-		return subGraph.getKeyStrategyRules();
+		var rules = subGraph.getKeyStrategyRules();
+		if (outputKeys == null || rules.isEmpty()) {
+			return rules;
+		}
+		if (outputKeys.isEmpty()) {
+			return List.of();
+		}
+		return rules.stream()
+			.map(rule -> new KeyStrategyRule(key -> outputKeys.contains(key) && rule.matches(key), rule.strategy()))
+			.toList();
 	}
 
 }

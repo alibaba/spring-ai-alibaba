@@ -157,7 +157,8 @@ public class CompiledGraph {
 				.map(e -> Map.entry(e.getKey(), e.getValue()))
 				.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
-		this.processedData = ProcessedNodesEdgesAndConfig.process(stateGraph, compileConfig);
+		var resumeKeys = new LinkedHashSet<>(compileConfig.untrackedCheckpointKeys());
+		this.processedData = ProcessedNodesEdgesAndConfig.process(stateGraph, compileConfig, resumeKeys);
 
 		// set extra Key and KeyStrategy defined from sub Graphs (StateGraph)
 		for (var entry : processedData.keyStrategyMap().entrySet()) {
@@ -170,7 +171,9 @@ public class CompiledGraph {
 		var rules = new ArrayList<KeyStrategyRule>(processedData.keyStrategyRules());
 		rules.addAll(stateGraph.getKeyStrategyFactory().rules());
 		this.keyStrategyRules = List.copyOf(rules);
-		for (String key : compileConfig.untrackedCheckpointKeys()) {
+		// A child may need an input on resume. Only synthesize REPLACE after every
+		// explicit strategy and matching rule has had a chance to handle that key.
+		for (String key : resumeKeys) {
 			if (!KeyStrategyResolver.contains(keyStrategyMap, keyStrategyRules, key)) {
 				keyStrategyMap.put(key, KeyStrategy.REPLACE);
 				untrackedFallbacks.add(key);
@@ -970,6 +973,11 @@ public class CompiledGraph {
 	 */
 	public Map<String, KeyStrategy> getKeyStrategyMap() {
 		return keyStrategyMap;
+	}
+
+	/** Keys whose implicit replacement may be overridden by an enclosing graph. */
+	public Set<String> resumeFallbackKeys() {
+		return Set.copyOf(untrackedFallbacks);
 	}
 
 	/**
