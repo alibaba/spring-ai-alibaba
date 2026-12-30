@@ -257,6 +257,14 @@ public class StreamFunctionCallTest {
 		String unicodeWsArgs = aggregateSingleToolCall(unicodeIdeographicSpace).arguments();
 		assertEquals("[\"\u3000[\"]", unicodeWsArgs);
 		assertEquals("\u3000[", mapper.readTree(unicodeWsArgs).get(0).asText());
+
+		List<ChatResponse> nestedDeltaAfterLeadingWhitespace = List.of(
+				toolCallChunk("call_nested_ws", "echo", " {\"x\":"),
+				toolCallChunk("call_nested_ws", "echo", "{\"x\":1"),
+				toolCallChunk("call_nested_ws", "echo", "}}"));
+		String nestedWsArgs = aggregateSingleToolCall(nestedDeltaAfterLeadingWhitespace).arguments();
+		assertEquals(" {\"x\":{\"x\":1}}", nestedWsArgs);
+		assertEquals(1, mapper.readTree(nestedWsArgs).get("x").get("x").asInt());
 	}
 
 	private static AssistantMessage.ToolCall aggregateSingleToolCall(List<ChatResponse> chunks) {

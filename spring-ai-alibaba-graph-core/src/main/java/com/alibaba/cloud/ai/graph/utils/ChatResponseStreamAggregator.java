@@ -244,7 +244,9 @@ public final class ChatResponseStreamAggregator {
         String currentNoLeading = stripLeadingJsonWhitespace(currentArguments);
         if (currentNoLeading.length() > previousNoLeading.length()
                 && currentNoLeading.startsWith(previousNoLeading)
-                && isValidJsonContainerPrefix(currentNoLeading)) {
+                && (currentArguments.startsWith(previousArguments)
+                        ? isValidJsonContainerPrefix(currentNoLeading)
+                        : isCompleteJsonContainer(currentNoLeading))) {
             return previousArguments.substring(0, leadingWhitespaceLength) + currentNoLeading;
         }
 
