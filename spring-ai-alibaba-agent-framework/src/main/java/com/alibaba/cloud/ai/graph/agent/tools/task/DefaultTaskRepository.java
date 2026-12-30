@@ -16,10 +16,13 @@
 package com.alibaba.cloud.ai.graph.agent.tools.task;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -36,16 +39,24 @@ public class DefaultTaskRepository implements TaskRepository {
 
 	private final boolean ownsExecutor;
 
+	private volatile boolean forcedShutdown;
+
 	/**
-	 * Create a repository with a default cached thread pool executor.
+	 * Use at most 200 workers. As with a cached pool, hand work directly to a worker
+	 * so a child cannot queue behind parents waiting for it. At capacity, reject
+	 * submission without displacing the old task or blocking the caller.
 	 */
 	public DefaultTaskRepository() {
-		this(Executors.newCachedThreadPool(r -> {
+		this(createDefaultExecutor(), true);
+	}
+
+	static ThreadPoolExecutor createDefaultExecutor() {
+		return new ThreadPoolExecutor(0, 200, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
 			Thread thread = new Thread(r);
 			thread.setDaemon(true);
 			thread.setName("background-task-" + thread.getId());
 			return thread;
-		}), true);
+		});
 	}
 
 	/**
@@ -70,20 +81,56 @@ public class DefaultTaskRepository implements TaskRepository {
 
 	@Override
 	public BackgroundTask putTask(String taskId, Supplier<String> taskExecution) {
-		CompletableFuture<String> future = CompletableFuture.supplyAsync(taskExecution, this.executor);
-		BackgroundTask backgroundTask = new BackgroundTask(taskId, future);
-		this.backgroundTasks.put(taskId, backgroundTask);
+		Objects.requireNonNull(taskId, "taskId");
+		Objects.requireNonNull(taskExecution, "taskExecution");
+		CompletableFuture<String> future = new CompletableFuture<>();
+		// CompletableFuture cancellation alone cannot interrupt a running supplier.
+		FutureTask<Void> worker = new FutureTask<>(() -> {
+			try {
+				future.complete(taskExecution.get());
+			}
+			catch (Throwable ex) {
+				future.completeExceptionally(ex);
+			}
+		}, null);
+		ExecutorService taskExecutor = this.executor;
+		BackgroundTask backgroundTask = new BackgroundTask(taskId, future) {
+
+			@Override
+			public boolean cancel(boolean mayInterruptIfRunning) {
+				if (!super.cancel(mayInterruptIfRunning)) {
+					return false;
+				}
+				worker.cancel(mayInterruptIfRunning);
+				if (taskExecutor instanceof ThreadPoolExecutor pool) {
+					pool.remove(worker);
+				}
+				return true;
+			}
+
+		};
+		taskExecutor.execute(worker);
+		BackgroundTask previous = this.backgroundTasks.put(taskId, backgroundTask);
+		cancelIfRunning(previous);
+		// Forced shutdown may have drained the worker between execute() and put().
+		if (this.forcedShutdown) {
+			cancelIfRunning(backgroundTask);
+		}
 		return backgroundTask;
 	}
 
 	@Override
 	public void removeTask(String taskId) {
-		this.backgroundTasks.remove(taskId);
+		cancelIfRunning(this.backgroundTasks.remove(taskId));
 	}
 
 	@Override
 	public void clear() {
-		this.backgroundTasks.clear();
+		this.backgroundTasks.forEach((id, task) -> {
+			if (this.backgroundTasks.remove(id, task)) {
+				cancelIfRunning(task);
+			}
+		});
 	}
 
 	/**
@@ -91,6 +138,19 @@ public class DefaultTaskRepository implements TaskRepository {
 	 */
 	public void clearCompletedTasks() {
 		this.backgroundTasks.entrySet().removeIf(entry -> entry.getValue().isCompleted());
+	}
+
+	private static void cancelIfRunning(BackgroundTask task) {
+		if (task != null && !task.isCompleted()) {
+			task.cancel(true);
+		}
+	}
+
+	private void forceShutdown() {
+		this.forcedShutdown = true;
+		this.executor.shutdownNow();
+		// An owned custom executor may have queued work that will never start.
+		this.backgroundTasks.values().forEach(DefaultTaskRepository::cancelIfRunning);
 	}
 
 	/**
@@ -101,11 +161,11 @@ public class DefaultTaskRepository implements TaskRepository {
 			this.executor.shutdown();
 			try {
 				if (!this.executor.awaitTermination(60, TimeUnit.SECONDS)) {
-					this.executor.shutdownNow();
+					forceShutdown();
 				}
 			}
 			catch (InterruptedException e) {
-				this.executor.shutdownNow();
+				forceShutdown();
 				Thread.currentThread().interrupt();
 			}
 		}

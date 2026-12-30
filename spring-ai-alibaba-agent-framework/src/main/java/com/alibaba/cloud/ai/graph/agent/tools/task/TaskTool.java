@@ -32,6 +32,7 @@ import org.springframework.util.StringUtils;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
 
 /**
@@ -97,7 +98,12 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 
 		if (Boolean.TRUE.equals(request.runInBackground())) {
 			String taskId = "task_" + UUID.randomUUID();
-			this.taskRepository.putTask(taskId, () -> executeSubAgent(subAgent, prompt));
+			try {
+				this.taskRepository.putTask(taskId, () -> executeSubAgent(subAgent, prompt));
+			}
+			catch (RejectedExecutionException ex) {
+				return "Error: Background task was not accepted. The executor is busy or shut down.";
+			}
 			return String.format(
 					"task_id: %s%n%nBackground task started. Use TaskOutput tool with task_id='%s' to retrieve results.",
 					taskId, taskId);
