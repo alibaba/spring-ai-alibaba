@@ -274,6 +274,21 @@ public class StreamFunctionCallTest {
 		String wsFirstSnapArgs = aggregateSingleToolCall(cumulativeSnapshotsAfterWhitespaceFirstChunk).arguments();
 		assertEquals(" {\"x\":1}", wsFirstSnapArgs);
 		assertEquals(1, mapper.readTree(wsFirstSnapArgs).get("x").asInt());
+
+		List<ChatResponse> cumulativeStringSnapshots = List.of(
+				toolCallChunk("call_str_snap", "echo", "\"h"),
+				toolCallChunk("call_str_snap", "echo", "\"he"),
+				toolCallChunk("call_str_snap", "echo", "\"hello\""));
+		String strSnapArgs = aggregateSingleToolCall(cumulativeStringSnapshots).arguments();
+		assertEquals("\"hello\"", strSnapArgs);
+		assertEquals("hello", mapper.readTree(strSnapArgs).asText());
+
+		List<ChatResponse> emptyStringIncrementalQuotes = List.of(
+				toolCallChunk("call_empty_str", "echo", "\""),
+				toolCallChunk("call_empty_str", "echo", "\""));
+		String emptyStrArgs = aggregateSingleToolCall(emptyStringIncrementalQuotes).arguments();
+		assertEquals("\"\"", emptyStrArgs);
+		assertEquals("", mapper.readTree(emptyStrArgs).asText());
 	}
 
 	private static AssistantMessage.ToolCall aggregateSingleToolCall(List<ChatResponse> chunks) {

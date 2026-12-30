@@ -254,7 +254,8 @@ public final class ChatResponseStreamAggregator {
             return previousArguments.substring(0, leadingWhitespaceLength) + currentNoLeading;
         }
 
-        if (!"[".equals(trimmedPrevious) && currentNoLeading.equals(previousNoLeading)
+        if (!"[".equals(trimmedPrevious) && !"\"".equals(trimmedPrevious)
+                && currentNoLeading.equals(previousNoLeading)
                 && isValidJsonContainerPrefix(previousNoLeading)) {
             return previousArguments;
         }
@@ -310,7 +311,7 @@ public final class ChatResponseStreamAggregator {
             return JsonPrefixState.INVALID;
         }
         char first = value.charAt(0);
-        if (first != '{' && first != '[') {
+        if (first != '{' && first != '[' && first != '"') {
             return JsonPrefixState.INVALID;
         }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
@@ -326,7 +327,13 @@ public final class ChatResponseStreamAggregator {
                     return JsonPrefixState.INVALID;
                 }
                 lastTokenEnd = (int) parser.currentLocation().getByteOffset();
-                if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+                if (first == '"' && depth == 0 && token == JsonToken.VALUE_STRING) {
+                    rootClosed = true;
+                    if (hasNonWhitespaceBytes(bytes, lastTokenEnd)) {
+                        return JsonPrefixState.INVALID;
+                    }
+                }
+                else if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
                     depth++;
                 }
                 else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
