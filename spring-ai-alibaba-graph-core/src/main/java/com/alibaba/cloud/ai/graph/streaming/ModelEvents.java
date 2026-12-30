@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.streaming;
 
+import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.messages.part.StreamingParts;
@@ -116,8 +117,7 @@ public final class ModelEvents {
 		String delta = current;
 		if (current != null && contentIndex == null && !StreamingParts.isPartial(part)) {
 			String previous = arguments.getOrDefault(index, "");
-			String aggregate = current.startsWith(previous) ? current
-					: previous.startsWith(current) ? previous : previous + current;
+			String aggregate = ChatResponseStreamAggregator.mergeToolArguments(previous, current);
 			delta = aggregate.substring(previous.length());
 			arguments.put(index, aggregate);
 		}
