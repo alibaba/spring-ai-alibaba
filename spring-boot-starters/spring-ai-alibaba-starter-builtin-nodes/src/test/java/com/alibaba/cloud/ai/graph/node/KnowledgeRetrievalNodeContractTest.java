@@ -17,17 +17,23 @@ package com.alibaba.cloud.ai.graph.node;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
 import com.alibaba.cloud.ai.document.DocumentWithScore;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.model.RerankModel;
 import com.alibaba.cloud.ai.model.RerankRequest;
 import com.alibaba.cloud.ai.model.RerankResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.Query;
 import org.springframework.ai.rag.postretrieval.document.DocumentPostProcessor;
@@ -35,6 +41,9 @@ import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
+import static com.alibaba.cloud.ai.graph.StateGraph.END;
+import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -106,7 +115,7 @@ class KnowledgeRetrievalNodeContractTest {
 	}
 
 	@Test
-	void rerankPostProcessorApplyPreservesEvidenceOnModelFailure() {
+	void rerankPostProcessorApplyPreservesEvidenceOnModelFailure() throws Exception {
 		var documents = List.of(new Document("Warranty"), new Document("Returns"));
 		var query = new Query("Returns");
 		var model = mock(RerankModel.class);
@@ -116,7 +125,49 @@ class KnowledgeRetrievalNodeContractTest {
 
 		assertThat(ranker.process(query, documents)).isSameAs(documents);
 		assertThat(ranker.apply(query, documents)).isSameAs(documents);
-		verify(model, times(2)).call(any(RerankRequest.class));
+		assertThat(retrievalNode(model, documents).apply(new OverAllState())).containsEntry("output", documents);
+		verify(model, times(3)).call(any(RerankRequest.class));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void rerankCancellationStopsRetrievalAndDownstreamExecution(boolean wrapped) throws Exception {
+		var documents = List.of(new Document("Warranty"), new Document("Returns"));
+		var query = new Query("Returns");
+		var cancellation = new CancellationException("stopped");
+		var model = mock(RerankModel.class);
+		when(model.call(any(RerankRequest.class)))
+			.thenThrow(wrapped ? new CompletionException(cancellation) : cancellation);
+		DocumentPostProcessor ranker = new KnowledgeRetrievalNode.KnowledgeRetrievalDocumentRanker(model,
+				DashScopeRerankOptions.builder().build());
+		var node = retrievalNode(model, documents);
+
+		assertThatThrownBy(() -> ranker.process(query, documents)).isSameAs(cancellation);
+		assertThatThrownBy(() -> ranker.apply(query, documents)).isSameAs(cancellation);
+		assertThatThrownBy(() -> node.apply(new OverAllState())).isSameAs(cancellation);
+
+		var answers = new AtomicInteger();
+		var graph = new StateGraph().addNode("retrieve", node_async(node))
+			.addNode("answer", node_async(state -> {
+				answers.incrementAndGet();
+				return Map.of();
+			}))
+			.addEdge(START, "retrieve")
+			.addEdge("retrieve", "answer")
+			.addEdge("answer", END)
+			.compile();
+		assertThatThrownBy(() -> graph.invoke(Map.of())).isSameAs(cancellation);
+		assertThat(answers).hasValue(0);
+	}
+
+	private static KnowledgeRetrievalNode retrievalNode(RerankModel model, List<Document> documents) {
+		return KnowledgeRetrievalNode.builder()
+			.userPrompt("Returns")
+			.documentRetriever(query -> documents)
+			.enableRanker(true)
+			.rerankModel(model)
+			.rerankOptions(DashScopeRerankOptions.builder().build())
+			.build();
 	}
 
 	private static DocumentWithScore rankedDocument(String id, double score) {
