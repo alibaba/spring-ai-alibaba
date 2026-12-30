@@ -125,6 +125,33 @@ class ParallelPathExecutionTest {
 	}
 
 	@Test
+	void resumedParallelPathKeepsInvocationRules(@TempDir Path folder) throws Exception {
+		var attempts = new AtomicInteger();
+		var graph = new StateGraph()
+			.addNode("prepare", (state, config) -> completedFuture(Map.of("trace.a", List.of("first"))))
+			.addNode("retry", (state, config) -> {
+				if (attempts.getAndIncrement() == 0) {
+					throw new IllegalStateException("retry this branch");
+				}
+				return completedFuture(Map.of("trace.a", List.of("second")));
+			})
+			.addNode("read", (state, config) -> completedFuture(Map.of("seen", state.value("trace.a").orElseThrow())))
+			.addNode("short", (state, config) -> completedFuture(Map.of()))
+			.addNode("join", (state, config) -> completedFuture(Map.of()))
+			.addEdge(START, List.of("prepare", "short"))
+			.addEdge("prepare", "retry").addEdge("retry", "read").addEdge("read", "join")
+			.addEdge("short", "join").addEdge("join", END).addParallelJoin(START, "join")
+			.compile(durable(folder));
+		var config = RunnableConfig.builder().threadId("resume-path-rules").build();
+		var rules = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build().rules();
+		var input = OverAllStateBuilder.builder().withKeyStrategyRules(rules).build();
+		assertThrows(IllegalStateException.class, () -> graph.invoke(input, config));
+		var resume = OverAllStateBuilder.builder().withKeyStrategyRules(rules).build();
+		var result = graph.invoke(resume, config.withResume()).orElseThrow();
+		assertEquals(List.of("first", "second"), result.value("seen").orElseThrow());
+	}
+
+	@Test
 	void reportsWhichForkCanSkipADeclaredJoin() throws Exception {
 		var graph = new StateGraph()
 				.addNode("left", (state, config) -> completedFuture(Map.of()))

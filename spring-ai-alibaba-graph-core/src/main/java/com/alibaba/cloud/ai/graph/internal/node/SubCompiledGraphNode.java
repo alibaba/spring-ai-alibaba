@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
@@ -25,6 +26,7 @@ import com.alibaba.cloud.ai.graph.SubGraphNode;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -93,6 +95,20 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 		}
 		strategies.put(outputKey, new ReplaceStrategy());
 		return strategies;
+	}
+
+	@Override
+	public List<KeyStrategyRule> keyStrategyRules() {
+		var rules = subGraph.getKeyStrategyRules();
+		if (outputKeys == null || rules.isEmpty()) {
+			return rules;
+		}
+		if (outputKeys.isEmpty()) {
+			return List.of();
+		}
+		return rules.stream()
+			.map(rule -> new KeyStrategyRule(key -> outputKeys.contains(key) && rule.matches(key), rule.strategy()))
+			.toList();
 	}
 
 }

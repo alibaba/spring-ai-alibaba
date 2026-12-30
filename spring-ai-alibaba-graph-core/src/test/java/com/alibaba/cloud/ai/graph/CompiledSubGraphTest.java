@@ -149,6 +149,88 @@ public class CompiledSubGraphTest {
 	}
 
 	@Test
+	void resumedChildReceivesAnEditCoveredOnlyByAGraphRule() throws Exception {
+		var saver = SaverConfig.builder().register(MemorySaver.builder().build()).build();
+		var strategies = KeyStrategy.builder().addPrefixStrategy("edit.", KeyStrategy.REPLACE).build();
+		var child = new StateGraph(strategies)
+			.addNode("pause", node_async(state -> Map.of()))
+			.addNode("read", node_async(state -> Map.of("seen", state.value("edit.value").orElseThrow())))
+			.addEdge(START, "pause").addEdge("pause", "read").addEdge("read", END)
+			.compile(CompileConfig.builder().saverConfig(saver).interruptAfter("pause").build());
+		var graph = new StateGraph().addNode("child", child).addEdge(START, "child").addEdge("child", END)
+			.compile(CompileConfig.builder().saverConfig(saver).build());
+		var config = RunnableConfig.builder().threadId("resume-with-rule").build();
+		assertInstanceOf(InterruptionMetadata.class,
+				graph.invokeAndGetResponse(Map.of("edit.value", "before"), config).resultValue().orElseThrow());
+		var input = OverAllStateBuilder.builder().withKeyStrategies(graph.getKeyStrategyMap())
+			.putData("edit.value", "after").build();
+		var result = graph.invoke(input, config.withResume()).orElseThrow();
+		assertEquals("after", result.value("seen").orElseThrow());
+	}
+
+	@Test
+	void resumeAcceptsEditsForUntrackedChildInputs() throws Exception {
+		var child = new StateGraph()
+			.addNode("read", node_async(state -> Map.of("seen", state.value("temp").orElseThrow())))
+			.addEdge(START, "read").addEdge("read", END)
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("temp").build());
+		var graph = new StateGraph()
+			.addNode("before", node_async(state -> Map.of("temp", "old")))
+			.addNode("child", child)
+			.addEdge(START, "before").addEdge("before", "child").addEdge("child", END)
+			.compile(CompileConfig.builder().interruptBefore("child").build());
+		var run = RunnableConfig.builder().threadId("resume-untracked").build();
+		graph.invoke(Map.of(), run);
+		var result = graph.invoke(Map.of("temp", "new"), run.withResume()).orElseThrow();
+		assertEquals("new", result.value("seen").orElseThrow());
+	}
+
+	@Test
+	void catchAllRuleLeavesExecutionIdAvailableForObservation() throws Exception {
+		var strategies = KeyStrategy.builder().addPatternStrategy(".*", KeyStrategy.APPEND).build();
+		var graph = new StateGraph(strategies)
+			.addNode("record", node_async(state -> Map.of("trace", "event")))
+			.addEdge(START, "record").addEdge("record", END).compile();
+		var result = graph.invoke(Map.of()).orElseThrow();
+		assertInstanceOf(String.class, result.value(GraphLifecycleListener.EXECUTION_ID_KEY).orElseThrow());
+		assertEquals(List.of("event"), result.value("trace").orElseThrow());
+	}
+
+	@Test
+	void projectedChildRulesDoNotReducePrivateKeysInTheParent() throws Exception {
+		var strategies = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build();
+		var child = new StateGraph(strategies)
+			.addNode("record", node_async(state -> Map.of("trace.shared", "event")))
+			.addEdge(START, "record").addEdge("record", END).compile();
+		var graph = new StateGraph()
+			.addNode("child", child, Set.of(), Set.of("trace.shared"))
+			.addNode("next", node_async(state -> Map.of("trace.private", "last", "trace.shared", "next")))
+			.addEdge(START, "child").addEdge("child", "next").addEdge("next", END).compile();
+		var result = graph.invoke(Map.of("trace.private", "first")).orElseThrow();
+		assertEquals("last", result.value("trace.private").orElseThrow());
+		assertEquals(List.of("event", "next"), result.value("trace.shared").orElseThrow());
+	}
+
+	@Test
+	void childUntrackedFallbackDoesNotMaskAParentRule() throws Exception {
+		var child = new StateGraph()
+			.addNode("noop", node_async(state -> Map.of()))
+			.addEdge(START, "noop").addEdge("noop", END)
+			.compile(CompileConfig.builder().untrackedCheckpointKeys("trace.a").build());
+		var strategies = KeyStrategy.builder().addPrefixStrategy("trace.", KeyStrategy.APPEND).build();
+		var graph = new StateGraph(strategies)
+			.addNode("first", node_async(state -> Map.of("trace.a", List.of("first"))))
+			.addNode("second", node_async(state -> Map.of("trace.a", List.of("second"))))
+			.addNode("read", node_async(state -> Map.of("seen", state.value("trace.a").orElseThrow())))
+			.addNode("child", child)
+			.addEdge(START, "first").addEdge("first", "second").addEdge("second", "read")
+			.addEdge("read", "child").addEdge("child", END).compile();
+		assertEquals(List.of("first", "second"), graph.invoke(Map.of()).orElseThrow().value("seen").orElseThrow());
+		var fallback = assertInstanceOf(ReplaceStrategy.class, child.getKeyStrategyMap().get("trace.a"));
+		assertEquals("new", fallback.apply("old", "new"));
+	}
+
+	@Test
 	void startsACompiledChildInsideAnInlineGraphWhenResumingBeforeIt() throws Exception {
 		var child = new StateGraph().addNode("write", node_async(state -> Map.of("written", true)))
 			.addEdge(START, "write").addEdge("write", END).compile();

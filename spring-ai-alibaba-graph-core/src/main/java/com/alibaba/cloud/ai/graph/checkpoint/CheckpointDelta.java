@@ -16,6 +16,8 @@
 package com.alibaba.cloud.ai.graph.checkpoint;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyResolver;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.state.AppenderChannel;
 import com.alibaba.cloud.ai.graph.state.ReplaceAllWith;
@@ -61,15 +63,17 @@ final class CheckpointDelta {
 	private final Map<ReducerId, KeyStrategy> readers = new LinkedHashMap<>();
 
 	CheckpointDelta(StateSerializer serializer, Set<String> keys, Map<String, KeyStrategy> strategies,
-			Set<CheckpointDeltaReducer> readOnlyReducers) {
+			List<KeyStrategyRule> rules, Set<CheckpointDeltaReducer> readOnlyReducers) {
 		this.serializer = serializer;
 		for (var strategy : List.of(new AppendStrategy(), new AppendStrategy(false), new MessageIdStrategy())) {
 			readers.put(idOf(strategy), strategy);
 		}
 		strategies.values().stream().filter(CheckpointDeltaReducer.class::isInstance).forEach(this::register);
+		rules.stream().map(KeyStrategyRule::strategy).filter(CheckpointDeltaReducer.class::isInstance)
+			.forEach(this::register);
 		readOnlyReducers.forEach(this::register);
 		for (String key : keys) {
-			var id = idOf(strategies.get(key));
+			var id = idOf(KeyStrategyResolver.resolve(strategies, rules, key));
 			if (id == null) {
 				throw new IllegalArgumentException("Checkpoint delta key '" + key + "' requires a replayable KeyStrategy");
 			}

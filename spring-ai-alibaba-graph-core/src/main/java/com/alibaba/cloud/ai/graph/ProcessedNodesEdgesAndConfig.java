@@ -35,12 +35,38 @@ import static java.lang.String.format;
  * The type Processed nodes edges and config.
  */
 public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
-		Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, Map<String, String> parallelJoins,
-		Map<String, List<String>> inlineGraphPaths) {
+		Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, List<KeyStrategyRule> keyStrategyRules,
+		Map<String, String> parallelJoins, Map<String, List<String>> inlineGraphPaths) {
+
+	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
+			Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, List<KeyStrategyRule> keyStrategyRules,
+			Map<String, String> parallelJoins) {
+		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, keyStrategyRules, parallelJoins, Map.of());
+	}
 
 	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
 			Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, Map<String, String> parallelJoins) {
-		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, parallelJoins, Map.of());
+		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, KeyStrategyRule.NONE, parallelJoins,
+				Map.of());
+	}
+
+	/**
+	 * Builds the processed data without any rule. The rules of the sub graphs are
+	 * collected by {@link #process(StateGraph, CompileConfig)}, so a caller that builds
+	 * the record by hand has no rule to pass on.
+	 * @param nodes the nodes
+	 * @param edges the edges
+	 * @param interruptsBefore the nodes that interrupt before they run
+	 * @param interruptsAfter the nodes that interrupt after they run
+	 * @param keyStrategyMap the strategies of the exact state keys
+	 * @param parallelJoins the parallel joins
+	 * @param inlineGraphPaths the inline graph paths
+	 */
+	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
+			Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, Map<String, String> parallelJoins,
+			Map<String, List<String>> inlineGraphPaths) {
+		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, KeyStrategyRule.NONE, parallelJoins,
+				inlineGraphPaths);
 	}
 
 	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
@@ -61,15 +87,18 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 
 		var subgraphNodes = stateGraph.nodes.onlySubStateGraphNodes();
 		Map<String, KeyStrategy> keyStrategyMap = new LinkedHashMap<>();
+		List<KeyStrategyRule> keyStrategyRules = new ArrayList<>();
 		for (var node : stateGraph.nodes.elements) {
 			if (node instanceof SubGraphNode subGraphNode) {
-				subGraphNode.keyStrategies().forEach(keyStrategyMap::putIfAbsent);
+				mergeStrategies(keyStrategyMap, keyStrategyRules, subGraphNode.keyStrategies(),
+						subGraphNode.keyStrategyRules());
 			}
 		}
 
 		if (subgraphNodes.isEmpty()) {
 			return new ProcessedNodesEdgesAndConfig(stateGraph.nodes, stateGraph.edges, config.interruptsBefore(),
-					config.interruptsAfter(), keyStrategyMap, Map.copyOf(stateGraph.parallelJoins));
+					config.interruptsAfter(), keyStrategyMap, List.copyOf(keyStrategyRules),
+					Map.copyOf(stateGraph.parallelJoins));
 		}
 
 		var interruptsBefore = config.interruptsBefore();
@@ -80,12 +109,16 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 		var parallelJoins = new LinkedHashMap<>(stateGraph.parallelJoins);
 		var inlinePaths = new LinkedHashMap<String, List<String>>();
 
+		// Collect descendants separately. Rules are resolved from last to first,
+		// so an enclosing graph must come after all its inline descendants.
+		List<KeyStrategyRule> descendantRules = new ArrayList<>();
 		for (var subgraphNode : subgraphNodes) {
 
 			var sgWorkflow = subgraphNode.subGraph();
 
 			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config);
-			processedSubGraph.keyStrategyMap().forEach(keyStrategyMap::putIfAbsent);
+			mergeStrategies(keyStrategyMap, descendantRules, processedSubGraph.keyStrategyMap(),
+					processedSubGraph.keyStrategyRules());
 
 			StateGraph.Nodes processedSubGraphNodes = processedSubGraph.nodes;
 			StateGraph.Edges processedSubGraphEdges = processedSubGraph.edges;
@@ -189,7 +222,32 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 			}
 		}
 
+		keyStrategyRules.addAll(0, descendantRules);
 		return new ProcessedNodesEdgesAndConfig(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap,
-				Map.copyOf(parallelJoins), Map.copyOf(inlinePaths));
+				List.copyOf(keyStrategyRules), Map.copyOf(parallelJoins), Map.copyOf(inlinePaths));
+	}
+
+	/**
+	 * Merges the strategies of a subgraph into the strategies of the parent graph.
+	 * <p>
+	 * A strategy registered for a key is only taken over when the parent graph does not
+	 * register one for that key itself. The rules of the subgraph are appended to the
+	 * rules of the parent graph, so that the rules of several subgraphs all keep
+	 * applying instead of one of them replacing the others.
+	 * </p>
+	 * @param target the strategies of the parent graph
+	 * @param targetRules the rules of the parent graph
+	 * @param source the strategies of the subgraph
+	 * @param sourceRules the rules of the subgraph
+	 */
+	private static void mergeStrategies(Map<String, KeyStrategy> target, List<KeyStrategyRule> targetRules,
+			Map<String, KeyStrategy> source, List<KeyStrategyRule> sourceRules) {
+		for (var entry : source.entrySet()) {
+			target.merge(entry.getKey(), entry.getValue(), (existing, incoming) ->
+					existing == KeyStrategyResolver.UNTRACKED_FALLBACK ? incoming : existing);
+		}
+		if (sourceRules != null) {
+			targetRules.addAll(sourceRules);
+		}
 	}
 }

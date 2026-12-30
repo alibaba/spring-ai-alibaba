@@ -401,6 +401,16 @@ class AgentScopeAgentTest {
 			assertUserMessageThenAssistantReply(result, "Hello from parent");
 		}
 
+		@Test
+		void appendRuleDoesNotDuplicateMessages() throws GraphStateException {
+			var agent = AgentScopeAgent.fromBuilder(mockReActAgentBuilder).name("subAgent").outputKey("messages").build();
+			var factory = KeyStrategy.builder().addPatternStrategy("messages", KeyStrategy.APPEND).build();
+			var graph = new StateGraph("parent", factory).addNode(agent.name(), agent.asNode(true, true))
+				.addEdge(START, agent.name()).addEdge(agent.name(), END);
+			var result = graph.compile().invoke(Map.of("messages", List.of(new UserMessage("Hello from parent"))));
+			assertUserMessageThenAssistantReply(result, "Hello from parent");
+		}
+
 		private Optional<OverAllState> invokeAsNode(AgentScopeAgent agent, KeyStrategy messagesStrategy)
 				throws GraphStateException {
 			Map<String, KeyStrategy> keyMap = new HashMap<>();

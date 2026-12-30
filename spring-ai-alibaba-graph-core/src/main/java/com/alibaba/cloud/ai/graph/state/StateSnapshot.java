@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.state;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -23,6 +24,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStateValues;
 import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 
+import java.util.List;
 import java.util.Map;
 
 import static java.lang.String.format;
@@ -50,15 +52,22 @@ public final class StateSnapshot extends NodeOutput {
 		return format("StateSnapshot{node=%s, state=%s, config=%s}", node(), state(), config());
 	}
 
-	public static StateSnapshot of(Map<String, KeyStrategy> keyStrategyMap, Checkpoint checkpoint,
-			RunnableConfig config, AgentStateFactory<OverAllState> factory) {
+	public static StateSnapshot of(Map<String, KeyStrategy> keyStrategyMap, List<KeyStrategyRule> keyStrategyRules,
+			Checkpoint checkpoint, RunnableConfig config, AgentStateFactory<OverAllState> factory) {
 
 		RunnableConfig newConfig = RunnableConfig.builder(config)
 			.checkPointId(checkpoint.getId())
 			.nextNode(checkpoint.getNextNodeId())
 			.build();
 		return new StateSnapshot(checkpoint.getNodeId(),
-					createState(factory, checkpoint).registerKeyAndStrategy(keyStrategyMap), newConfig);
+					createState(factory, checkpoint).registerKeyAndStrategy(keyStrategyMap)
+						.registerKeyStrategyRules(keyStrategyRules),
+					newConfig);
+	}
+
+	public static StateSnapshot of(Map<String, KeyStrategy> keyStrategyMap, Checkpoint checkpoint,
+			RunnableConfig config, AgentStateFactory<OverAllState> factory) {
+		return of(keyStrategyMap, KeyStrategyRule.NONE, checkpoint, config, factory);
 	}
 
 	public static StateSnapshot of(OverAllState overAllState, Checkpoint checkpoint, RunnableConfig config,
@@ -69,7 +78,9 @@ public final class StateSnapshot extends NodeOutput {
 			.nextNode(checkpoint.getNextNodeId())
 			.build();
 		return new StateSnapshot(checkpoint.getNodeId(),
-					createState(factory, checkpoint).registerKeyAndStrategy(overAllState.keyStrategies()), newConfig);
+					createState(factory, checkpoint).registerKeyAndStrategy(overAllState.keyStrategies())
+						.registerKeyStrategyRules(overAllState.keyStrategyRules()),
+					newConfig);
 	}
 
 	private static OverAllState createState(AgentStateFactory<OverAllState> factory, Checkpoint checkpoint) {

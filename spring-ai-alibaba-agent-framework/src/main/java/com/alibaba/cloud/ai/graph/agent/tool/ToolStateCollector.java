@@ -16,8 +16,11 @@
 package com.alibaba.cloud.ai.graph.agent.tool;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyResolver;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -71,6 +74,8 @@ public class ToolStateCollector {
 
 	private final Map<String, KeyStrategy> keyStrategies;
 
+	private final List<KeyStrategyRule> rules;
+
 	private final AtomicBoolean merged = new AtomicBoolean(false);
 
 	/**
@@ -79,6 +84,11 @@ public class ToolStateCollector {
 	 * @param keyStrategies the key strategies for merging (nullable)
 	 */
 	public ToolStateCollector(int totalTools, Map<String, KeyStrategy> keyStrategies) {
+		this(totalTools, keyStrategies, List.of());
+	}
+
+	public ToolStateCollector(int totalTools, Map<String, KeyStrategy> keyStrategies, List<KeyStrategyRule> rules) {
+		this.rules = List.copyOf(rules);
 		this.totalTools = totalTools;
 		this.keyStrategies = keyStrategies != null ? keyStrategies : Collections.emptyMap();
 	}
@@ -148,7 +158,10 @@ public class ToolStateCollector {
 					result.put(key, newValue);
 				}
 				else {
-					KeyStrategy strategy = keyStrategies.getOrDefault(key, KeyStrategy.REPLACE);
+					KeyStrategy strategy = KeyStrategyResolver.resolve(keyStrategies, rules, key);
+					if (strategy == null) {
+						strategy = KeyStrategy.REPLACE;
+					}
 					result.put(key, strategy.apply(existingValue, newValue));
 				}
 			}

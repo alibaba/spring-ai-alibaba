@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.checkpoint;
 
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDelta.Pending;
 import com.alibaba.cloud.ai.graph.checkpoint.CheckpointDelta.ReducerId;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
@@ -71,11 +72,17 @@ public final class CheckpointBlobs {
 	}
 
 	public CheckpointBlobs(CheckpointBlobStore store, Set<String> keys, StateSerializer serializer, Set<String> appendKeys) {
-		this(store, keys, serializer, appendKeys, Set.of(), Map.of(), Set.of());
+		this(store, keys, serializer, appendKeys, Set.of(), Map.of(), List.of(), Set.of());
 	}
 
 	public CheckpointBlobs(CheckpointBlobStore store, Set<String> keys, StateSerializer serializer, Set<String> appendKeys,
 			Set<String> deltaKeys, Map<String, KeyStrategy> keyStrategies, Set<CheckpointDeltaReducer> readOnlyReducers) {
+		this(store, keys, serializer, appendKeys, deltaKeys, keyStrategies, List.of(), readOnlyReducers);
+	}
+
+	public CheckpointBlobs(CheckpointBlobStore store, Set<String> keys, StateSerializer serializer, Set<String> appendKeys,
+			Set<String> deltaKeys, Map<String, KeyStrategy> keyStrategies, List<KeyStrategyRule> keyStrategyRules,
+			Set<CheckpointDeltaReducer> readOnlyReducers) {
 		this.store = store;
 		this.keys = keys;
 		this.serializer = serializer;
@@ -84,7 +91,7 @@ public final class CheckpointBlobs {
 		this.appendCodec = APPEND_CODEC + serializer.contentType();
 		this.deltaCodec = DELTA_CODEC + serializer.contentType();
 		this.deltaSegmentCodec = "reducer-inputs-v1:" + serializer.contentType();
-		this.deltas = new CheckpointDelta(serializer, deltaKeys, keyStrategies, readOnlyReducers);
+		this.deltas = new CheckpointDelta(serializer, deltaKeys, keyStrategies, keyStrategyRules, readOnlyReducers);
 	}
 
 	public Map<String, Object> liveValues(Map<String, Object> state) {

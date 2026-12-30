@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -37,5 +38,26 @@ public interface KeyStrategyFactory {
 	 * instances as values
 	 */
 	Map<String, KeyStrategy> apply();
+
+	/**
+	 * Creates and returns the rules that apply to the state keys that are not
+	 * registered one by one.
+	 * <p>
+	 * The map returned by {@link #apply()} holds one entry per state key, so a key is
+	 * resolved with a plain map lookup. A rule applies a strategy to every state key
+	 * that matches a predicate, which is what a registration through a pattern, a
+	 * predicate, a suffix, a prefix or a substring needs, because those keys cannot be
+	 * enumerated in advance.
+	 * </p>
+	 * <p>
+	 * The default implementation registers no rule, so a factory that only knows exact
+	 * keys keeps working as before. The interface stays functional, so an existing
+	 * factory that is written as a lambda keeps compiling.
+	 * </p>
+	 * @return the rules of this factory, never null
+	 */
+	default List<KeyStrategyRule> rules() {
+		return KeyStrategyRule.NONE;
+	}
 
 }

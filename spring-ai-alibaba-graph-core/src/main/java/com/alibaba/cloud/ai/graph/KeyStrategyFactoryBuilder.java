@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -36,6 +37,8 @@ import java.util.regex.Pattern;
 public class KeyStrategyFactoryBuilder {
 
 	private final Map<String, KeyStrategy> strategies = new HashMap<>();
+
+	private final List<KeyStrategyRule> rules = KeyStrategyRule.mutableList();
 
 	private KeyStrategy defaultStrategy = KeyStrategy.REPLACE;
 
@@ -87,34 +90,48 @@ public class KeyStrategyFactoryBuilder {
 	}
 
 	/**
+	 * Register a strategy that applies to every key matching the given predicate.
+	 * <p>
+	 * The rule is kept apart from the strategies of the exact keys, because a rule
+	 * applies to a shape of keys rather than to one key.
+	 * </p>
+	 * @param predicate the predicate deciding which keys the rule applies to
+	 * @param strategy the strategy to apply to the matching keys
+	 * @return The builder instance
+	 */
+	private KeyStrategyFactoryBuilder addRule(Predicate<String> predicate, KeyStrategy strategy) {
+		rules.add(new KeyStrategyRule(predicate, strategy));
+		return this;
+	}
+
+	/**
 	 * Add strategies based on key patterns using regex
+	 * <p>
+	 * The pattern is matched against the whole state key. It applies to every key that
+	 * matches, no matter when the key is written to the state.
+	 * </p>
 	 * @param pattern The regex pattern to match keys
 	 * @param strategy The strategy to apply to matching keys
 	 * @return The builder instance
 	 */
 	public KeyStrategyFactoryBuilder addPatternStrategy(String pattern, KeyStrategy strategy) {
 		Pattern regex = Pattern.compile(pattern);
-		return addCustomStrategy(pattern, key -> {
-			if (regex.matcher(key).matches()) {
-				return strategy;
-			}
-			return null; // Will be filtered out
-		});
+		return addRule(key -> regex.matcher(key).matches(), strategy);
 	}
 
 	/**
 	 * Add strategies for keys that match a predicate
+	 * <p>
+	 * The predicate is tested against the state key every time the key is looked up, so
+	 * it applies to every key that matches, no matter when the key is written to the
+	 * state.
+	 * </p>
 	 * @param predicate The predicate to test keys
 	 * @param strategy The strategy to apply to matching keys
 	 * @return The builder instance
 	 */
 	public KeyStrategyFactoryBuilder addPredicateStrategy(Predicate<String> predicate, KeyStrategy strategy) {
-		return addCustomStrategy("predicate_" + predicate.hashCode(), key -> {
-			if (predicate.test(key)) {
-				return strategy;
-			}
-			return null; // Will be filtered out
-		});
+		return addRule(predicate, strategy);
 	}
 
 	/**
@@ -163,6 +180,7 @@ public class KeyStrategyFactoryBuilder {
 	 */
 	public KeyStrategyFactoryBuilder clearStrategies() {
 		strategies.clear();
+		rules.clear();
 		return this;
 	}
 
@@ -176,15 +194,23 @@ public class KeyStrategyFactoryBuilder {
 
 	/**
 	 * Check if a strategy exists for the given key
+	 * <p>
+	 * A key is covered when a strategy is registered for it exactly, or when a rule
+	 * registered for a pattern, a predicate, a suffix, a prefix or a substring matches
+	 * it.
+	 * </p>
 	 * @param key The key to check
 	 * @return true if strategy exists, false otherwise
 	 */
 	public boolean hasStrategy(String key) {
-		return strategies.containsKey(key);
+		return KeyStrategyResolver.contains(strategies, rules, key);
 	}
 
 	/**
 	 * Get a copy of all current strategies
+	 * <p>
+	 * The rules are not part of the result, because they do not apply to a single key.
+	 * </p>
 	 * @return Map of all strategies
 	 */
 	public Map<String, KeyStrategy> getStrategies() {
@@ -192,12 +218,35 @@ public class KeyStrategyFactoryBuilder {
 	}
 
 	/**
+	 * Get a copy of the current rules
+	 * @return The current rules, in registration order
+	 */
+	public List<KeyStrategyRule> getRules() {
+		return List.copyOf(rules);
+	}
+
+	/**
 	 * Build a KeyStrategyFactory from the current mappings.
+	 * <p>
+	 * The factory hands out the strategies of the exact keys and the rules separately,
+	 * so that a rule never shows up as a state key.
+	 * </p>
 	 * @return A new KeyStrategyFactory instance
 	 */
 	public KeyStrategyFactory build() {
 		var snapshot = new HashMap<>(strategies);
-		return () -> new HashMap<>(snapshot);
+		var ruleSnapshot = List.copyOf(rules);
+		return new KeyStrategyFactory() {
+			@Override
+			public Map<String, KeyStrategy> apply() {
+				return new HashMap<>(snapshot);
+			}
+
+			@Override
+			public List<KeyStrategyRule> rules() {
+				return ruleSnapshot;
+			}
+		};
 	}
 
 }

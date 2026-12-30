@@ -372,7 +372,8 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		Executor executor = getToolExecutor(config);
 
-		ToolStateCollector stateCollector = new ToolStateCollector(toolCalls.size(), state.keyStrategies());
+		ToolStateCollector stateCollector = new ToolStateCollector(toolCalls.size(), state.keyStrategies(),
+				state.keyStrategyRules());
 
 		// Use AtomicReferenceArray + CAS to prevent race condition between
 		// successful completion and timeout/error handling

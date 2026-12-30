@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import java.util.List;
 import java.util.Map;
 
 import static java.lang.String.format;
@@ -41,6 +42,19 @@ public interface SubGraphNode {
 
 	default Map<String, KeyStrategy> keyStrategies() {
 		return Map.of();
+	}
+
+	/**
+	 * Returns the rules that apply a strategy to the state keys of the sub graph that
+	 * match a predicate.
+	 * <p>
+	 * The rules are kept apart from the strategies of the exact keys, because a rule
+	 * applies to a shape of keys rather than to one key.
+	 * </p>
+	 * @return the rules of the sub graph
+	 */
+	default List<KeyStrategyRule> keyStrategyRules() {
+		return KeyStrategyRule.NONE;
 	}
 
 	default String formatId(String nodeId) {

@@ -118,6 +118,8 @@ public class CompiledGraph {
 
 	private final Map<String, KeyStrategy> keyStrategyMap;
 
+	private final List<KeyStrategyRule> keyStrategyRules;
+
 	private final ProcessedNodesEdgesAndConfig processedData;
 
 	public List<String> inlineGraphPath(String nodeId) {
@@ -161,7 +163,13 @@ public class CompiledGraph {
 				this.keyStrategyMap.put(entry.getKey(), entry.getValue());
 			}
 		}
-		compileConfig.untrackedCheckpointKeys().forEach(key -> keyStrategyMap.putIfAbsent(key, KeyStrategy.REPLACE));
+		// The rules of the parent graph are added last, so that a rule of the parent
+		// graph wins over a rule of a subgraph when both match the same key.
+		var rules = new ArrayList<KeyStrategyRule>(processedData.keyStrategyRules());
+		rules.addAll(stateGraph.getKeyStrategyFactory().rules());
+		this.keyStrategyRules = List.copyOf(rules);
+		compileConfig.untrackedCheckpointKeys().forEach(key ->
+				keyStrategyMap.putIfAbsent(key, KeyStrategyResolver.UNTRACKED_FALLBACK));
 
 		var appendKeys = compileConfig.appendDeltaCheckpointKeys();
 		var deltaKeys = compileConfig.deltaCheckpointKeys();
@@ -170,14 +178,14 @@ public class CompiledGraph {
 			throw new IllegalArgumentException("Delta checkpoint keys require transactional checkpoint offloading");
 		}
 		for (String key : appendKeys) {
-			var strategy = keyStrategyMap.get(key);
+			var strategy = KeyStrategyResolver.resolve(keyStrategyMap, keyStrategyRules, key);
 			if (strategy == null || strategy.getClass() != AppendStrategy.class) {
 				throw new IllegalArgumentException("Append delta checkpoint key '" + key + "' requires AppendStrategy");
 			}
 		}
 		this.checkpointBlobs = blobStore == null ? null : new CheckpointBlobs(blobStore,
 				compileConfig.externalCheckpointKeys(), stateGraph.getStateSerializer(), appendKeys, deltaKeys,
-				keyStrategyMap, compileConfig.checkpointDeltaReaders());
+				keyStrategyMap, keyStrategyRules, compileConfig.checkpointDeltaReaders());
 
 		// CHECK INTERRUPTIONS
 		for (String interruption : processedData.interruptsBefore()) {
@@ -202,7 +210,7 @@ public class CompiledGraph {
 		for (var n : processedData.nodes().elements) {
 			var factory = n.actionFactory();
 			Objects.requireNonNull(factory, format("action factory for node id '%s' is null!", n.id()));
-			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap));
+			factory.validateConfiguration(this.compileConfig, Collections.unmodifiableMap(keyStrategyMap), keyStrategyRules);
 			nodeFactories.put(n.id(), factory);
 			if (n instanceof SubCompiledGraphNode) {
 				compiledSubgraphs.add(n.id());
@@ -309,8 +317,11 @@ public class CompiledGraph {
 				}
 			}
 			var runner = new GraphRunner(graph, config, path);
-			var inputs = resume
-					? graph.stateCreate(ResumableSubGraphAction.untrackedInputs(graph.compileConfig, state.data())) : state;
+			var inputs = state;
+			if (resume) {
+				var untracked = ResumableSubGraphAction.untrackedInputs(graph.compileConfig, state.data());
+				inputs = graph.stateCreate(untracked, state.keyStrategies(), state.keyStrategyRules());
+			}
 			var result = runner.run(inputs);
 			return CompletableFuture.completedFuture(Map.of(ResumableSubGraphAction.outputKeyToParent(namespace()),
 					result));
@@ -326,7 +337,7 @@ public class CompiledGraph {
 		return checkpoints
 				.stream()
 				.map(this::restoreCheckpoint)
-				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()))
+				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, keyStrategyRules, checkpoint, config, stateGraph.getStateFactory()))
 				.collect(toList());
 	}
 
@@ -343,7 +354,7 @@ public class CompiledGraph {
 		}
 		var page = checkpointStorage.readHistoryPage(config, beforeSequence, pageSize);
 		var snapshots = page.checkpoints().stream().map(this::restoreCheckpoint)
-			.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()))
+			.map(checkpoint -> StateSnapshot.of(keyStrategyMap, keyStrategyRules, checkpoint, config, stateGraph.getStateFactory()))
 			.toList();
 		return new StateHistoryPage(snapshots, page.nextBeforeSequence());
 	}
@@ -357,7 +368,7 @@ public class CompiledGraph {
 		return compileConfig.checkpointSaver().flatMap(saver -> readCheckpoint(saver, latest, null))
 				.map(this::restoreCheckpoint)
 				.flatMap(checkpoint -> GraphRunnerContext.savedInterruption(checkpoint,
-						() -> StateSnapshot.of(keyStrategyMap, checkpoint, latest, stateGraph.getStateFactory()).state()));
+						() -> StateSnapshot.of(keyStrategyMap, keyStrategyRules, checkpoint, latest, stateGraph.getStateFactory()).state()));
 	}
 
 	/**
@@ -388,7 +399,7 @@ public class CompiledGraph {
 
 		return readCheckpoint(saver, config, null)
 				.map(this::restoreCheckpoint)
-				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()));
+				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, keyStrategyRules, checkpoint, config, stateGraph.getStateFactory()));
 
 	}
 
@@ -454,7 +465,7 @@ public class CompiledGraph {
 
 	private Checkpoint updatedCheckpoint(Checkpoint source, RunnableConfig config, Map<String, Object> values,
 			String asNode, CheckpointFork fork) throws Exception {
-		Checkpoint checkpoint = Checkpoint.copyOf(source).updateState(values, keyStrategyMap);
+		Checkpoint checkpoint = Checkpoint.copyOf(source).updateState(values, keyStrategyMap, keyStrategyRules);
 		var route = asNode == null ? new Command(source.getNextNodeId(), checkpoint.getState())
 				: nextNodeId(asNode, checkpoint.getState(), config);
 		boolean paused = GraphRunnerContext.hasPendingApproval(source)
@@ -816,7 +827,7 @@ public class CompiledGraph {
 					throw RunnableErrors.missingNodeInEdgeMapping.exception(nodeId, newRoute);
 				}
 
-				var currentState = OverAllState.updateState(state, command.update(), keyStrategyMap);
+				var currentState = OverAllState.updateState(state, command.update(), keyStrategyMap, keyStrategyRules);
 				return new Command(result, currentState);
 			}
 		}
@@ -869,6 +880,11 @@ public class CompiledGraph {
 	}
 
 	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval) {
+		return getInitialState(inputs, config, checkPendingApproval, keyStrategyMap, keyStrategyRules);
+	}
+
+	Map<String, Object> getInitialState(Map<String, Object> inputs, RunnableConfig config, boolean checkPendingApproval,
+			Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules) {
 		return compileConfig.checkpointSaver()
 				.flatMap(saver -> loadCheckpoint(saver, config))
 				.map(cp -> {
@@ -876,9 +892,9 @@ public class CompiledGraph {
 						throw new IllegalStateException("The thread has a pending approval. Resume it before starting a new turn.");
 					}
 						return OverAllState.updateState(liveCheckpointValues(restoreCheckpoint(cp).getState()), inputs,
-								keyStrategyMap);
+								strategies, rules);
 				})
-				.orElseGet(() -> OverAllState.updateState(new HashMap<>(), inputs, keyStrategyMap));
+				.orElseGet(() -> OverAllState.updateState(new HashMap<>(), inputs, strategies, rules));
 	}
 
 	/**
@@ -889,8 +905,8 @@ public class CompiledGraph {
 	 */
 	OverAllState cloneState(Map<String, Object> data, OverAllState overAllState)
 			throws IOException, ClassNotFoundException {
-		return new OverAllState(copyState(data), overAllState.keyStrategies(),
-				overAllState.getStore());
+		return new OverAllState(copyState(data), new HashMap<>(overAllState.keyStrategies()),
+				overAllState.keyStrategyRules(), overAllState.getStore());
 	}
 
 	/**
@@ -900,7 +916,7 @@ public class CompiledGraph {
 	 * @return the over all state
 	 */
 	public OverAllState cloneState(Map<String, Object> data) throws IOException, ClassNotFoundException {
-		return new OverAllState(copyState(data), getKeyStrategyMap());
+		return new OverAllState(copyState(data), new HashMap<>(getKeyStrategyMap()), getKeyStrategyRules(), null);
 	}
 
 	private Map<String, Object> copyState(Map<String, Object> data) throws IOException, ClassNotFoundException {
@@ -934,6 +950,14 @@ public class CompiledGraph {
 	 */
 	public Map<String, KeyStrategy> getKeyStrategyMap() {
 		return keyStrategyMap;
+	}
+
+	/**
+	 * The rules that apply a strategy to every state key matching a predicate.
+	 * @return the rules of this graph
+	 */
+	public List<KeyStrategyRule> getKeyStrategyRules() {
+		return keyStrategyRules;
 	}
 
 	/**
@@ -1145,6 +1169,11 @@ public class CompiledGraph {
 	}
 
 	private OverAllState stateCreate(Map<String, Object> inputs) {
+		return stateCreate(inputs, getKeyStrategyMap(), getKeyStrategyRules());
+	}
+
+	private OverAllState stateCreate(Map<String, Object> inputs, Map<String, KeyStrategy> strategies,
+			List<KeyStrategyRule> rules) {
 		// Handle null inputs (resume scenarios)
 		if (inputs == null) {
 			inputs = new HashMap<>();
@@ -1160,7 +1189,8 @@ public class CompiledGraph {
 		// Creates a new OverAllState instance using key strategies from the graph
 		// and provided input data.
 		return OverAllStateBuilder.builder()
-				.withKeyStrategies(getKeyStrategyMap())
+				.withKeyStrategies(strategies)
+				.withKeyStrategyRules(rules)
 				.withData(runtimeUntrackedValues(inputs))
 				.withStore(compileConfig.getStore())
 				.build();
@@ -1175,7 +1205,7 @@ public class CompiledGraph {
 	public Optional<StateSnapshot> lastStateOf(RunnableConfig config) {
 		if (checkpointStorage != null) {
 			return checkpointStorage.readLatest(config).map(this::restoreCheckpoint)
-				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, checkpoint, config, stateGraph.getStateFactory()));
+				.map(checkpoint -> StateSnapshot.of(keyStrategyMap, keyStrategyRules, checkpoint, config, stateGraph.getStateFactory()));
 		}
 		return getStateHistory(config).stream().findFirst();
 	}

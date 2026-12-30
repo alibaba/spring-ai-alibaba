@@ -17,9 +17,11 @@
 package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.SubGraphNode;
 
+import java.util.List;
 import java.util.Map;
 
 public class SubStateGraphNode extends Node implements SubGraphNode {
@@ -42,5 +44,10 @@ public class SubStateGraphNode extends Node implements SubGraphNode {
 	@Override
 	public Map<String, KeyStrategy> keyStrategies() {
 		return subGraph.getKeyStrategyFactory().apply();
+	}
+
+	@Override
+	public List<KeyStrategyRule> keyStrategyRules() {
+		return subGraph.getKeyStrategyFactory().rules();
 	}
 }

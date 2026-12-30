@@ -16,12 +16,14 @@
 package com.alibaba.cloud.ai.graph.checkpoint;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.GraphRunnerContext;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -171,10 +173,15 @@ public class Checkpoint {
 	}
 
 	public Checkpoint updateState(Map<String, Object> values, Map<String, KeyStrategy> channels) {
+		return updateState(values, channels, KeyStrategyRule.NONE);
+	}
+
+	public Checkpoint updateState(Map<String, Object> values, Map<String, KeyStrategy> channels,
+			List<KeyStrategyRule> rules) {
 		if (externalFormat) {
 			throw new IllegalStateException("Resolve external checkpoint state before applying updates");
 		}
-		return new Checkpoint(this.id, OverAllState.updateState(this.state, values, channels), this.nodeId,
+		return new Checkpoint(this.id, OverAllState.updateState(this.state, values, channels, rules), this.nodeId,
 				this.nextNodeId, Map.of(), this.externalValues, this.externalFormat)
 				.withStorageMetadata(storageRevision, blobReader);
 	}

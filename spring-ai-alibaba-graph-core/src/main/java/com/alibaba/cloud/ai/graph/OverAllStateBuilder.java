@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.utils.SerializationUtils;
 import org.springframework.util.CollectionUtils;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -70,6 +71,8 @@ public class OverAllStateBuilder {
 	private Map<String, Object> data = new HashMap<>();
 
 	private final Map<String, KeyStrategy> keyStrategies = new HashMap<>();
+
+	private List<KeyStrategyRule> keyStrategyRules = KeyStrategyRule.NONE;
 
 	private Boolean resume = false;
 
@@ -141,6 +144,18 @@ public class OverAllStateBuilder {
 	}
 
 	/**
+	 * Registers the rules that apply a strategy to the matching state keys.
+	 * @param rules The rules to register
+	 * @return this for chained method calls
+	 */
+	public OverAllStateBuilder withKeyStrategyRules(List<KeyStrategyRule> rules) {
+		if (rules != null) {
+			this.keyStrategyRules = rules;
+		}
+		return this;
+	}
+
+	/**
 	 * Configures whether the state should be marked as resumable.
 	 * @param resume true to enable resume mode, false otherwise
 	 * @return this for chained method calls
@@ -165,7 +180,7 @@ public class OverAllStateBuilder {
 	 * @return A new OverAllState instance with the configured settingsken
 	 */
 	public OverAllState build() {
-		OverAllState state = new OverAllState(data, new HashMap<>(keyStrategies), store);
+		OverAllState state = new OverAllState(data, new HashMap<>(keyStrategies), keyStrategyRules, store);
 		// If no input key is registered, apply the default key and replace strategy
 		if (!state.containStrategy(OverAllState.DEFAULT_INPUT_KEY)) {
 			state.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());

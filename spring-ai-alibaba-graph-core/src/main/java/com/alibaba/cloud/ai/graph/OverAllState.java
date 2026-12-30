@@ -98,6 +98,13 @@ public final class OverAllState implements Serializable {
 	private final Map<String, KeyStrategy> keyStrategies;
 
 	/**
+	 * Rules that apply a strategy to every state key matching a predicate. They are kept
+	 * apart from the exact keys, because a rule applies to a shape of keys rather than
+	 * to one key.
+	 */
+	private List<KeyStrategyRule> keyStrategyRules;
+
+	/**
 	 * Store instance for long-term memory storage across different executions.
 	 */
 	private Store store;
@@ -121,8 +128,8 @@ public final class OverAllState implements Serializable {
 	 * @return the state snapshot
 	 */
 	public Optional<OverAllState> snapShot() {
-		return Optional
-			.of(new OverAllState(deepCopyMap(this.data), new HashMap<>(this.keyStrategies), this.store));
+		return Optional.of(new OverAllState(deepCopyMap(this.data), new HashMap<>(this.keyStrategies),
+				this.keyStrategyRules, this.store));
 	}
 
 	/**
@@ -132,6 +139,7 @@ public final class OverAllState implements Serializable {
 	public OverAllState(Map<String, Object> data) {
 		this.data = copyData(data);
 		this.keyStrategies = new HashMap<>();
+		this.keyStrategyRules = KeyStrategyRule.NONE;
 	}
 
 	/**
@@ -142,6 +150,7 @@ public final class OverAllState implements Serializable {
 	public OverAllState(Map<String, Object> data, Store store) {
 		this.data = copyData(data);
 		this.keyStrategies = new HashMap<>();
+		this.keyStrategyRules = KeyStrategyRule.NONE;
 		this.store = store;
 	}
 
@@ -151,6 +160,7 @@ public final class OverAllState implements Serializable {
 	public OverAllState() {
 		this.data = new HashMap<>();
 		this.keyStrategies = new HashMap<>();
+		this.keyStrategyRules = KeyStrategyRule.NONE;
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 	}
 
@@ -161,6 +171,7 @@ public final class OverAllState implements Serializable {
 	public OverAllState(Store store) {
 		this.data = new HashMap<>();
 		this.keyStrategies = new HashMap<>();
+		this.keyStrategyRules = KeyStrategyRule.NONE;
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 		this.store = store;
 	}
@@ -171,9 +182,7 @@ public final class OverAllState implements Serializable {
 	 * @param keyStrategies the key strategies
 	 */
 	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies) {
-		this.data = copyData(data);
-		this.keyStrategies = keyStrategies != null ? keyStrategies : new HashMap<>();
-		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
+		this(data, keyStrategies, KeyStrategyRule.NONE, null);
 	}
 
 	/**
@@ -184,8 +193,21 @@ public final class OverAllState implements Serializable {
 	 */
 	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies,
 			Store store) {
+		this(data, keyStrategies, KeyStrategyRule.NONE, store);
+	}
+
+	/**
+	 * Instantiates a new Over all state with Store.
+	 * @param data the data
+	 * @param keyStrategies the key strategies
+	 * @param keyStrategyRules the rules that apply to the matching state keys
+	 * @param store the store instance
+	 */
+	protected OverAllState(Map<String, Object> data, Map<String, KeyStrategy> keyStrategies,
+			List<KeyStrategyRule> keyStrategyRules, Store store) {
 		this.data = copyData(data);
 		this.keyStrategies = keyStrategies != null ? keyStrategies : new HashMap<>();
+		this.keyStrategyRules = keyStrategyRules != null ? List.copyOf(keyStrategyRules) : KeyStrategyRule.NONE;
 		this.registerKeyAndStrategy(OverAllState.DEFAULT_INPUT_KEY, new ReplaceStrategy());
 		this.store = store;
 	}
@@ -213,6 +235,7 @@ public final class OverAllState implements Serializable {
 	public void cover(OverAllState overAllState) {
 		this.keyStrategies.clear();
 		this.keyStrategies.putAll(overAllState.keyStrategies());
+		this.keyStrategyRules = overAllState.keyStrategyRules();
 		this.data.clear();
 		if (data instanceof CheckpointStateValues) {
 			CheckpointStateValues.copyEntries(data, overAllState.data());
@@ -238,12 +261,14 @@ public final class OverAllState implements Serializable {
 		}
 
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
-		input.keySet().stream().filter(key -> keyStrategies.containsKey(key)).forEach(key -> {
-			applyUpdate(data, key, input, keyStrategies.get(key));
-		});
+		for (String key : input.keySet()) {
+			var strategy = strategyOf(keyStrategies, keyStrategyRules, key);
+			if (strategy != null) {
+				applyUpdate(data, key, input, strategy);
+			}
+		}
 		return this;
 	}
-
 	/**
 	 * Add key and strategy over all state.
 	 * @param key the key
@@ -266,12 +291,42 @@ public final class OverAllState implements Serializable {
 	}
 
 	/**
+	 * Register the rules that apply a strategy to the matching state keys.
+	 * @param keyStrategyRules the rules to register
+	 * @return the over all state
+	 */
+	public OverAllState registerKeyStrategyRules(List<KeyStrategyRule> keyStrategyRules) {
+		this.keyStrategyRules = keyStrategyRules != null ? List.copyOf(keyStrategyRules) : KeyStrategyRule.NONE;
+		return this;
+	}
+
+	/**
 	 * Is contain strategy boolean.
+	 * <p>
+	 * A key is covered when a strategy is registered for it exactly, or when a rule
+	 * registered for a pattern, a predicate, a suffix, a prefix or a substring matches
+	 * it.
+	 * </p>
 	 * @param key the key
 	 * @return the boolean
 	 */
 	public boolean containStrategy(String key) {
-		return this.keyStrategies.containsKey(key);
+		return strategyOf(this.keyStrategies, this.keyStrategyRules, key) != null;
+	}
+
+	/**
+	 * Resolves the strategy that applies to the given key.
+	 * <p>
+	 * An exactly registered key wins over a matching rule. When neither applies, the
+	 * caller decides on the fallback, which is the replace strategy.
+	 * </p>
+	 * @param strategies the strategy map to resolve from
+	 * @param rules the rules that apply to the matching state keys
+	 * @param key the key to resolve
+	 * @return the strategy that applies to the key, or null when none applies
+	 */
+	static KeyStrategy strategyOf(Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules, String key) {
+		return KeyStrategyResolver.resolve(strategies, rules, key);
 	}
 
 	/**
@@ -282,7 +337,7 @@ public final class OverAllState implements Serializable {
 	public Map<String, Object> updateState(Map<String, Object> partialState) {
 		Map<String, KeyStrategy> keyStrategies = keyStrategies();
 		partialState.keySet().forEach(key -> {
-			KeyStrategy strategy = keyStrategies != null ? keyStrategies.get(key) : null;
+			KeyStrategy strategy = strategyOf(keyStrategies, keyStrategyRules, key);
 			// If no specific strategy is found, use the default REPLACE strategy
 			if (strategy == null) {
 				strategy = KeyStrategy.REPLACE;
@@ -306,6 +361,7 @@ public final class OverAllState implements Serializable {
 	 */
 	public void updateStateWithKeyStrategies(Map<String, Object> partialState, Map<String, KeyStrategy> keyStrategyMap) {
 		partialState.keySet().forEach(key -> {
+			// Only use the supplied map. Send uses an empty map for task-local overrides.
 			KeyStrategy strategy = keyStrategyMap != null ? keyStrategyMap.get(key) : null;
 			// If no specific strategy is found, use the default REPLACE strategy
 			if (strategy == null) {
@@ -404,6 +460,19 @@ public final class OverAllState implements Serializable {
 	 */
 	public static Map<String, Object> updateState(Map<String, Object> state, Map<String, Object> partialState,
 			Map<String, KeyStrategy> keyStrategies) {
+		return updateState(state, partialState, keyStrategies, KeyStrategyRule.NONE);
+	}
+
+	/**
+	 * Update state map.
+	 * @param state the state
+	 * @param partialState the partial state
+	 * @param keyStrategies the key strategies
+	 * @param keyStrategyRules the rules that apply to the matching state keys
+	 * @return the map
+	 */
+	public static Map<String, Object> updateState(Map<String, Object> state, Map<String, Object> partialState,
+			Map<String, KeyStrategy> keyStrategies, List<KeyStrategyRule> keyStrategyRules) {
 		Objects.requireNonNull(state, "state cannot be null");
 		if (partialState == null || partialState.isEmpty()) {
 			return state;
@@ -417,7 +486,7 @@ public final class OverAllState implements Serializable {
 				}
 			}
 			for (String key : partialState.keySet()) {
-				var strategy = keyStrategies == null ? null : keyStrategies.get(key);
+				var strategy = strategyOf(keyStrategies, keyStrategyRules, key);
 				applyUpdate(result, key, partialState, strategy == null ? KeyStrategy.REPLACE : strategy);
 				if (!CheckpointStateValues.isDeferred(result, key) && result.get(key) == null) {
 					CheckpointStateValues.removeWithoutReading(result, key);
@@ -426,7 +495,8 @@ public final class OverAllState implements Serializable {
 			return result;
 		}
 
-		Map<String, Object> updatedPartialState = updatePartialStateFromSchema(state, partialState, keyStrategies);
+		Map<String, Object> updatedPartialState = updatePartialStateFromSchema(state, partialState, keyStrategies,
+				keyStrategyRules);
 		if (state instanceof CheckpointStateValues) {
 			var result = CheckpointStateValues.copy(state);
 			for (String key : state.keySet()) {
@@ -458,7 +528,8 @@ public final class OverAllState implements Serializable {
 	 * keyStrategyMap.
 	 */
 	private static Map<String, Object> updatePartialStateFromSchema(Map<String, Object> state,
-			Map<String, Object> partialState, Map<String, KeyStrategy> keyStrategies) {
+			Map<String, Object> partialState, Map<String, KeyStrategy> keyStrategies,
+			List<KeyStrategyRule> keyStrategyRules) {
 		if (partialState == null || partialState.isEmpty()) {
 			return partialState;
 		}
@@ -467,7 +538,7 @@ public final class OverAllState implements Serializable {
 			if (entry.getValue() == MARK_FOR_REMOVAL) {
 				return entryOf(entry.getKey(), null);
 			}
-			KeyStrategy channel = keyStrategies != null ? keyStrategies.get(entry.getKey()) : null;
+			KeyStrategy channel = strategyOf(keyStrategies, keyStrategyRules, entry.getKey());
 
 			// If no specific strategy is found, use the default REPLACE strategy
 			if (channel == null) {
@@ -526,6 +597,14 @@ public final class OverAllState implements Serializable {
 	 */
 	public Map<String, KeyStrategy> keyStrategies() {
 		return keyStrategies;
+	}
+
+	/**
+	 * The rules that apply a strategy to every state key matching a predicate.
+	 * @return the rules of this state
+	 */
+	public List<KeyStrategyRule> keyStrategyRules() {
+		return keyStrategyRules;
 	}
 
 	/**

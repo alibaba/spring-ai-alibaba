@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.agent.durable;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.KeyStrategyResolver;
+import com.alibaba.cloud.ai.graph.KeyStrategyRule;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
@@ -95,14 +97,20 @@ public final class DurableAgent {
 
 			@Override
 			public void validateConfiguration(CompileConfig compile, Map<String, KeyStrategy> strategies) {
+				validateConfiguration(compile, strategies, List.of());
+			}
+
+			@Override
+			public void validateConfiguration(CompileConfig compile, Map<String, KeyStrategy> strategies,
+					List<KeyStrategyRule> rules) {
 				if (compile.checkpointSaver().isEmpty() || !compile.taskCheckpoints()) {
 					throw new IllegalStateException("Durable nodes require a checkpoint saver and taskCheckpoints(true)");
 				}
 				if (!compile.checkpointSaver().orElseThrow().supportsIndependentResume()) {
 					throw new IllegalStateException("Use the enclosing runtime's delegation executor for child Turns");
 				}
-				if (!(strategies.getOrDefault(taskKey, KeyStrategy.REPLACE) instanceof ReplaceStrategy)
-						|| compile.untrackedCheckpointKeys().contains(taskKey)
+				validateTaskStrategy(strategies, rules);
+				if (compile.untrackedCheckpointKeys().contains(taskKey)
 						|| compile.untrackedCheckpointKeys().contains(outputKey)) {
 					throw new IllegalStateException("Persist the output and use a replace-only Durable task channel");
 				}
@@ -110,7 +118,16 @@ public final class DurableAgent {
 		});
 	}
 
+	private void validateTaskStrategy(Map<String, KeyStrategy> strategies, List<KeyStrategyRule> rules) {
+		var strategy = KeyStrategyResolver.resolve(strategies, rules, this.taskKey);
+		if (strategy != null && !(strategy instanceof ReplaceStrategy)) {
+			throw new IllegalStateException("Use a replace-only Durable task channel");
+		}
+	}
+
 	private DurableTask admit(OverAllState state, RunnableConfig config) {
+		// An invocation can supply additional strategies after compilation.
+		validateTaskStrategy(state.keyStrategies(), state.keyStrategyRules());
 		String parent = required(config.threadId().orElse(null), "parent thread ID");
 		String invocation = this.invocationKey == null ? config.taskId().orElseThrow()
 				: required(state.value(this.invocationKey, String.class).orElse(null), this.invocationKey);
