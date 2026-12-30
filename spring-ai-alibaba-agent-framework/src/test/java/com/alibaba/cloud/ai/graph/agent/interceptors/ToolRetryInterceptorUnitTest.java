@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph.agent.interceptors;
 
+import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.agent.AgentTool;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ToolCallResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
@@ -25,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,6 +94,21 @@ class ToolRetryInterceptorUnitTest {
 		assertEquals(3, calls.get());
 		assertEquals(ToolCallResponse.SUCCESS_STATUS, response.getStatus());
 		assertEquals("ok", response.getResult());
+	}
+
+	@Test
+	void propagatesAgentToolPauseAfterRetryingAnOrdinaryFailure() {
+		var pause = new AgentTool.Interrupted("worker", InterruptionMetadata.builder().build());
+		var calls = new AtomicInteger();
+		var retry = builder(3).build();
+		var thrown = assertThrows(AgentTool.Interrupted.class, () -> retry.interceptToolCall(request(), r -> {
+			if (calls.incrementAndGet() == 1) {
+				throw new IllegalStateException("transient");
+			}
+			throw pause;
+		}));
+		assertSame(pause, thrown);
+		assertEquals(2, calls.get());
 	}
 
 	@Test
