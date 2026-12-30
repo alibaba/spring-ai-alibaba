@@ -38,7 +38,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.IntStream;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -223,14 +222,16 @@ public class MemorySaver implements ManagedCheckpointSaver {
 
 			if (config.checkPointId().isPresent()) { // Replace Checkpoint
 				String checkPointId = config.checkPointId().get();
-				int index = IntStream.range(0, checkpoints.size())
-						.filter(i -> checkpoints.get(i).getId().equals(checkPointId))
-						.findFirst()
-						.orElseThrow(() -> (new NoSuchElementException(format("Checkpoint with id %s not found!", checkPointId))));
-				checkpoints.set(index, checkpoint);
-				retainLatestCheckpoints(checkpoints, config);
-				updatedCheckpoint(config, checkpoints, checkpoint);
-				return config;
+				var iterator = checkpoints.listIterator();
+				while (iterator.hasNext()) {
+					if (iterator.next().getId().equals(checkPointId)) {
+						iterator.set(checkpoint);
+						retainLatestCheckpoints(checkpoints, config);
+						updatedCheckpoint(config, checkpoints, checkpoint);
+						return config;
+					}
+				}
+				throw new NoSuchElementException(format("Checkpoint with id %s not found!", checkPointId));
 			}
 
 			checkpoints.push(checkpoint); // Add Checkpoint
