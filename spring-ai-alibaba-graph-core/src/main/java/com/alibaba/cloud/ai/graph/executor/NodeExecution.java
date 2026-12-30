@@ -148,9 +148,11 @@ final class NodeExecution {
 		if (!failure.terminalWrites().isEmpty()
 				&& context.getCompiledGraph().compileConfig.checkpointSaver().isPresent()) {
 			try {
-				// The node failed. Keep the cursor here and do not run its outgoing edges or interruptAfter.
-				context.mergeIntoCurrentState(failure.terminalWrites());
-				context.checkpointPausedNode();
+				// Use the same lock as task progress so a sibling cannot overwrite the failure or vice versa.
+				synchronized (context) {
+					context.mergeIntoCurrentState(failure.terminalWrites());
+					context.checkpointPausedNode();
+				}
 			}
 			catch (Exception checkpointError) {
 				checkpointError.addSuppressed(failure.getCause());

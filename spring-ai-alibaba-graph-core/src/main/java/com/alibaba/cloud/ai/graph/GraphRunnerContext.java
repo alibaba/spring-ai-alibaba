@@ -552,16 +552,18 @@ public class GraphRunnerContext {
 			addCheckpoint(currentNodeId, currentNodeId, runtimeUpdate, true);
 			return;
 		}
-		var runtime = new HashMap<>(currentCheckpoint.runtimeData());
+		// Copying state can complete a sibling inline. Read its progress after the copy.
+		var state = compiledGraph.checkpointSource(overallState.data());
+		var source = currentCheckpoint;
+		var runtime = new HashMap<>(source.runtimeData());
 		runtime.putAll(branchCompletionMetadata());
 		if (Boolean.TRUE.equals(runtimeUpdate.get(SUBGRAPH_PAUSED))) {
 			runtime.remove(SUBGRAPH_PARENT_EDIT);
 		}
 		runtime.putAll(runtimeUpdate);
-		var checkpoint = Checkpoint.builder().id(currentCheckpoint.getId()).nodeId(currentCheckpoint.getNodeId())
-				.nextNodeId(currentNodeId).state(compiledGraph.checkpointSource(overallState.data()))
-				.build().withRuntimeData(runtime)
-				.withStorageMetadata(currentCheckpoint.storageRevision(), currentCheckpoint.blobReader());
+		var checkpoint = Checkpoint.builder().id(source.getId()).nodeId(source.getNodeId())
+				.nextNodeId(currentNodeId).state(state).build().withRuntimeData(runtime)
+				.withStorageMetadata(source.storageRevision(), source.blobReader());
 		currentCheckpoint = compiledGraph.saveCheckpoint(saver.get(), config.withCheckPointId(checkpoint.getId()), checkpoint)
 			.checkpoint();
 		emitCheckpoint(currentCheckpoint);
