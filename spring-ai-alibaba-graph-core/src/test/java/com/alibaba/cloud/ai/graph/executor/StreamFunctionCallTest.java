@@ -289,6 +289,16 @@ public class StreamFunctionCallTest {
 		String emptyStrArgs = aggregateSingleToolCall(emptyStringIncrementalQuotes).arguments();
 		assertEquals("\"\"", emptyStrArgs);
 		assertEquals("", mapper.readTree(emptyStrArgs).asText());
+
+		List<ChatResponse> growingWhitespaceSnapshots = List.of(
+				toolCallChunk("call_grow_ws_snap", "echo", " "),
+				toolCallChunk("call_grow_ws_snap", "echo", "  "),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":"),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":1"),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":1}"));
+		String growWsArgs = aggregateSingleToolCall(growingWhitespaceSnapshots).arguments();
+		assertEquals("  {\"x\":1}", growWsArgs);
+		assertEquals(1, mapper.readTree(growWsArgs).get("x").asInt());
 	}
 
 	private static AssistantMessage.ToolCall aggregateSingleToolCall(List<ChatResponse> chunks) {
