@@ -128,7 +128,7 @@ export interface AgentRunResponse {
   message: MessageDTO | null;
   tokenUsage: Usage | null;
   chunk: string | null;
-  error?: boolean;
+  error?: boolean | string;
   errorMessage?: string;
 }
 
@@ -555,14 +555,29 @@ class SpringAIApiClient {
           if (line.trim().startsWith('data:')) {
             const data = line.slice(5).trim();
             if (data) {
+              let agentResponse: AgentRunResponse;
               try {
                 console.log('[API] Received SSE data:', data);
-                const agentResponse: AgentRunResponse = JSON.parse(data);
-                console.log('[API] Parsed agent response:', agentResponse);
-                yield agentResponse;
+                agentResponse = JSON.parse(data);
               } catch (e) {
                 console.error('[API] Failed to parse SSE data:', e, 'Raw data:', data);
+                continue;
               }
+              if (agentResponse?.error) {
+                try {
+                  await reader.cancel();
+                } catch {
+                  // Preserve the server error if canceling the response fails.
+                }
+                throw new Error(
+                  agentResponse.errorMessage ||
+                    (typeof agentResponse.error === 'string'
+                      ? agentResponse.error
+                      : 'Agent run failed')
+                );
+              }
+              console.log('[API] Parsed agent response:', agentResponse);
+              yield agentResponse;
             }
           } else if (line.trim()) {
             // Skip non-data lines (like comments or empty event names)
