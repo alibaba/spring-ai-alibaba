@@ -89,8 +89,8 @@ public class EvaluatorServiceImpl implements EvaluatorService {
         int total = evaluatorMapper.count(request.getName());
 
         return new PageResult<>(
-                (long) pageNumber,
                 (long) total,
+                (long) pageNumber,
                 (long) pageSize,
                 evaluatorList
         );
