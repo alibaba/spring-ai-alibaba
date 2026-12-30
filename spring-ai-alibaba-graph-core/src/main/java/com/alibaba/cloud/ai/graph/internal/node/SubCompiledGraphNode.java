@@ -36,16 +36,25 @@ import static com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.o
 public class SubCompiledGraphNode extends Node implements SubGraphNode {
 	private final CompiledGraph subGraph;
 	private final String outputKey;
+	private final UnaryOperator<RunnableConfig> configure;
+	private final Set<String> inputKeys;
 	private final Set<String> outputKeys;
+	private final Function<OverAllState, Map<String, Object>> inputMapper;
+	private final UnaryOperator<Map<String, Object>> outputMapper;
+	private final ActionFactory defaultActionFactory;
+
+	/**
+	 * Sentinel {@link ReplaceStrategy} instance (exact {@code ReplaceStrategy.class}) used
+	 * for framework-generated output keys so flattening and separately compiled parent graphs
+	 * can distinguish generated keys from explicit user-declared strategies without breaking
+	 * exact-class replacement optimizations.
+	 */
+	private static final KeyStrategy GENERATED_OUTPUT_KEY_STRATEGY = new ReplaceStrategy();
 
 	public SubCompiledGraphNode(String id, CompiledGraph subGraph, Function<OverAllState, Map<String, Object>> inputs,
 			UnaryOperator<Map<String, Object>> outputs) {
-		super(Objects.requireNonNull(id, "id cannot be null"),
-				config -> new SubCompiledGraphNodeAction(id, config, subGraph, UnaryOperator.identity(), null, null,
-						Objects.requireNonNull(inputs), Objects.requireNonNull(outputs)));
-		this.subGraph = subGraph;
-		this.outputKey = outputKeyToParent(id);
-		this.outputKeys = Set.of();
+		this(id, subGraph, UnaryOperator.identity(), null, Set.of(), Objects.requireNonNull(inputs),
+				Objects.requireNonNull(outputs));
 	}
 
 	public SubCompiledGraphNode(String id, CompiledGraph subGraph) {
@@ -62,25 +71,93 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 
 	private SubCompiledGraphNode(String id, CompiledGraph subGraph, UnaryOperator<RunnableConfig> configure,
 			Set<String> inputKeys, Set<String> outputKeys) {
-		super(Objects.requireNonNull(id, "id cannot be null"),
-				(config) -> new SubCompiledGraphNodeAction(id, config, subGraph, configure, inputKeys, outputKeys));
-		this.subGraph = subGraph;
-		this.outputKey = outputKeyToParent(id);
-		this.outputKeys = outputKeys;
+		this(id, subGraph, configure, inputKeys, outputKeys, null, null);
 	}
 
-	private SubCompiledGraphNode(String id, SubCompiledGraphNode node) {
-		super(id, node.actionFactory());
-		this.subGraph = node.subGraph;
-		this.outputKey = node.outputKey;
-		this.outputKeys = node.outputKeys;
+	private SubCompiledGraphNode(String id, CompiledGraph subGraph, UnaryOperator<RunnableConfig> configure,
+			Set<String> inputKeys, Set<String> outputKeys,
+			Function<OverAllState, Map<String, Object>> inputMapper, UnaryOperator<Map<String, Object>> outputMapper) {
+		this(id, createActionFactory(Objects.requireNonNull(id, "id cannot be null"), subGraph, configure, inputKeys,
+				outputKeys, inputMapper, outputMapper), true, subGraph, configure, inputKeys, outputKeys, inputMapper,
+				outputMapper);
+	}
+
+	private SubCompiledGraphNode(String id, ActionFactory actionFactory, boolean isDefaultFactory,
+			CompiledGraph subGraph, UnaryOperator<RunnableConfig> configure, Set<String> inputKeys,
+			Set<String> outputKeys, Function<OverAllState, Map<String, Object>> inputMapper,
+			UnaryOperator<Map<String, Object>> outputMapper) {
+		super(Objects.requireNonNull(id, "id cannot be null"), actionFactory);
+		this.subGraph = subGraph;
+		this.outputKey = outputKeyToParent(id);
+		this.configure = configure;
+		this.inputKeys = inputKeys;
+		this.outputKeys = outputKeys;
+		this.inputMapper = inputMapper;
+		this.outputMapper = outputMapper;
+		this.defaultActionFactory = isDefaultFactory ? actionFactory : null;
+	}
+
+	private static ActionFactory createActionFactory(String id, CompiledGraph subGraph,
+			UnaryOperator<RunnableConfig> configure, Set<String> inputKeys, Set<String> outputKeys,
+			Function<OverAllState, Map<String, Object>> inputMapper, UnaryOperator<Map<String, Object>> outputMapper) {
+		return config -> new SubCompiledGraphNodeAction(id, config, subGraph, configure, inputKeys,
+				outputMapper != null ? null : outputKeys, inputMapper, outputMapper);
+	}
+
+	public static KeyStrategy generatedOutputKeyStrategy() {
+		return GENERATED_OUTPUT_KEY_STRATEGY;
+	}
+
+	public static boolean isGeneratedOutputKeyStrategy(KeyStrategy strategy) {
+		return strategy == GENERATED_OUTPUT_KEY_STRATEGY;
 	}
 
 	@Override
 	public SubCompiledGraphNode withIdUpdated(Function<String, String> newId) {
-		return new SubCompiledGraphNode(newId.apply(id()), this);
+		String oldId = id();
+		String updatedId = Objects.requireNonNull(newId.apply(oldId), "id cannot be null");
+		ActionFactory currentFactory = actionFactory();
+		if (currentFactory != defaultActionFactory) {
+			ActionFactory reboundFactory = rebindCustomActionFactory(currentFactory, oldId, updatedId);
+			return new SubCompiledGraphNode(updatedId, reboundFactory, false, subGraph, configure, inputKeys,
+					outputKeys, inputMapper, outputMapper);
+		}
+		return new SubCompiledGraphNode(updatedId, subGraph, configure, inputKeys, outputKeys, inputMapper,
+				outputMapper);
 	}
 
+	private static ActionFactory rebindCustomActionFactory(ActionFactory delegate, String oldId, String updatedId) {
+		if (delegate == null || Objects.equals(oldId, updatedId)) {
+			return delegate;
+		}
+		return new ActionFactory() {
+			@Override
+			public com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig apply(
+					com.alibaba.cloud.ai.graph.CompileConfig config)
+					throws com.alibaba.cloud.ai.graph.exception.GraphStateException {
+				var action = delegate.apply(config);
+				if (action instanceof SubCompiledGraphNodeAction compiled
+						&& Objects.equals(compiled.nodeId(), oldId)) {
+					return new SubCompiledGraphNodeAction(updatedId, compiled.parentCompileConfig(),
+							compiled.subGraph(), compiled.configure(), compiled.inputKeys(), compiled.outputKeys(),
+							compiled.inputMapper(), compiled.outputMapper());
+				}
+				return action;
+			}
+
+			@Override
+			public void validateConfiguration(com.alibaba.cloud.ai.graph.CompileConfig config,
+					Map<String, KeyStrategy> strategies) {
+				delegate.validateConfiguration(config, strategies);
+			}
+		};
+	}
+
+	public String outputKey() {
+		return outputKey;
+	}
+
+	@Override
 	public StateGraph subGraph() {
 		return subGraph.stateGraph;
 	}
@@ -88,10 +165,11 @@ public class SubCompiledGraphNode extends Node implements SubGraphNode {
 	@Override
 	public Map<String, KeyStrategy> keyStrategies() {
 		var strategies = new HashMap<>(subGraph.getKeyStrategyMap());
+		strategies.values().removeIf(SubCompiledGraphNode::isGeneratedOutputKeyStrategy);
 		if (outputKeys != null) {
 			strategies.keySet().retainAll(outputKeys);
 		}
-		strategies.put(outputKey, new ReplaceStrategy());
+		strategies.putIfAbsent(outputKey, generatedOutputKeyStrategy());
 		return strategies;
 	}
 

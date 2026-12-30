@@ -511,4 +511,241 @@ public class CompiledSubGraphTest {
 
 	}
 
+	@Test
+	void rewritesCompiledSubgraphIdForSharedSaverCheckpointsResumeAndOutputKeysInsideInlineSubgraphs() throws Exception {
+		var saver = MemorySaver.builder().build();
+		var saverConfig = SaverConfig.builder().register(saver).build();
+		var strategies = KeyStrategy.builder().addStrategy("log", new AppendStrategy()).build();
+
+		var workerA = new StateGraph(strategies)
+			.addNode("step1", node_async(state -> Map.of("log", "A1", "branch", "A")))
+			.addNode("step2", node_async(state -> Map.of("log", "A2:" + state.value("branch").orElse(""))))
+			.addEdge(START, "step1").addEdge("step1", "step2").addEdge("step2", END)
+			.compile(CompileConfig.builder().saverConfig(saverConfig).interruptAfter("step1").build());
+
+		var workerB = new StateGraph(strategies)
+			.addNode("step1", node_async(state -> Map.of("log", "B1", "branch", "B")))
+			.addNode("step2", node_async(state -> Map.of("log", "B2:" + state.value("branch").orElse(""))))
+			.addEdge(START, "step1").addEdge("step1", "step2").addEdge("step2", END)
+			.compile(CompileConfig.builder().saverConfig(saverConfig).interruptAfter("step1").build());
+
+		var inlineA = new StateGraph(strategies)
+			.addNode("worker", workerA)
+			.addEdge(START, "worker").addEdge("worker", END);
+		var inlineB = new StateGraph(strategies)
+			.addNode("worker", workerB)
+			.addEdge(START, "worker").addEdge("worker", END);
+
+		var parent = new StateGraph(strategies)
+			.addNode("inlineA", inlineA)
+			.addNode("inlineB", inlineB)
+			.addEdge(START, "inlineA").addEdge("inlineA", "inlineB").addEdge("inlineB", END)
+			.compile(CompileConfig.builder().saverConfig(saverConfig).build());
+
+		assertTrue(parent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent("inlineA-worker")));
+		assertTrue(parent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent("inlineB-worker")));
+		assertFalse(parent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent("worker")));
+
+		var runConfig = RunnableConfig.builder().threadId("nested-shared-saver").build();
+		// Pause inside inlineA-worker
+		assertInstanceOf(InterruptionMetadata.class,
+				parent.invokeAndGetResponse(Map.of(), runConfig).resultValue().orElseThrow());
+		// Resume inlineA-worker -> completes inlineA-worker and pauses inside inlineB-worker
+		assertInstanceOf(InterruptionMetadata.class,
+				parent.invokeAndGetResponse(Map.of(), runConfig.withResume()).resultValue().orElseThrow());
+		// Resume inlineB-worker -> completes whole graph
+		var finalState = parent.invoke(Map.of(), runConfig.withResume()).orElseThrow();
+		assertEquals(List.of("A1", "A2:A", "B1", "B2:B"), finalState.value("log").orElseThrow());
+
+		// Both child subgraphs must have isolated checkpoint threads under the shared saver
+		assertTrue(saver.get(RunnableConfig.builder().threadId("nested-shared-saver_subgraph_inlineA-worker").build())
+			.isPresent());
+		assertTrue(saver.get(RunnableConfig.builder().threadId("nested-shared-saver_subgraph_inlineB-worker").build())
+			.isPresent());
+		assertFalse(saver.get(RunnableConfig.builder().threadId("nested-shared-saver_subgraph_worker").build())
+			.isPresent());
+	}
+
+	@Test
+	void preservesCustomMappersWhenCompiledSubgraphNodeIdIsUpdated() throws Exception {
+		var child = new StateGraph()
+			.addNode("double", node_async(state -> Map.of("childOut", state.<Integer>value("childIn").orElse(0) * 2)))
+			.addEdge(START, "double").addEdge("double", END).compile();
+		var mappedNode = new com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode(
+				"calc", child,
+				parentState -> Map.of("childIn", parentState.<Integer>value("x").orElse(0)),
+				childOut -> Map.of("y", childOut.get("childOut")));
+		var inline = new StateGraph()
+			.addNode(mappedNode.id(), mappedNode)
+			.addEdge(START, "calc").addEdge("calc", END);
+		var parent = new StateGraph()
+			.addNode("wrapper", inline)
+			.addEdge(START, "wrapper").addEdge("wrapper", END).compile();
+
+		var result = parent.invoke(Map.of("x", 21)).orElseThrow();
+		assertEquals(42, result.value("y").orElseThrow());
+		assertFalse(result.data().containsKey("childOut"));
+	}
+
+	@Test
+	void preservesExplicitUserStrategyAcrossThreeLevelInlineNestingWithoutLeakingStaleGeneratedKeys() throws Exception {
+		String collidingKey = com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction
+			.outputKeyToParent("inner-worker");
+		var worker = new StateGraph()
+			.addNode("leaf", node_async(state -> Map.of("done", true)))
+			.addEdge(START, "leaf").addEdge("leaf", END).compile();
+		var inner = new StateGraph(KeyStrategy.builder().addStrategy(collidingKey, new AppendStrategy()).build())
+			.addNode("n1", node_async(state -> Map.of(collidingKey, "A")))
+			.addNode("n2", node_async(state -> Map.of(collidingKey, "B")))
+			.addNode("worker", worker)
+			.addEdge(START, "n1").addEdge("n1", "n2").addEdge("n2", "worker").addEdge("worker", END);
+		var outer = new StateGraph()
+			.addNode("inner", inner)
+			.addEdge(START, "inner").addEdge("inner", END);
+		var parent = new StateGraph()
+			.addNode("outer", outer)
+			.addEdge(START, "outer").addEdge("outer", END).compile();
+
+		assertTrue(parent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction
+				.outputKeyToParent("outer-inner-worker")));
+		assertFalse(parent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent("worker")));
+		assertInstanceOf(AppendStrategy.class, parent.getKeyStrategyMap().get(collidingKey));
+
+		var result = parent.invoke(Map.of()).orElseThrow();
+		assertEquals(List.of("A", "B"), result.value(collidingKey).orElseThrow());
+		assertEquals(true, result.value("done").orElseThrow());
+
+		// A separately compiled sibling with the same intermediate output key must not override the explicit strategy
+		var otherInner = new StateGraph()
+			.addNode("worker", worker)
+			.addEdge(START, "worker").addEdge("worker", END);
+		var otherCompiled = new StateGraph()
+			.addNode("inner", otherInner)
+			.addEdge(START, "inner").addEdge("inner", END).compile();
+		var parentWithSibling = new StateGraph()
+			.addNode("other", otherCompiled)
+			.addNode("outer", outer)
+			.addEdge(START, "other").addEdge("other", "outer").addEdge("outer", END).compile();
+
+		assertInstanceOf(AppendStrategy.class, parentWithSibling.getKeyStrategyMap().get(collidingKey));
+		var siblingResult = parentWithSibling.invoke(Map.of()).orElseThrow();
+		assertEquals(List.of("A", "B"), siblingResult.value(collidingKey).orElseThrow());
+
+		// Original-ID explicit strategy collision must preserve the explicit strategy and still register the renamed output key
+		String originalOutputKey = com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction
+			.outputKeyToParent("worker");
+		var childWithOriginalKey = new StateGraph(
+				KeyStrategy.builder().addStrategy(originalOutputKey, new AppendStrategy()).build())
+			.addNode("leaf", node_async(state -> Map.of(originalOutputKey, "C")))
+			.addEdge(START, "leaf").addEdge("leaf", END).compile();
+		var wrappedOriginal = new StateGraph()
+			.addNode("worker", childWithOriginalKey)
+			.addEdge(START, "worker").addEdge("worker", END);
+		var parentWithOriginalCollision = new StateGraph()
+			.addNode("wrapper", wrappedOriginal)
+			.addEdge(START, "wrapper").addEdge("wrapper", END).compile();
+		assertInstanceOf(AppendStrategy.class, parentWithOriginalCollision.getKeyStrategyMap().get(originalOutputKey));
+		assertEquals(ReplaceStrategy.class,
+				parentWithOriginalCollision.getKeyStrategyMap()
+					.get(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction
+						.outputKeyToParent("wrapper-worker"))
+					.getClass());
+	}
+
+	@Test
+	void preservesCustomSubCompiledGraphNodeOverridesForKeyStrategiesAndActionFactory() throws Exception {
+		var child = new StateGraph()
+			.addNode("echo", (state, config) -> java.util.concurrent.CompletableFuture.completedFuture(
+					Map.of("observed", config.metadata("custom").orElse("absent"))))
+			.addEdge(START, "echo").addEdge("echo", END).compile();
+
+		var customNode = new com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode("custom", child) {
+			@Override
+			public Map<String, KeyStrategy> keyStrategies() {
+				var strategies = new java.util.HashMap<>(super.keyStrategies());
+				strategies.put("log", new AppendStrategy());
+				return strategies;
+			}
+
+			@Override
+			public ActionFactory actionFactory() {
+				ActionFactory delegate = super.actionFactory();
+				return compileConfig -> {
+					var action = delegate.apply(compileConfig);
+					return (state, config) -> action.apply(state,
+							RunnableConfig.builder(config).addMetadata("custom", "enabled").build());
+				};
+			}
+		};
+
+		var inline = new StateGraph()
+			.addNode("n1", node_async(state -> Map.of("log", "A")))
+			.addNode("n2", node_async(state -> Map.of("log", "B")))
+			.addNode("custom", customNode)
+			.addEdge(START, "n1").addEdge("n1", "n2").addEdge("n2", "custom").addEdge("custom", END);
+		var parent = new StateGraph()
+			.addNode("wrapper", inline)
+			.addEdge(START, "wrapper").addEdge("wrapper", END).compile();
+
+		var result = parent.invoke(Map.of()).orElseThrow();
+		assertEquals(List.of("A", "B"), result.value("log").orElseThrow());
+		assertEquals("enabled", result.value("observed").orElseThrow());
+
+		// Generated output key strategy must preserve exact ReplaceStrategy.class for OverAllState optimizations
+		assertEquals(ReplaceStrategy.class,
+				com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode.generatedOutputKeyStrategy().getClass());
+
+		// A subclass deliberately omitting the generated output key in keyStrategies() must be respected
+		var omittingNode = new com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode("omitted", child) {
+			@Override
+			public Map<String, KeyStrategy> keyStrategies() {
+				return Map.of("log", new AppendStrategy());
+			}
+		};
+		var omittingParent = new StateGraph()
+			.addNode("omitted", omittingNode)
+			.addEdge(START, "omitted").addEdge("omitted", END).compile();
+		assertFalse(omittingParent.getKeyStrategyMap()
+			.containsKey(com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction.outputKeyToParent("omitted")));
+		assertInstanceOf(AppendStrategy.class, omittingParent.getKeyStrategyMap().get("log"));
+
+		// Custom forwarding actionFactory() returning SubCompiledGraphNodeAction must rebind its nodeId on inline rewrite
+		var saver = MemorySaver.builder().build();
+		var saverConfig = SaverConfig.builder().register(saver).build();
+		var savedChild = new StateGraph()
+			.addNode("work", node_async(state -> Map.of("ok", true)))
+			.addEdge(START, "work").addEdge("work", END)
+			.compile(CompileConfig.builder().saverConfig(saverConfig).build());
+		var forwardingA = new com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode("worker", savedChild) {
+			@Override
+			public ActionFactory actionFactory() {
+				ActionFactory delegate = super.actionFactory();
+				return delegate::apply;
+			}
+		};
+		var forwardingB = new com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode("worker", savedChild) {
+			@Override
+			public ActionFactory actionFactory() {
+				ActionFactory delegate = super.actionFactory();
+				return delegate::apply;
+			}
+		};
+		var fwdInlineA = new StateGraph().addNode("worker", forwardingA).addEdge(START, "worker").addEdge("worker", END);
+		var fwdInlineB = new StateGraph().addNode("worker", forwardingB).addEdge(START, "worker").addEdge("worker", END);
+		var fwdParent = new StateGraph()
+			.addNode("inlineA", fwdInlineA)
+			.addNode("inlineB", fwdInlineB)
+			.addEdge(START, "inlineA").addEdge("inlineA", "inlineB").addEdge("inlineB", END)
+			.compile(CompileConfig.builder().saverConfig(saverConfig).build());
+		fwdParent.invoke(Map.of(), RunnableConfig.builder().threadId("fwd-shared").build()).orElseThrow();
+		assertTrue(saver.get(RunnableConfig.builder().threadId("fwd-shared_subgraph_inlineA-worker").build()).isPresent());
+		assertTrue(saver.get(RunnableConfig.builder().threadId("fwd-shared_subgraph_inlineB-worker").build()).isPresent());
+		assertFalse(saver.get(RunnableConfig.builder().threadId("fwd-shared_subgraph_worker").build()).isPresent());
+	}
+
 }

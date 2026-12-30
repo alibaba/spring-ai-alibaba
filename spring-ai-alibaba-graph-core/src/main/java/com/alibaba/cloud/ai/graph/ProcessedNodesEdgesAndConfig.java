@@ -17,8 +17,10 @@ package com.alibaba.cloud.ai.graph;
 
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.internal.edge.EdgeValue;
+import com.alibaba.cloud.ai.graph.internal.node.SubCompiledGraphNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,12 +60,35 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 	 */
 	static ProcessedNodesEdgesAndConfig process(StateGraph stateGraph, CompileConfig config)
 			throws GraphStateException {
+		var generatedOutputNodeIds = new HashSet<String>();
+		var processed = process(stateGraph, config, generatedOutputNodeIds);
+		for (var node : processed.nodes.elements) {
+			if (node instanceof SubCompiledGraphNode compiledNode
+					&& generatedOutputNodeIds.contains(compiledNode.id())) {
+				processed.keyStrategyMap.putIfAbsent(compiledNode.outputKey(),
+						SubCompiledGraphNode.generatedOutputKeyStrategy());
+			}
+		}
+		return processed;
+	}
+
+	private static ProcessedNodesEdgesAndConfig process(StateGraph stateGraph, CompileConfig config,
+			Set<String> generatedOutputNodeIds) throws GraphStateException {
 
 		var subgraphNodes = stateGraph.nodes.onlySubStateGraphNodes();
 		Map<String, KeyStrategy> keyStrategyMap = new LinkedHashMap<>();
 		for (var node : stateGraph.nodes.elements) {
 			if (node instanceof SubGraphNode subGraphNode) {
-				subGraphNode.keyStrategies().forEach(keyStrategyMap::putIfAbsent);
+				var strategies = subGraphNode.keyStrategies();
+				if (node instanceof SubCompiledGraphNode compiledNode
+						&& strategies.containsKey(compiledNode.outputKey())) {
+					generatedOutputNodeIds.add(compiledNode.id());
+				}
+				strategies.forEach((key, strategy) -> {
+					if (!SubCompiledGraphNode.isGeneratedOutputKeyStrategy(strategy)) {
+						keyStrategyMap.putIfAbsent(key, strategy);
+					}
+				});
 			}
 		}
 
@@ -84,8 +109,12 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 
 			var sgWorkflow = subgraphNode.subGraph();
 
-			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config);
+			var childGeneratedNodeIds = new HashSet<String>();
+			ProcessedNodesEdgesAndConfig processedSubGraph = process(sgWorkflow, config, childGeneratedNodeIds);
 			processedSubGraph.keyStrategyMap().forEach(keyStrategyMap::putIfAbsent);
+			for (String childNodeId : childGeneratedNodeIds) {
+				generatedOutputNodeIds.add(subgraphNode.formatId(childNodeId));
+			}
 
 			StateGraph.Nodes processedSubGraphNodes = processedSubGraph.nodes;
 			StateGraph.Edges processedSubGraphEdges = processedSubGraph.edges;
