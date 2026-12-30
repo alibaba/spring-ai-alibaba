@@ -27,7 +27,8 @@ import java.util.regex.Pattern;
  * <p>
  * This builder allows you to define how keys should be handled when storing or retrieving
  * values in the graph's state. You can set specific strategies for individual keys, use
- * pattern matching, or apply default behaviors.
+ * pattern matching, or apply default behaviors. Matching methods update keys already
+ * registered when called. Later registrations take precedence.
  * </p>
  *
  * @author disaster
@@ -94,12 +95,7 @@ public class KeyStrategyFactoryBuilder {
 	 */
 	public KeyStrategyFactoryBuilder addPatternStrategy(String pattern, KeyStrategy strategy) {
 		Pattern regex = Pattern.compile(pattern);
-		return addCustomStrategy(pattern, key -> {
-			if (regex.matcher(key).matches()) {
-				return strategy;
-			}
-			return null; // Will be filtered out
-		});
+		return addPredicateStrategy(key -> regex.matcher(key).matches(), strategy);
 	}
 
 	/**
@@ -109,12 +105,8 @@ public class KeyStrategyFactoryBuilder {
 	 * @return The builder instance
 	 */
 	public KeyStrategyFactoryBuilder addPredicateStrategy(Predicate<String> predicate, KeyStrategy strategy) {
-		return addCustomStrategy("predicate_" + predicate.hashCode(), key -> {
-			if (predicate.test(key)) {
-				return strategy;
-			}
-			return null; // Will be filtered out
-		});
+		strategies.replaceAll((key, current) -> predicate.test(key) ? strategy : current);
+		return this;
 	}
 
 	/**

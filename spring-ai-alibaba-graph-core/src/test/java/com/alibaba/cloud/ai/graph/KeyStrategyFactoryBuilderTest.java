@@ -77,6 +77,58 @@ class KeyStrategyFactoryBuilderTest {
 		assertTrue(builder.build().apply().isEmpty());
 	}
 
+	@Test
+	void patternMatchesRegisteredKeysWithoutAddingARegexKey() {
+		var strategies = KeyStrategy.builder()
+			.addStrategy("events.1")
+			.addStrategy("events.2")
+			.addStrategy("events.2.extra")
+			.addPatternStrategy("events\\.\\d+", KeyStrategy.APPEND)
+			.build()
+			.apply();
+
+		assertEquals(Map.of("events.1", KeyStrategy.APPEND, "events.2", KeyStrategy.APPEND,
+				"events.2.extra", KeyStrategy.REPLACE), strategies);
+	}
+
+	@Test
+	void stringMatchersUpdateOnlyTheMatchingKeysInOrder() {
+		var builder = KeyStrategy.builder()
+			.addStrategy("event.name")
+			.addStrategy("event.id")
+			.addStrategy("last.code")
+			.addStrategy("other.name")
+			.addPrefixStrategy("event.", KeyStrategy.APPEND)
+			.addSuffixStrategy(".name", KeyStrategy.MERGE)
+			.addContainsStrategy("code", KeyStrategy.APPEND)
+			.addStrategy("other.name", KeyStrategy.REPLACE);
+
+		assertEquals(Map.of("event.name", KeyStrategy.MERGE, "event.id", KeyStrategy.APPEND,
+				"last.code", KeyStrategy.APPEND, "other.name", KeyStrategy.REPLACE), builder.getStrategies());
+	}
+
+	@Test
+	void predicateUsesRegisteredNamesAndDoesNotCreateExtraKeys() {
+		var builder = KeyStrategy.builder().addStrategy("events").addStrategy("result");
+		builder.addPredicateStrategy("events"::equals, KeyStrategy.APPEND);
+		var strategies = builder.build().apply();
+
+		assertEquals(Map.of("events", KeyStrategy.APPEND, "result", KeyStrategy.REPLACE), strategies);
+		var strategy = strategies.get("events");
+		assertEquals(List.of("first", "second"), strategy.apply(strategy.apply(null, "first"), "second"));
+	}
+
+	@Test
+	void prefixStrategyAccumulatesEventsAcrossNodes() throws Exception {
+		var factory = KeyStrategy.builder()
+			.addStrategy("events")
+			.addPrefixStrategy("event", KeyStrategy.APPEND)
+			.build();
+
+		var result = twoStepGraph(factory).compile().invoke(Map.of()).orElseThrow();
+		assertEquals(List.of("first", "second"), result.value("events").orElseThrow());
+	}
+
 	private static StateGraph twoStepGraph(KeyStrategyFactory factory) throws Exception {
 		return new StateGraph(factory).addNode("first", node_async(state -> Map.of("events", "first")))
 			.addNode("second", node_async(state -> Map.of("events", "second")))
