@@ -74,6 +74,93 @@ class KnowledgeRetrievalNodeContractTest {
 	}
 
 	@Test
+	void usesPostProcessedEvidenceForBothOutputAndPrompt() throws Exception {
+		var obsolete = new Document("Superseded terms");
+		var appendix = Document.builder().id("manual:9").text("Appendix").metadata(Map.of("page", 9)).build();
+		var policy = Document.builder().id("manual:3").text("Current terms").metadata(Map.of("page", 3)).build();
+		var node = KnowledgeRetrievalNode.builder()
+			.inputKey("question")
+			.outputKey("evidence")
+			.documentRetriever(query -> List.of(obsolete, appendix, policy))
+			.documentPostProcessor((query, documents) -> {
+				assertThat(query.text()).isEqualTo("What is covered?");
+				assertThat(documents).containsExactly(obsolete, appendix, policy);
+				return List.of(documents.get(2), documents.get(1));
+			})
+			.build();
+
+		var result = node.apply(new OverAllState(Map.of("question", "What is covered?")));
+		assertThat(result).containsEntry("evidence", List.of(policy, appendix));
+		assertThat((String) result.get("question")).startsWith("What is covered?")
+			.containsSubsequence("Current terms", "Appendix")
+			.doesNotContain("Superseded terms");
+	}
+
+	@Test
+	void canFilterOutTheOnlyVectorSearchResult() throws Exception {
+		var vectorStore = mock(VectorStore.class);
+		var obsolete = new Document("Obsolete");
+		when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(obsolete));
+		var node = KnowledgeRetrievalNode.builder()
+			.userPrompt("question")
+			.vectorStore(vectorStore)
+			.documentPostProcessor((query, documents) -> {
+				assertThat(documents).containsExactly(obsolete);
+				return List.of();
+			})
+			.augmentPrompt(false)
+			.build();
+
+		assertThat(node.apply(new OverAllState(Map.of()))).containsExactlyEntriesOf(Map.of("output", List.of()));
+		verify(vectorStore).similaritySearch(any(SearchRequest.class));
+	}
+
+	@Test
+	void skipsPostProcessingWhenRetrievalIsEmpty() throws Exception {
+		var node = KnowledgeRetrievalNode.builder()
+			.userPrompt("question")
+			.documentRetriever(query -> List.of())
+			.documentPostProcessor((query, documents) -> {
+				throw new AssertionError("No documents to process");
+			})
+			.build();
+
+		assertThat(node.apply(new OverAllState(Map.of()))).containsEntry("user_prompt", "question")
+			.containsEntry("output", List.of());
+	}
+
+	@Test
+	void propagatesPostProcessorFailureInsteadOfReturningUnfilteredEvidence() {
+		var failure = new IllegalStateException("filter unavailable");
+		var node = KnowledgeRetrievalNode.builder()
+			.userPrompt("question")
+			.documentRetriever(query -> List.of(new Document("first"), new Document("second")))
+			.documentPostProcessor((query, documents) -> {
+				throw failure;
+			})
+			.build();
+
+		assertThatThrownBy(() -> node.apply(new OverAllState(Map.of()))).isSameAs(failure);
+	}
+
+	@Test
+	void rejectsAmbiguousPostProcessingConfiguration() {
+		DocumentPostProcessor processor = (query, documents) -> documents;
+		assertThatThrownBy(() -> KnowledgeRetrievalNode.builder().documentPostProcessor(null))
+			.isInstanceOf(IllegalArgumentException.class);
+		for (var builder : List.of(KnowledgeRetrievalNode.builder().enableRanker(true),
+				KnowledgeRetrievalNode.builder().enableRankerKey("rank"),
+				KnowledgeRetrievalNode.builder().rerankModel(mock(RerankModel.class)),
+				KnowledgeRetrievalNode.builder().rerankModelKey("model"),
+				KnowledgeRetrievalNode.builder().rerankOptions(DashScopeRerankOptions.builder().build()),
+				KnowledgeRetrievalNode.builder().rerankOptionsKey("options"))) {
+			assertThatThrownBy(() -> builder.documentPostProcessor(processor).build())
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("documentPostProcessor");
+		}
+	}
+
+	@Test
 	void rerankPostProcessorRetainsOriginalEvidenceInTheModelRankedOrder() throws Exception {
 		var first = Document.builder().id("manual:1").text("Warranty").metadata(Map.of("page", 1)).build();
 		var second = Document.builder().id("manual:2").text("Returns").metadata(Map.of("page", 2)).build();

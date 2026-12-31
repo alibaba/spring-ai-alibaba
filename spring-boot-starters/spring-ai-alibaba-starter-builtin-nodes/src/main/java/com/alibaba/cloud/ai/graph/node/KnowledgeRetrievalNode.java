@@ -81,6 +81,8 @@ public class KnowledgeRetrievalNode implements NodeAction {
 
 	private DocumentRetriever documentRetriever;
 
+	private DocumentPostProcessor documentPostProcessor;
+
 	private boolean augmentPrompt = true;
 
 	// When some properties have both key and value set (e.g. userPrompt and userPromptKey), prioritize using the value from state key or the preset value
@@ -120,7 +122,10 @@ public class KnowledgeRetrievalNode implements NodeAction {
 		String prompt = resolve(state, this.userPromptKey, this.userPrompt);
 		Query query = new Query(prompt);
 		List<Document> documents = retriever(state).retrieve(query);
-		if (Boolean.TRUE.equals(resolve(state, this.enableRankerKey, this.enableRanker))) {
+		if (this.documentPostProcessor != null && !documents.isEmpty()) {
+			documents = this.documentPostProcessor.process(query, documents);
+		}
+		else if (Boolean.TRUE.equals(resolve(state, this.enableRankerKey, this.enableRanker))) {
 			RerankModel model = resolve(state, this.rerankModelKey, this.rerankModel);
 			DashScopeRerankOptions options = resolve(state, this.rerankOptionsKey, this.rerankOptions);
 			documents = ranking(query, documents, new KnowledgeRetrievalDocumentRanker(model, options));
@@ -252,6 +257,8 @@ public class KnowledgeRetrievalNode implements NodeAction {
 
 		private DocumentRetriever documentRetriever;
 
+		private DocumentPostProcessor documentPostProcessor;
+
 		private boolean augmentPrompt = true;
 
 		private String outputKey;
@@ -364,6 +371,19 @@ public class KnowledgeRetrievalNode implements NodeAction {
 		}
 
 		/**
+		 * Process non-empty retrieval results, including single documents, before writing
+		 * the output and augmenting the prompt. Exceptions propagate to the caller.
+		 * Cannot be combined with built-in reranking.
+		 * @param documentPostProcessor the processor to call with the resolved query
+		 * @return this builder
+		 */
+		public Builder documentPostProcessor(DocumentPostProcessor documentPostProcessor) {
+			Assert.notNull(documentPostProcessor, "documentPostProcessor cannot be null");
+			this.documentPostProcessor = documentPostProcessor;
+			return this;
+		}
+
+		/**
 		 * Control whether document content is appended to the prompt in graph state.
 		 * @param augmentPrompt whether to write the augmented prompt (defaults to true)
 		 * @return this builder
@@ -413,6 +433,13 @@ public class KnowledgeRetrievalNode implements NodeAction {
 						&& this.embeddingProviderName == null && this.vectorWeight == null,
 						"Configure search options on the documentRetriever instead of on the node");
 			}
+			if (this.documentPostProcessor != null) {
+				Assert.state(
+						!Boolean.TRUE.equals(this.enableRanker) && !StringUtils.hasLength(this.enableRankerKey)
+								&& this.rerankModel == null && !StringUtils.hasLength(this.rerankModelKey)
+								&& this.rerankOptions == null && !StringUtils.hasLength(this.rerankOptionsKey),
+						"Configure either a documentPostProcessor or built-in reranking");
+			}
 			Assert.state(this.augmentPrompt || !Objects.equals(
 					StringUtils.hasLength(this.userPromptKey) ? this.userPromptKey : "user_prompt",
 					Optional.ofNullable(this.outputKey).orElse("output")),
@@ -435,6 +462,7 @@ public class KnowledgeRetrievalNode implements NodeAction {
 			knowledgeRetrievalNode.vectorStoreKey = this.vectorStoreKey;
 			knowledgeRetrievalNode.vectorStore = this.vectorStore;
 			knowledgeRetrievalNode.documentRetriever = this.documentRetriever;
+			knowledgeRetrievalNode.documentPostProcessor = this.documentPostProcessor;
 			knowledgeRetrievalNode.augmentPrompt = this.augmentPrompt;
 			knowledgeRetrievalNode.outputKey = this.outputKey;
 			knowledgeRetrievalNode.retrievalMode = this.retrievalMode;
