@@ -24,6 +24,7 @@ import io.micrometer.common.KeyValue;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.Observation;
 
 import java.util.ArrayList;
@@ -40,6 +41,8 @@ import java.util.List;
 public class GraphMetricsGenerator {
 
 	private static final String DESCRIPTION = "Counts the number of times a graph is used";
+
+	private static final String DURATION_DESCRIPTION = "Time spent in a graph operation";
 
 	private GraphMetricsGenerator() {
 	}
@@ -93,6 +96,63 @@ public class GraphMetricsGenerator {
 			.tags(createTags(context))
 			.register(meterRegistry)
 			.increment();
+	}
+
+	/**
+	 * Records the time spent in a graph node observation. The tags mirror the ones used by
+	 * the execution counter so that both meters can be correlated.
+	 * @param context the node observation context
+	 * @param meterRegistry the meter registry for metric registration
+	 * @param sample the timing sample started when the node observation began
+	 * @param isSuccess whether the node operation was successful
+	 */
+	public static void recordDuration(GraphNodeObservationContext context, MeterRegistry meterRegistry,
+			Timer.Sample sample, boolean isSuccess) {
+		Timer timer = Timer.builder(SpringAiAlibabaObservationMetricNames.GRAPH_NODE_DURATION.value())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_NODE_NAME.value(), context.getNodeName())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_NODE_SUCCESS.value(), String.valueOf(isSuccess))
+			.description(DURATION_DESCRIPTION)
+			.tags(createTags(context))
+			.register(meterRegistry);
+		sample.stop(timer);
+	}
+
+	/**
+	 * Records the time spent in a graph observation. The tags mirror the ones used by the
+	 * execution counter so that both meters can be correlated.
+	 * @param context the graph observation context
+	 * @param meterRegistry the meter registry for metric registration
+	 * @param sample the timing sample started when the graph observation began
+	 * @param isSuccess whether the graph operation was successful
+	 */
+	public static void recordDuration(GraphObservationContext context, MeterRegistry meterRegistry,
+			Timer.Sample sample, boolean isSuccess) {
+		Timer timer = Timer.builder(SpringAiAlibabaObservationMetricNames.GRAPH_DURATION.value())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_NAME.value(), context.getGraphName())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_SUCCESS.value(), String.valueOf(isSuccess))
+			.description(DURATION_DESCRIPTION)
+			.tags(createTags(context))
+			.register(meterRegistry);
+		sample.stop(timer);
+	}
+
+	/**
+	 * Records the time spent in a graph edge observation. The tags mirror the ones used by
+	 * the execution counter so that both meters can be correlated.
+	 * @param context the edge observation context
+	 * @param meterRegistry the meter registry for metric registration
+	 * @param sample the timing sample started when the edge observation began
+	 * @param isSuccess whether the edge operation was successful
+	 */
+	public static void recordDuration(GraphEdgeObservationContext context, MeterRegistry meterRegistry,
+			Timer.Sample sample, boolean isSuccess) {
+		Timer timer = Timer.builder(SpringAiAlibabaObservationMetricNames.GRAPH_EDGE_DURATION.value())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_EDGE_NAME.value(), context.getGraphEdgeName())
+			.tag(SpringAiAlibabaObservationMetricAttributes.GRAPH_EDGE_SUCCESS.value(), String.valueOf(isSuccess))
+			.description(DURATION_DESCRIPTION)
+			.tags(createTags(context))
+			.register(meterRegistry);
+		sample.stop(timer);
 	}
 
 	/**
