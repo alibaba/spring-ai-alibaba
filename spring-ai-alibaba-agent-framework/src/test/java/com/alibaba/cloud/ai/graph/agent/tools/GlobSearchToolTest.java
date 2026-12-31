@@ -25,9 +25,11 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +65,44 @@ class GlobSearchToolTest {
 		assertFalse(result.startsWith("Error:"));
 		assertTrue(result.contains("test.txt"));
 		assertFalse(result.contains("test.java"));
+	}
+
+	@Test
+	void limitSelectsNewestMatchRegardlessOfWalkOrder() throws IOException {
+		var tool = new GlobSearchTool(tempDir.toString(), 1);
+		var request = new GlobSearchTool.Request("*.txt", "/");
+		var files = List.of(Files.createFile(tempDir.resolve("a.txt")), Files.createFile(tempDir.resolve("b.txt")));
+
+		for (Path newest : files) {
+			for (Path file : files) {
+				Files.setLastModifiedTime(file, FileTime.fromMillis(file.equals(newest) ? 20000 : 10000));
+			}
+			String result = tool.apply(request, toolContext);
+			assertEquals("/" + newest.getFileName(), result.lines().findFirst().orElseThrow());
+			assertTrue(result.contains("Truncated at 1"));
+		}
+	}
+
+	@Test
+	void exactLimitDoesNotReportTruncationForUnrelatedFiles() throws IOException {
+		var tool = new GlobSearchTool(tempDir.toString(), 1);
+		Files.createFile(tempDir.resolve("a.txt"));
+		Files.createFile(tempDir.resolve("b.java"));
+
+		assertEquals("/a.txt", tool.apply(new GlobSearchTool.Request("*.txt", "/"), toolContext));
+		assertEquals("/b.java", tool.apply(new GlobSearchTool.Request("*.java", "/"), toolContext));
+	}
+
+	@Test
+	void tiedMatchesUsePathOrderAtTheCutoff() throws IOException {
+		var tool = new GlobSearchTool(tempDir.toString(), 2);
+		for (String name : List.of("c.txt", "a.txt", "b.txt")) {
+			Files.setLastModifiedTime(Files.createFile(tempDir.resolve(name)), FileTime.fromMillis(10000));
+		}
+
+		String result = tool.apply(new GlobSearchTool.Request("*.txt", "/"), toolContext);
+		assertEquals(List.of("/a.txt", "/b.txt"), result.lines().limit(2).toList());
+		assertFalse(result.contains("c.txt"));
 	}
 
 	@Test
