@@ -1031,6 +1031,12 @@ public class ReactAgent extends BaseAgent {
 		return instruction;
 	}
 
+	// A revision invokes this agent again. Do not replay tools or user-provided hooks.
+	boolean supportsOutputReview() {
+		return !hasTools && !deferredToolsEnabled && outputType == null && !StringUtils.hasText(outputSchema)
+				&& (hooks == null || hooks.isEmpty()) && (streamingInterceptors == null || streamingInterceptors.isEmpty());
+	}
+
 	public void setInstruction(String instruction) {
 		this.instruction = instruction;
 		llmNode.setInstruction(instruction);

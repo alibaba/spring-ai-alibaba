@@ -16,7 +16,9 @@
 package com.alibaba.cloud.ai.graph.agent.flow.strategy;
 
 import com.alibaba.cloud.ai.graph.agent.Agent;
+import com.alibaba.cloud.ai.graph.agent.OutputReview;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.FlowAgent;
+import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.enums.FlowAgentEnum;
 import com.alibaba.cloud.ai.graph.agent.flow.node.TransparentNode;
@@ -52,7 +54,12 @@ public class SequentialGraphBuildingStrategy extends AbstractFlowGraphBuildingSt
 		// Process sub-agents sequentially
 		Agent currentAgent = getRootAgent();
 		for (Agent subAgent : config.getSubAgents()) {
-			FlowGraphBuildingStrategy.addSubAgentNode(subAgent, this.graph);
+			if (getRootAgent() instanceof SequentialAgent sequence && sequence.outputReviews().containsKey(subAgent.name())) {
+				this.graph.addNode(subAgent.name(), OutputReview.node(subAgent, sequence.outputReviews().get(subAgent.name())));
+			}
+			else {
+				FlowGraphBuildingStrategy.addSubAgentNode(subAgent, this.graph);
+			}
 			this.graph.addEdge(currentAgent.name(), subAgent.name());
 			currentAgent = subAgent;
 		}

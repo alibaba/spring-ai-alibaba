@@ -54,6 +54,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.tool.function.FunctionToolCallback;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -72,6 +73,7 @@ import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class WorkflowCompositionTest {
 
@@ -319,6 +321,185 @@ class WorkflowCompositionTest {
 		}
 		assertThat(finalState(events).<List<Message>>value("answer").orElseThrow()).extracting(Message::getText)
 				.containsExactly("handled first", "handled second");
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void onlyTheWriterSeesItsRejectedDraftAndFeedback(boolean stream) throws Exception {
+		var source = new RecordingModel(prompt -> "source");
+		var drafts = new AtomicInteger();
+		var writer = new RecordingModel(prompt -> "draft " + drafts.incrementAndGet());
+		var reader = new RecordingModel(prompt -> "published");
+		var sequence = SequentialAgent.builder().name("publish").subAgents(List.of(
+				ReactAgent.builder().name("lookup").model(source).outputKey("fact").build(),
+				ReactAgent.builder().name("writer").model(writer).instruction("Use {fact}").outputKey("draft")
+						.returnReasoningContents(true).build(),
+				ReactAgent.builder().name("reader").model(reader).instruction("Read {draft}").includeContents(true).build()))
+				.reviewOutput("writer", 1).saver(new MemorySaver()).build();
+		var run = RunnableConfig.builder().threadId("review").build();
+
+		var output = stream ? sequence.stream("question", run).blockLast(Duration.ofSeconds(6))
+				: sequence.invokeAndGetOutput("question", run).orElseThrow();
+		var first = OutputReview.from((InterruptionMetadata) output).orElseThrow();
+		assertThat(first.text()).isEqualTo("draft 1");
+		assertThat(first.revision()).isZero();
+		assertThat(output.state().value("draft")).isEmpty();
+		assertThat(output.state().<List<Message>>value("messages").orElseThrow()).extracting(Message::getText)
+				.containsExactly("question", "source");
+		assertThat(reader.prompts).isEmpty();
+
+		sequence.invokeAndGetOutput(Map.of(), first.revise(run, "cite the source"));
+		var second = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		assertThat(second.text()).isEqualTo("draft 2");
+		assertThat(second.revision()).isOne();
+		assertThat(second.interruptionId()).isNotEqualTo(first.interruptionId());
+		assertThat(writer.prompts.get(1).getInstructions()).extracting(Message::getText)
+				.containsSubsequence("question", "source", "draft 1", "cite the source", "Use source");
+		assertThat(reader.prompts).isEmpty();
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.approve(run)))
+				.hasMessageContaining("No pending interruption");
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), second.revise(run, "rewrite again")))
+				.hasMessageContaining("Revision limit");
+
+		var result = sequence.invoke(Map.of(), second.approve(run)).orElseThrow();
+		assertThat(text(result, "draft")).isEqualTo("draft 2");
+		assertThat(result.<List<Message>>value("messages").orElseThrow()).extracting(Message::getText)
+				.containsExactly("question", "source", "draft 2", "published");
+		assertThat(reader.prompts.get(0).getInstructions()).extracting(Message::getText)
+				.containsExactly("question", "source", "draft 2", "Read draft 2");
+		assertThat(sequence.getPendingInterruption(run)).isEmpty();
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), second.approve(run)))
+				.hasMessageContaining("No pending interruption");
+		assertThat(source.prompts).hasSize(1);
+		assertThat(writer.prompts).hasSize(2);
+		assertThat(reader.prompts).hasSize(1);
+	}
+
+	@Test
+	void aDecisionIsBoundToThePersistedTextAndThread(@TempDir Path directory) throws Exception {
+		var model = new RecordingModel(prompt -> "original");
+		var run = RunnableConfig.builder().threadId("original").build();
+		var other = RunnableConfig.builder().threadId("other").build();
+		var sequence = reviewedWriter(model, directory);
+		sequence.invoke("first", run);
+		sequence.invoke("second", other);
+		var first = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		var restored = reviewedWriter(model, directory);
+		assertThatThrownBy(() -> restored.invoke(Map.of(), first.approve(other)))
+				.hasMessageContaining("No pending interruption");
+		assertThatThrownBy(() -> first.revise(run, "  ")).hasMessageContaining("feedback");
+		var forged = new OutputReview(first.agentName(), "edited", first.revision(), first.interruptionId());
+		assertThatThrownBy(() -> restored.invoke(Map.of(), forged.approve(run))).hasMessageContaining("does not match");
+		restored.invoke(Map.of(), run.withResume());
+		restored.invoke(Map.of(), run.withResumeIfPending(first.interruptionId()));
+		assertThat(OutputReview.from(restored.getPendingInterruption(run).orElseThrow())).contains(first);
+
+		restored.getAndCompileGraph().updateState(run, Map.of("draft", "edited checkpoint"), null);
+		var completed = restored.invoke(Map.of("draft", "edited input"), first.approve(run)).orElseThrow();
+		assertThat(text(completed, "draft")).isEqualTo("original");
+		assertThat(completed.<List<Message>>value("messages").orElseThrow()).extracting(Message::getText)
+				.containsExactly("first", "original");
+		assertThat(restored.getPendingInterruption(other)).isPresent();
+		assertThat(model.prompts).hasSize(2);
+	}
+
+	private static SequentialAgent reviewedWriter(RecordingModel model, Path directory) {
+		var writer = ReactAgent.builder().name("writer").model(model).outputKey("draft").build();
+		return SequentialAgent.builder().name("sequence").subAgents(List.of(writer)).reviewOutput("writer", 0)
+				.saver(FileSystemSaver.builder().targetFolder(directory).build()).build();
+	}
+
+	@Test
+	void eachReviewedChildRequiresItsOwnDecision() throws Exception {
+		var model = new RecordingModel(prompt -> "answer");
+		var sequence = SequentialAgent.builder().name("two").subAgents(List.of(
+				ReactAgent.builder().name("one").model(model).outputKey("a").build(),
+				ReactAgent.builder().name("two_writer").model(model).outputKey("b").build()))
+				.reviewOutput("one", 1).reviewOutput("two_writer", 0).build();
+		var run = RunnableConfig.builder().threadId("two").build();
+		sequence.invoke("request", run);
+		var first = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		var original = sequence.getCurrentState(run).config().checkPointId().orElseThrow();
+		sequence.invoke(Map.of(), first.approve(run));
+		var next = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		assertThat(next.agentName()).isEqualTo("two_writer");
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.approve(run).withCheckPointId(original)))
+				.hasMessageContaining("No pending interruption");
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.approve(run)))
+				.hasMessageContaining("No pending interruption");
+		var approved = sequence.invoke(Map.of(), next.approve(run)).orElseThrow();
+		assertThat(text(approved, "a")).isEqualTo("answer");
+		assertThat(text(approved, "b")).isEqualTo("answer");
+		assertThat(model.prompts).hasSize(2);
+	}
+
+	@Test
+	void aRevisionRespectsTheWritersHistorySettingAndCannotPublishAnEmptyAnswer() throws Exception {
+		var attempts = new AtomicInteger();
+		var model = new RecordingModel(prompt -> attempts.incrementAndGet() == 1 ? "first" : " ");
+		var writer = ReactAgent.builder().name("writer").instruction("Write the update").model(model)
+				.includeContents(false).outputKey("draft").build();
+		var sequence = SequentialAgent.builder().name("publish").subAgents(List.of(writer))
+				.reviewOutput("writer", 1).build();
+		var run = RunnableConfig.builder().threadId("private").build();
+		sequence.invoke("private history", run);
+		var first = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.revise(run, "fix wording")))
+				.hasMessageContaining("completed text answer");
+		assertThat(model.prompts.get(1).getInstructions()).extracting(Message::getText)
+				.containsExactly("first", "fix wording", "Write the update");
+		assertThat(sequence.getCurrentState(run).state().value("draft")).isEmpty();
+		assertThat(OutputReview.from(sequence.getPendingInterruption(run).orElseThrow())).contains(first);
+	}
+
+	@Test
+	void aDelayedDecisionCannotRetryAnUnrelatedFailedChild() throws Exception {
+		var calls = new AtomicInteger();
+		var hook = new AgentHook() {
+			@Override
+			public String getName() {
+				return "publish";
+			}
+
+			@Override
+			public CompletableFuture<Map<String, Object>> beforeAgent(OverAllState state, RunnableConfig config) {
+				calls.incrementAndGet();
+				return CompletableFuture.failedFuture(new IllegalStateException("publisher unavailable"));
+			}
+		};
+		var model = new RecordingModel(prompt -> "original");
+		var writer = ReactAgent.builder().name("writer").model(model).outputKey("draft").build();
+		var publisher = ReactAgent.builder().name("publisher").model(model).hooks(hook).build();
+		var sequence = SequentialAgent.builder().name("publish").subAgents(List.of(writer, publisher))
+				.reviewOutput("writer", 1).build();
+		var run = RunnableConfig.builder().threadId("publisher").build();
+		sequence.invoke("request", run);
+		var first = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.approve(run))).hasMessageContaining("publisher unavailable");
+		assertThatThrownBy(() -> sequence.invoke(Map.of(), first.approve(run))).hasMessageContaining("No pending interruption");
+		assertThat(calls).hasValue(1);
+	}
+
+	@Test
+	void rejectsUnreviewableWritersBeforeRunningAnyTools() {
+		var writes = new AtomicInteger();
+		var tool = FunctionToolCallback.builder("save", (String text) -> writes.incrementAndGet())
+				.inputType(String.class).description("Save text").build();
+		var model = new RecordingModel(prompt -> "draft");
+		var builder = SequentialAgent.builder().name("sequence").reviewOutput("writer", 1);
+		for (var writer : List.of(ReactAgent.builder().name("writer").model(model).tools(tool).outputKey("draft").build(),
+				ReactAgent.builder().name("writer").model(model).build(),
+				ReactAgent.builder().name("writer").model(model).outputKey("draft").outputKeyStrategy(new AppendStrategy()).build(),
+				ReactAgent.builder().name("another").model(model).outputKey("draft").build())) {
+			assertThatThrownBy(() -> builder.subAgents(List.of(writer)).build()).isInstanceOf(IllegalArgumentException.class);
+		}
+		assertThatThrownBy(() -> builder.reviewOutput("writer", -1)).isInstanceOf(IllegalArgumentException.class);
+		var writer = ReactAgent.builder().name("writer").model(model).outputKey("draft").build();
+		var other = ReactAgent.builder().name("other").model(model).outputKey("draft")
+				.outputKeyStrategy(new AppendStrategy()).build();
+		assertThatThrownBy(() -> builder.subAgents(List.of(writer, other)).build()).hasMessageContaining("Shared output key");
+		assertThat(writes).hasValue(0);
+		assertThat(model.prompts).isEmpty();
 	}
 
 	@Test
