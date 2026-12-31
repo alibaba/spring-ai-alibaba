@@ -23,6 +23,7 @@ import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,8 +65,9 @@ public class MemoryStore extends BaseStore {
 
 		lock.writeLock().lock();
 		try {
-			String storeKey = createStoreKey(item.getNamespace(), item.getKey());
-			storage.put(storeKey, item);
+			StoreItem snapshot = copyItem(item);
+			String storeKey = createStoreKey(snapshot.getNamespace(), snapshot.getKey());
+			storage.put(storeKey, snapshot);
 		}
 		finally {
 			lock.writeLock().unlock();
@@ -80,7 +82,7 @@ public class MemoryStore extends BaseStore {
 		lock.readLock().lock();
 		try {
 			String storeKey = createStoreKey(namespace, key);
-			return Optional.ofNullable(storage.get(storeKey));
+			return Optional.ofNullable(storage.get(storeKey)).map(MemoryStore::copyItem);
 		}
 		finally {
 			lock.readLock().unlock();
@@ -130,13 +132,23 @@ public class MemoryStore extends BaseStore {
 			}
 
 			int endIndex = Math.min(offset + limit, filteredItems.size());
-			List<StoreItem> resultItems = filteredItems.subList(offset, endIndex);
+			List<StoreItem> resultItems = filteredItems.subList(offset, endIndex)
+				.stream()
+				.map(MemoryStore::copyItem)
+				.collect(Collectors.toList());
 
 			return StoreSearchResult.of(resultItems, totalCount, offset, limit);
 		}
 		finally {
 			lock.readLock().unlock();
 		}
+	}
+
+	// Detach the namespace and top-level value map without serializing arbitrary values.
+	private static StoreItem copyItem(StoreItem item) {
+		Map<String, Object> value = item.getValue();
+		return new StoreItem(new ArrayList<>(item.getNamespace()), item.getKey(),
+				value == null ? null : new LinkedHashMap<>(value), item.getCreatedAt(), item.getUpdatedAt());
 	}
 
 	@Override
