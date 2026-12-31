@@ -173,7 +173,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 			if (childTask.isPresent()) {
 				config = RunnableConfig.builder(config).addMetadata(RunnableConfig.TASK_ID_METADATA_KEY, taskId).build();
 			}
-			var nodeEvents = nodeEvents(context, config, currentNodeId, taskId);
+			var nodeEvents = NodeExecution.nodeEvents(context, config, currentNodeId, taskId);
 			var actionConfig = scopedConfig(config, nodeEvents);
 			var execution = NodeExecution.run(context, currentNodeId, taskId, action,
 							context.getOverallState(), actionConfig)
@@ -188,15 +188,6 @@ public class NodeExecutor extends BaseGraphExecutor {
 		catch (Exception e) {
 			return Flux.just(GraphResponse.error(e));
 		}
-	}
-
-	private RunEventContext nodeEvents(GraphRunnerContext context, RunnableConfig config, String nodeId, String taskId) {
-		return config.eventContext().map(events -> {
-			for (String name : context.getCompiledGraph().inlineGraphPath(nodeId)) {
-				events = events.child(RunEvent.ScopeKind.INLINE_GRAPH, name);
-			}
-			return events.node(nodeId, taskId);
-		}).orElse(null);
 	}
 
 	private static RunnableConfig scopedConfig(RunnableConfig config, RunEventContext events) {
@@ -534,7 +525,7 @@ public class NodeExecutor extends BaseGraphExecutor {
 				}
 			}
 			var scoped = builder.build();
-			var nodeEvents = nodeEvents(context, scoped, branch.nodeId(), taskId);
+			var nodeEvents = NodeExecution.nodeEvents(context, scoped, branch.nodeId(), taskId);
 			var config = scopedConfig(scoped, nodeEvents);
 			var branchPause = new AtomicReference<InterruptionMetadata>();
 			Consumer<BranchResult> withInterruptionId = result -> {

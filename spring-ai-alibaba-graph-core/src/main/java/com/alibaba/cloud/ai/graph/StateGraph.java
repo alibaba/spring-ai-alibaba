@@ -84,6 +84,9 @@ public class StateGraph {
 	 */
 	public static final String NODE_AFTER = "__NODE_AFTER__";
 
+	// Command nodes perform their work when resolving the outgoing route.
+	static final Node.ActionFactory COMMAND_NODE = ignored -> (state, config) -> completedFuture(Map.of());
+
 	/**
 	 * Collection of nodes in the graph.
 	 */
@@ -288,7 +291,7 @@ public class StateGraph {
 	}
 
 	/**
-	 * Adds node that behave as conditional edges.
+	 * Adds a node that selects a target and can update the state with a command.
 	 * @param id the identifier of the node
 	 * @param action node action to determine the next target node
 	 * @param mappings the mappings of conditions to target nodes
@@ -297,12 +300,11 @@ public class StateGraph {
 	 */
 	public StateGraph addNode(String id, AsyncCommandAction action, Map<String, String> mappings)
 			throws GraphStateException {
-		// SIMPLER IMPLEMENTATION
-		return addNode(id, (state, config) -> completedFuture(Map.of())).addConditionalEdges(id, action, mappings);
+		return addNode(id, new Node(id, COMMAND_NODE)).addConditionalEdges(id, action, mappings);
 	}
 
 	/**
-	 * Adds node that behave as parallel conditional edges.
+	 * Adds a node that selects parallel targets and can update the state with a multi-command.
 	 * This method allows routing to multiple nodes in parallel based on the multi-command action.
 	 * All nodes referenced by the mappings must have outgoing edges to the same
 	 * immediate convergence node.
@@ -315,8 +317,7 @@ public class StateGraph {
 	 */
 	public StateGraph addNode(String id, AsyncMultiCommandAction action, Map<String, String> mappings)
 			throws GraphStateException {
-		// SIMPLER IMPLEMENTATION
-		return addNode(id, (state, config) -> completedFuture(Map.of())).addParallelConditionalEdges(id, action, mappings);
+		return addNode(id, new Node(id, COMMAND_NODE)).addParallelConditionalEdges(id, action, mappings);
 	}
 
 	/**

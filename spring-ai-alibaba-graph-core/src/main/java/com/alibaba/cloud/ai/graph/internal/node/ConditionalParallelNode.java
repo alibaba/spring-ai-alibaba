@@ -16,6 +16,9 @@
 package com.alibaba.cloud.ai.graph.internal.node;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.MultiCommand;
 import com.alibaba.cloud.ai.graph.action.Send;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
@@ -35,22 +38,32 @@ public class ConditionalParallelNode extends Node {
 
 	public ConditionalParallelNode(String sourceNodeId, String targetNodeId, EdgeCondition condition,
 			Map<String, ActionFactory> nodeFactories) {
-		super(formatNodeId(sourceNodeId), compileConfig -> (state, config) -> {
+		super(formatNodeId(sourceNodeId), compileConfig ->
+				new Action(sourceNodeId, targetNodeId, condition, nodeFactories, compileConfig));
+	}
+
+	public record Action(String sourceNodeId, String targetNodeId, EdgeCondition condition,
+			Map<String, ActionFactory> nodeFactories, CompileConfig compileConfig) implements AsyncNodeActionWithConfig {
+
+		@Override
+		public CompletableFuture<Map<String, Object>> apply(OverAllState state, RunnableConfig config) {
 			var restored = config.metadata(ParallelNode.RESTORED_DISPATCH_KEY)
 					.filter(MultiCommand.class::isInstance).map(MultiCommand.class::cast);
 			return restored.map(CompletableFuture::completedFuture)
 				.orElseGet(() -> condition.multiAction().apply(state.snapShot().orElseThrow(), config))
-				.thenApply(command -> {
-					List<ParallelNode.Branch> branches = Stream.concat(
-								command.gotoNodes().stream().map(Send::new), command.sends().stream())
-							.map(send -> createBranch(restored.isPresent() ? send.node()
-											: resolveTarget(sourceNodeId, send.node(), condition.mappings()),
-									send.input(), nodeFactories, compileConfig))
-							.toList();
-					return ParallelNode.schedule(formatNodeId(sourceNodeId), targetNodeId, branches, command.update(),
-							config);
-				});
-		});
+				.thenApply(command -> dispatch(command, config, restored.isPresent()));
+		}
+
+		public Map<String, Object> dispatch(MultiCommand command, RunnableConfig config, boolean restored) {
+			List<ParallelNode.Branch> branches = Stream.concat(
+						command.gotoNodes().stream().map(Send::new), command.sends().stream())
+					.map(send -> createBranch(restored ? send.node()
+									: resolveTarget(sourceNodeId, send.node(), condition.mappings()),
+							send.input(), nodeFactories, compileConfig))
+					.toList();
+			return ParallelNode.schedule(formatNodeId(sourceNodeId), targetNodeId, branches, command.update(), config);
+		}
+
 	}
 
 	private static String resolveTarget(String sourceNodeId, String route, Map<String, String> mappings) {
