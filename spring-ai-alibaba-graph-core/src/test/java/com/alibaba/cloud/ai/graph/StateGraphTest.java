@@ -882,6 +882,33 @@ public class StateGraphTest {
 	}
 
 	@Test
+	void derivedConfigDoesNotAddListenersToTheOriginalGraph() throws Exception {
+		class RecordingListener implements GraphLifecycleListener {
+			final List<String> threads = new ArrayList<>();
+
+			@Override
+			public void onStart(String nodeId, Map<String, Object> state, RunnableConfig config) {
+				threads.add(config.threadId().orElseThrow());
+			}
+		}
+
+		var shared = new RecordingListener();
+		var extra = new RecordingListener();
+		var base = CompileConfig.builder().withLifecycleListener(shared).build();
+		var workflow = new StateGraph().addNode("step", node_async(state -> Map.of()))
+				.addEdge(START, "step")
+				.addEdge("step", END);
+		var original = workflow.compile(base);
+		var derived = workflow.compile(CompileConfig.builder(base).withLifecycleListener(extra).build());
+
+		original.invoke(Map.of(), RunnableConfig.builder().threadId("original").build());
+		derived.invoke(Map.of(), RunnableConfig.builder().threadId("derived").build());
+
+		assertEquals(List.of("original", "derived"), shared.threads);
+		assertEquals(List.of("derived"), extra.threads);
+	}
+
+	@Test
 	public void testLifecycleListenerGraphWithLIFO() throws Exception {
 		StateGraph workflow = new StateGraph(() -> {
 			HashMap<String, KeyStrategy> keyStrategyHashMap = new HashMap<>();
