@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.agent.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.interceptor.toolretry.ToolRetryInterceptor;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellableAsyncToolCallback;
 import com.alibaba.cloud.ai.graph.agent.tool.CancellationToken;
 
@@ -43,6 +44,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +76,79 @@ class AgentToolNodeParallelCancellationTest {
 	@Nested
 	@DisplayName("Outer Timeout Cancellation Propagation Tests")
 	class OuterTimeoutCancellationTests {
+
+		@Test
+		@Timeout(15)
+		void outerTimeoutPreventsLateRetryAndPreservesSiblingRetries() throws Exception {
+			var started = new CompletableFuture<Void>();
+			var pending = new CompletableFuture<String>();
+			var slowAttempts = new AtomicInteger();
+			var siblingAttempts = new AtomicInteger();
+			var tool = new CancellableAsyncToolCallback() {
+				@Override
+				public ToolDefinition getToolDefinition() {
+					return ToolDefinition.builder().name("sample").description("Sample tool").inputSchema("{}").build();
+				}
+
+				@Override
+				public CompletableFuture<String> callAsync(String arguments, ToolContext context,
+						CancellationToken token) {
+					if (arguments.equals("{\"slow\":true}")) {
+						if (slowAttempts.incrementAndGet() == 1) {
+							token.onCancel(() -> pending.cancel(false));
+							started.complete(null);
+							return pending;
+						}
+						return CompletableFuture.completedFuture("late retry");
+					}
+					if (siblingAttempts.incrementAndGet() == 1) {
+						return CompletableFuture.failedFuture(new IllegalStateException("transient failure"));
+					}
+					return CompletableFuture.completedFuture("recovered");
+				}
+
+				@Override
+				public String call(String input) {
+					throw new AssertionError("Expected async execution");
+				}
+			};
+			var node = baseBuilder.toolCallbacks(List.of(tool))
+				.parallelToolExecution(true)
+				.toolExecutionTimeout(Duration.ofMillis(500))
+				.toolCallLimits(3, 3)
+				.build();
+			node.setToolInterceptors(List.of(ToolRetryInterceptor.builder().maxAttempts(2).initialDelay(0).build()));
+			var state = createStateWithMessages(createAssistantMessageWithToolCalls(
+					createToolCall("1", "sample", "{\"slow\":true}"), createToolCall("2", "sample", "{}")));
+			var worker = Executors.newSingleThreadExecutor();
+			try {
+				// Start the first timer after the callback starts. Queue the sibling
+				// behind the first worker to keep the batch open through any retry.
+				var config = RunnableConfig.builder()
+					.addParallelNodeExecutor(RunnableConfig.AGENT_TOOL_NAME, command -> {
+						if (!started.isDone()) {
+							worker.execute(command);
+							started.orTimeout(5, TimeUnit.SECONDS).join();
+						}
+						else {
+							CompletableFuture.runAsync(command, worker).orTimeout(5, TimeUnit.SECONDS).join();
+						}
+					})
+					.build();
+
+				var response = (ToolResponseMessage) node.apply(state, config).get("messages");
+
+				assertThat(pending).isCancelled();
+				assertThat(slowAttempts).hasValue(1);
+				assertThat(siblingAttempts).hasValue(2);
+				assertThat(response.getResponses()).extracting(ToolResponseMessage.ToolResponse::responseData)
+					.containsExactly("Error: Tool execution timed out", "recovered");
+			}
+			finally {
+				pending.cancel(false);
+				worker.shutdownNow();
+			}
+		}
 
 		/**
 		 * Tests that when the outer timeout fires in parallel execution mode,
