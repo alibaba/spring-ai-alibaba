@@ -195,18 +195,14 @@ public class GraphRunnerContext {
 				.orElseThrow(() -> new IllegalStateException("Resume request without a configured checkpoint saver!"));
 		var checkpoint = compiledGraph.loadCheckpoint(saver, config).map(compiledGraph::restoreCheckpoint)
 			.orElseThrow(() -> new IllegalStateException("Resume request without a valid checkpoint!"));
-		config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
-				.filter(RunnableConfig.ResumeIfPending.class::isInstance)
-				.map(RunnableConfig.ResumeIfPending.class::cast).ifPresent(expected -> {
-					if (END.equals(checkpoint.getNextNodeId()) || savedInterruption(checkpoint,
-							() -> new OverAllState(checkpoint.getState()))
-							.filter(pause -> matchesInterruption(pause, expected.interruptionId())).isEmpty()) {
-						throw new IllegalArgumentException("No pending interruption with ID '" + expected.interruptionId() + "'");
-					}
-				});
-		var feedbackId = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY)
+		var feedback = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY);
+		var guard = feedback.filter(RunnableConfig.ResumeIfPending.class::isInstance)
+				.map(RunnableConfig.ResumeIfPending.class::cast);
+		// A guarded resume must also check the thread head if a checkpoint was pinned afterwards.
+		var feedbackId = feedback
 				.filter(InterruptionMetadata.class::isInstance).map(InterruptionMetadata.class::cast)
-				.flatMap(InterruptionMetadata::interruptionId);
+				.flatMap(InterruptionMetadata::interruptionId)
+				.or(() -> guard.map(RunnableConfig.ResumeIfPending::interruptionId));
 		boolean taskProgress = ParallelStepJournal.hasProgress(checkpoint.runtimeData());
 		boolean historical = config.checkPointId().isPresent()
 				&& (taskProgress || compiledGraph.compileConfig.taskCheckpoints() || feedbackId.isPresent())
@@ -214,7 +210,8 @@ public class GraphRunnerContext {
 						.map(latest -> !latest.getId().equals(checkpoint.getId())).orElse(false);
 		if (feedbackId.isPresent()) {
 			var request = savedInterruption(checkpoint, () -> new OverAllState(checkpoint.getState()));
-			if (historical || END.equals(checkpoint.getNextNodeId()) || (taskProgress && request.isEmpty())
+			if (historical || END.equals(checkpoint.getNextNodeId())
+					|| ((taskProgress || guard.isPresent()) && request.isEmpty())
 					|| request.filter(pause -> !matchesInterruption(pause, feedbackId.get())).isPresent()) {
 				throw new IllegalArgumentException("No pending interruption with ID '" + feedbackId.get() + "'");
 			}

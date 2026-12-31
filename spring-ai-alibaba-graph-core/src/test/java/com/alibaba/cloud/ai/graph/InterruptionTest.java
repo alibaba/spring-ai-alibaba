@@ -19,6 +19,7 @@ import com.alibaba.cloud.ai.graph.action.AsyncNodeAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptableAction;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
+import com.alibaba.cloud.ai.graph.action.NodePause;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.alibaba.cloud.ai.graph.internal.node.DeferredNodeFailure;
@@ -47,12 +48,36 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class InterruptionTest {
 
 	private AsyncNodeActionWithConfig _nodeAction(String id) {
 		return node_async((state, config) -> Map.of("messages", id));
+	}
+
+	@Test
+	void conditionalResumeCannotReplayAnOldInterruptionByPinningItsCheckpoint() throws Exception {
+		var calls = new AtomicInteger();
+		var workflow = new StateGraph()
+			.addNode("wait", node_async((state, config) -> {
+				if (calls.incrementAndGet() > 1) {
+					return Map.of("done", true);
+				}
+				var request = InterruptionMetadata.builder("wait", state).interruptionId("request-1").build();
+				return new NodePause(request).withUpdates(Map.of());
+			}))
+			.addEdge(START, "wait").addEdge("wait", END).compile();
+		var run = RunnableConfig.builder().threadId("conditional").build();
+		workflow.invoke(Map.of(), run);
+		var first = workflow.getState(run).config().checkPointId().orElseThrow();
+		workflow.invoke(Map.of(), run.withResumeIfPending("request-1").withCheckPointId(first));
+
+		assertThrows(IllegalArgumentException.class,
+				() -> workflow.invoke(Map.of(), run.withResumeIfPending("request-1").withCheckPointId(first)));
+		assertEquals(2, calls.get());
+		assertTrue(workflow.getPendingInterruption(run).isEmpty());
 	}
 
 	@Test
