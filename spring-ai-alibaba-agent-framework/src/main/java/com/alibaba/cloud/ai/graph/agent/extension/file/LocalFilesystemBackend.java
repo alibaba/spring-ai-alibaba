@@ -351,6 +351,12 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 	@Override
 	public EditResult edit(String filePath, String oldString, String newString, boolean replaceAll) {
 		try {
+			// Empty old_string makes indexOf("") never advance and hangs in countOccurrences.
+			// Whitespace-only strings (e.g. " ") are valid replace targets and must still work.
+			if (oldString == null || oldString.isEmpty()) {
+				return new EditResult(null, 0, "Error: old_string cannot be empty", null);
+			}
+
 			Path resolvedPath = resolvePath(filePath);
 
 			if (!Files.exists(resolvedPath) || !Files.isRegularFile(resolvedPath, LinkOption.NOFOLLOW_LINKS)) {
@@ -789,7 +795,13 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 		return null;
 	}
 
+	/**
+	 * Empty search is rejected by {@link #edit}; guard here so {@code indexOf("")} cannot hang.
+	 */
 	private int countOccurrences(String content, String search) {
+		if (search == null || search.isEmpty()) {
+			return 0;
+		}
 		int count = 0;
 		int index = 0;
 		while ((index = content.indexOf(search, index)) != -1) {

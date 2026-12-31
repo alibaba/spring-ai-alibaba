@@ -77,6 +77,12 @@ public class EditFileTool implements BiFunction<EditFileTool.EditFileRequest, To
 	 */
 	public static String editFileContent(Path filePath, String oldString, String newString, boolean replaceAll) {
 		try {
+			// Empty old_string makes indexOf("") never advance and hangs in countOccurrences.
+			// Whitespace-only strings (e.g. " ") are valid replace targets and must still work.
+			if (oldString == null || oldString.isEmpty()) {
+				return "Error: old_string cannot be empty";
+			}
+
 			if (!Files.exists(filePath) || !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)) {
 				return "Error: File '" + filePath + "' not found";
 			}
@@ -130,8 +136,12 @@ public class EditFileTool implements BiFunction<EditFileTool.EditFileRequest, To
 
 	/**
 	 * Count occurrences of a substring in content.
+	 * Empty search is rejected by callers; guard here so {@code indexOf("")} cannot hang.
 	 */
 	private static int countOccurrences(String content, String search) {
+		if (search == null || search.isEmpty()) {
+			return 0;
+		}
 		int count = 0;
 		int index = 0;
 		while ((index = content.indexOf(search, index)) != -1) {
