@@ -217,15 +217,14 @@ public class GrepSearchTool implements BiFunction<GrepSearchTool.Request, ToolCo
 					}
 
 					try {
-						String content = Files.readString(file, StandardCharsets.UTF_8);
-						String[] lines = content.split("\r?\n");
+						List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
 
-						for (int i = 0; i < lines.length; i++) {
-							Matcher matcher = pattern.matcher(lines[i]);
+						for (int i = 0; i < lines.size(); i++) {
+							Matcher matcher = pattern.matcher(lines.get(i));
 							if (matcher.find()) {
 								String virtualPath = "/" + rootPath.relativize(file).toString().replace("\\", "/");
 								results.computeIfAbsent(virtualPath, k -> new ArrayList<>())
-										.add(new MatchInfo(i + 1, lines[i]));
+										.add(new MatchInfo(i + 1, lines.get(i)));
 							}
 						}
 					} catch (IOException e) {
