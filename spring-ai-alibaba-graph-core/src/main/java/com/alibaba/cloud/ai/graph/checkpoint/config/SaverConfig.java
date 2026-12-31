@@ -90,7 +90,10 @@ public class SaverConfig {
 		}
 
 		public SaverConfig build() {
-			return this.config;
+			SaverConfig snapshot = new SaverConfig();
+			snapshot.savers.addAll(this.config.savers);
+			snapshot.latestCheckpointCacheEnabled(this.config.latestCheckpointCacheEnabled);
+			return snapshot;
 		}
 
 	}
