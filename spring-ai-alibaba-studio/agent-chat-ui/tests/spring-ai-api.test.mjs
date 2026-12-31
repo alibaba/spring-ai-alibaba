@@ -256,3 +256,40 @@ test('agent stream preserves the server error if reader cancellation fails', asy
   );
   assert.equal(source.locked, false);
 });
+
+test('agent session requests keep the full agent name in one URL segment', async () => {
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push([request.method, request.url]);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const client = new SpringAIApiClient(
+      `http://127.0.0.1:${server.address().port}`,
+    );
+    const name = 'C# tutor';
+    await client.listSessions(name, 'user');
+    await client.createSession(name, 'user');
+    await client.createSessionWithId(name, 'user', 'thread');
+    await client.getSession(name, 'user', 'thread');
+    await client.deleteSession(name, 'user', 'thread');
+    await client.listSessions('FAQ?', 'user');
+    await client.listSessions('assistant', 'user');
+
+    const threads = '/apps/C%23%20tutor/users/user/threads';
+    assert.deepEqual(requests, [
+      ['GET', threads],
+      ['POST', threads],
+      ['POST', `${threads}/thread`],
+      ['GET', `${threads}/thread`],
+      ['DELETE', `${threads}/thread`],
+      ['GET', '/apps/FAQ%3F/users/user/threads'],
+      ['GET', '/apps/assistant/users/user/threads'],
+    ]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
