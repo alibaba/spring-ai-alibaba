@@ -248,6 +248,36 @@ class ToolResultArchiveTest {
 		assertThat(retrieved.toString()).isEqualTo(CONTENT);
 	}
 
+	@Test
+	void archivesResultsShorterThanThePreviewCapWhenThresholdIsSmall() {
+		var store = new MemoryStore();
+		var archive = ToolResultArchive.builder(store).thresholdChars(30).build();
+		var scope = config("tenant-a", "thread");
+		String shortContent = "文🙂字🔍ab".repeat(10); // 60 code points: > thresholdChars(30), < preview cap(256)
+		var shortResult = new ToolResultPart("call", "produce", List.of(TextPart.of(shortContent)), false, null,
+				Map.of("fixture", "kept"));
+
+		var stored = archive.archive(scope, AGENT, "call", shortResult);
+		assertThat(ToolResultArchive.isArchived(stored)).isTrue();
+		assertThat(stored.toToolResponse().responseData()).contains(shortContent);
+		String ref = reference(stored);
+		var page = archive.readPage(scope, AGENT, ref, 1).orElseThrow();
+		assertThat(page.text()).isEqualTo(shortContent);
+		assertThat(page.nextPage()).isNull();
+	}
+
+	@Test
+	void archivesResultWhenCallKeyIsNull() {
+		var store = new MemoryStore();
+		var archive = ToolResultArchive.builder(store).thresholdChars(30).pageSizeChars(40).build();
+		var scope = config("tenant-a", "thread");
+
+		var stored = archive.archive(scope, AGENT, null, original());
+		assertThat(ToolResultArchive.isArchived(stored)).isTrue();
+		String ref = reference(stored);
+		assertThat(archive.readPage(scope, AGENT, ref, 1)).isPresent();
+	}
+
 	private static ToolResultArchive scopedArchive(FileSystemStore store) {
 		return ToolResultArchive.builder(store)
 			.ownerScope(config -> (String) config.metadata("owner").orElseThrow())

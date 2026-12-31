@@ -117,8 +117,8 @@ public final class ToolResultArchive {
 			}
 			// Include the page size so a configuration change cannot overwrite pages
 			// referenced by an older checkpoint.
-			String reference = digest(namespace.get().get(1), callKey, Objects.toString(result.name(), ""),
-					Integer.toString(this.pageSizeChars), content);
+			String reference = digest(namespace.get().get(1), Objects.toString(callKey, ""),
+					Objects.toString(result.name(), ""), Integer.toString(this.pageSizeChars), content);
 			int pages = (int) ((chars + (long) this.pageSizeChars - 1) / this.pageSizeChars);
 			if (this.store.getItem(namespace.get(), reference + MANIFEST_SUFFIX).isEmpty()
 					&& getLegacyItem(namespace.get(), reference + LEGACY_MANIFEST_SUFFIX).isEmpty()) {
@@ -126,7 +126,7 @@ public final class ToolResultArchive {
 			}
 			var attributes = new HashMap<>(result.attributes());
 			attributes.put(REFERENCE_ATTRIBUTE, reference);
-			int previewEnd = content.offsetByCodePoints(0, Math.min(256, this.pageSizeChars));
+			int previewEnd = content.offsetByCodePoints(0, Math.min(chars, Math.min(256, this.pageSizeChars)));
 			String preview = """
 					Tool result archived. Use %s with reference "%s" and page 1 to read the full result (%d pages).
 					Preview:
