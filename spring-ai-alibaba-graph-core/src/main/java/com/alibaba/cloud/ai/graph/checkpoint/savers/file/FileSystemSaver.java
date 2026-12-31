@@ -37,6 +37,7 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
@@ -89,6 +90,9 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	public static final String EXTENSION = ".saver";
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileSystemSaver.class);
 	private static final Set<Path> EXECUTION_LOCK_PATHS = ConcurrentHashMap.newKeySet();
+	private static final ReentrantLock[] LEGACY_WRITE_LOCKS = IntStream.range(0, 64)
+			.mapToObj(i -> new ReentrantLock())
+			.toArray(ReentrantLock[]::new);
 	private static final int MAX_CUTOVER_BATCH_FILES = 64;
 
 	private static final long MAX_CUTOVER_BATCH_BYTES = 8 * 1024 * 1024;
@@ -567,6 +571,74 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		}
 	}
 
+	@FunctionalInterface
+	private interface LegacyWriteLock extends AutoCloseable {
+		@Override
+		void close();
+	}
+
+	private LegacyWriteLock acquireLegacyWriteLock(RunnableConfig config) throws IOException {
+		lock.lock();
+		ReentrantLock stripeLock = null;
+		FileChannel channel = null;
+		FileLock fileLock = null;
+		try {
+			// Resolve symlinks before ".." so the lock and the checkpoint share a parent.
+			Path checkpointPath = getPath(config).toAbsolutePath();
+			// Replace the extension so a valid checkpoint filename always leaves room for its lock.
+			String name = checkpointPath.getFileName().toString();
+			String lockName = name.substring(0, name.length() - EXTENSION.length()) + ".wlock";
+			Path lockPath = checkpointPath.getParent().toRealPath().resolve(lockName);
+			stripeLock = LEGACY_WRITE_LOCKS[Math.floorMod(lockPath.hashCode(), LEGACY_WRITE_LOCKS.length)];
+			stripeLock.lock();
+			channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+			fileLock = channel.lock();
+			final ReentrantLock acquiredStripeLock = stripeLock;
+			final FileChannel acquiredChannel = channel;
+			final FileLock acquiredFileLock = fileLock;
+			return () -> {
+				try {
+					try {
+						acquiredFileLock.release();
+					}
+					finally {
+						acquiredChannel.close();
+					}
+				}
+				catch (IOException ex) {
+					throw new UncheckedIOException(ex);
+				}
+				finally {
+					acquiredStripeLock.unlock();
+					lock.unlock();
+				}
+			};
+		}
+		catch (IOException | RuntimeException | Error failure) {
+			if (fileLock != null) {
+				try {
+					fileLock.release();
+				}
+				catch (IOException closeFailure) {
+					failure.addSuppressed(closeFailure);
+				}
+			}
+			if (channel != null) {
+				try {
+					channel.close();
+				}
+				catch (IOException closeFailure) {
+					failure.addSuppressed(closeFailure);
+				}
+			}
+			if (stripeLock != null) {
+				stripeLock.unlock();
+			}
+			lock.unlock();
+			throw failure;
+		}
+	}
+
 	/**
 	 * Inserts or updates a checkpoint.
 	 */
@@ -576,8 +648,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return managed.storage(null).commitDirect(config, checkpoint);
 		}
 		requireCurrentCompatibilityMode();
-		lock.lock();
-		try {
+		try (LegacyWriteLock ignored = acquireLegacyWriteLock(config)) {
 			String threadId = getThreadId(config);
 			if (config.checkPointId().isPresent()) {
 				String checkpointId = config.checkPointId().get();
@@ -594,8 +665,28 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 					.checkPointId(checkpoint.getId())
 					.build();
 		}
-		finally {
-			lock.unlock();
+	}
+
+	@Override
+	public RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint)
+			throws Exception {
+		if (managed != null) {
+			return managed.storage(null).commitDirectIfLatest(config, expectedCheckpointId, checkpoint);
+		}
+		requireCurrentCompatibilityMode();
+		try (LegacyWriteLock ignored = acquireLegacyWriteLock(config)) {
+			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
+			Checkpoint latest = checkpoints.peek();
+			String actualLatest = latest == null ? null : latest.getId();
+			if (!Objects.equals(expectedCheckpointId, actualLatest)) {
+				throw new IllegalStateException("checkpoint append rejected: expected latest '" + expectedCheckpointId
+						+ "' but current latest is '" + actualLatest + "'");
+			}
+			checkpoints.push(checkpoint);
+			retainLatestCheckpoints(checkpoints, config);
+			serialize(checkpoints, getFile(config));
+			cacheLatest(getThreadId(config), checkpoint);
+			return RunnableConfig.builder(config).checkPointId(checkpoint.getId()).build();
 		}
 	}
 
@@ -608,16 +699,12 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return managed.storage(null).release(config);
 		}
 		requireCurrentCompatibilityMode();
-		lock.lock();
-		try {
+		try (LegacyWriteLock ignored = acquireLegacyWriteLock(config)) {
 			String threadId = getThreadId(config);
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
 			releaseFile(config);
 			removeCachedLatest(threadId);
 			return new Tag(threadId, checkpoints);
-		}
-		finally {
-			lock.unlock();
 		}
 	}
 
@@ -679,12 +766,12 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 		}
 		requireCurrentCompatibilityMode();
 		Path path = getPath(config);
-		try {
+		try (LegacyWriteLock ignored = acquireLegacyWriteLock(config)) {
 			boolean deleted = Files.deleteIfExists(path);
 			removeCachedLatest(getThreadId(config));
 			return deleted;
 		}
-		catch (IOException e) {
+		catch (IOException | UncheckedIOException e) {
 			log.warn("Failed to delete checkpoint file {}", path, e);
 			return false;
 		}
