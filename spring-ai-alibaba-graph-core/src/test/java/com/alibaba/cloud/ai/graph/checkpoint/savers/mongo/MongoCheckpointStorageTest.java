@@ -64,6 +64,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.testcontainers.containers.GenericContainer;
@@ -143,6 +146,184 @@ class MongoCheckpointStorageTest {
 	void freshNamespaceDefaultsToManaged() {
 		assertTrue(MongoSaver.builder().client(client).databaseName(databaseName).build().managedCheckpointsEnabled());
 		assertTrue(MongoSaver.builder().client(client).databaseName(databaseName).build().managedCheckpointsEnabled());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void plainPutAllowsStaleAppend(boolean managed) throws Exception {
+		try (var other = MongoClients.create(uri)) {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("stale");
+			var initial = checkpoint("initial");
+			first.put(run, initial);
+			assertEquals(initial.getId(), first.get(run).orElseThrow().getId());
+			assertEquals(initial.getId(), second.get(run).orElseThrow().getId());
+			var winner = checkpoint("first-turn");
+			var stale = checkpoint("second-turn");
+			first.put(run, winner);
+			second.put(run, stale);
+			assertEquals(List.of(stale.getId(), winner.getId(), initial.getId()),
+					first.list(run).stream().map(Checkpoint::getId).toList());
+		}
+	}
+
+	private MongoSaver saver(MongoClient connection, boolean managed) {
+		return MongoSaver.builder().client(connection).databaseName(databaseName).managedCheckpoints(managed).build();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestRejectsStaleAppendAcrossClients(boolean managed) throws Exception {
+		try (var other = MongoClients.create(uri)) {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("conditional");
+			var initial = checkpoint("initial");
+			first.put(run, initial);
+			var base = first.get(run).orElseThrow().getId();
+			assertEquals(base, second.get(run).orElseThrow().getId());
+			var winner = checkpoint("winner");
+			var result = first.putIfLatest(run, base, winner);
+			assertEquals(winner.getId(), result.checkPointId().orElseThrow());
+			assertThrows(IllegalStateException.class, () -> second.putIfLatest(run, base, checkpoint("stale")));
+			assertEquals(List.of(winner.getId(), initial.getId()),
+					second.list(run).stream().map(Checkpoint::getId).toList());
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestChecksActiveHistoryAndIgnoresSelectors(boolean managed) throws Exception {
+		var writer = saver(client, managed);
+		var run = thread("generation");
+		assertThrows(IllegalStateException.class, () -> writer.putIfLatest(run, "missing", checkpoint("stale")));
+		assertEquals(0, count(managed ? "managed_checkpoint_threads" : "thread_meta"));
+		var initial = checkpoint("initial");
+		var selected = writer.putIfLatest(run, null, initial);
+		assertThrows(IllegalStateException.class, () -> writer.putIfLatest(run, null, checkpoint("second")));
+		var next = checkpoint("next");
+		writer.putIfLatest(selected, initial.getId(), next);
+		assertEquals(List.of(next.getId(), initial.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		writer.release(run);
+		assertThrows(IllegalStateException.class, () -> writer.putIfLatest(run, next.getId(), checkpoint("stale")));
+		assertTrue(writer.get(run).isEmpty());
+		var reopened = checkpoint("reopened");
+		writer.putIfLatest(run, null, reopened);
+		assertEquals(List.of(reopened.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "true, true", "true, false", "false, true", "false, false" })
+	void putIfLatestAllowsOneConcurrentWriter(boolean managed, boolean empty) throws Exception {
+		try (var other = MongoClients.create(uri)) {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("race");
+			var initial = checkpoint("initial");
+			if (!empty) {
+				first.put(run, initial);
+			}
+			var base = empty ? null : initial.getId();
+			var ready = new CountDownLatch(2);
+			var a = CompletableFuture.supplyAsync(() -> tryAppend(first, run, base, ready));
+			var b = CompletableFuture.supplyAsync(() -> tryAppend(second, run, base, ready));
+			CompletableFuture.allOf(a, b).get(30, TimeUnit.SECONDS);
+			assertTrue((a.join() == null) != (b.join() == null), "Exactly one append should succeed");
+			var winner = a.join() != null ? a.join() : b.join();
+			assertEquals(empty ? List.of(winner) : List.of(winner, base),
+					second.list(run).stream().map(Checkpoint::getId).toList());
+		}
+	}
+
+	private static String tryAppend(MongoSaver saver, RunnableConfig run, String base, CountDownLatch ready) {
+		try {
+			assertEquals(base, saver.get(run).map(Checkpoint::getId).orElse(null));
+			ready.countDown();
+			await(ready);
+			return saver.putIfLatest(run, base, checkpoint("writer")).checkPointId().orElseThrow();
+		}
+		catch (IllegalStateException conflict) {
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+			return null;
+		}
+		catch (Exception e) {
+			throw new AssertionError(e);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestRequiresTheCurrentExecutionLease(boolean managed) throws Exception {
+		var writer = saver(client, managed);
+		var run = thread("lease");
+		var initial = checkpoint("initial");
+		var next = checkpoint("next");
+		writer.put(run, initial);
+		RunnableConfig expired;
+		try (var lease = writer.acquireExecutionLease(run)) {
+			assertThrows(IllegalStateException.class,
+					() -> writer.putIfLatest(run, initial.getId(), checkpoint("unleased")));
+			expired = lease.configure(run);
+			writer.putIfLatest(expired, initial.getId(), next);
+		}
+		assertThrows(IllegalStateException.class, () -> writer.putIfLatest(expired, next.getId(), checkpoint("expired")));
+		assertEquals(next.getId(), writer.get(run).orElseThrow().getId());
+	}
+
+	@Test
+	void legacyConditionalAppendRechecksTheBaseAfterConcurrentRelease() throws Exception {
+		var writer = saver(client, false);
+		var run = thread("release-race");
+		var initial = checkpoint("initial");
+		writer.put(run, initial);
+		var ready = new CountDownLatch(1);
+		var released = new CountDownLatch(1);
+		var attempts = new AtomicInteger();
+		try (var other = monitored(new CommandListener() {
+			@Override
+			public void commandStarted(CommandStartedEvent event) {
+				if ("findAndModify".equals(event.getCommandName())
+						&& "thread_meta".equals(event.getCommand().getString("findAndModify").getValue())
+						&& attempts.incrementAndGet() == 1) {
+					// The lease write has already established this transaction's snapshot.
+					ready.countDown();
+					await(released);
+				}
+			}
+		})) {
+			var paused = saver(other, false);
+			var conflict = CompletableFuture.supplyAsync(() -> assertThrows(IllegalStateException.class,
+					() -> paused.putIfLatest(run, initial.getId(), checkpoint("stale"))));
+			try {
+				await(ready);
+				var tag = writer.release(run);
+				assertEquals(List.of(initial.getId()), tag.checkpoints().stream().map(Checkpoint::getId).toList());
+			}
+			finally {
+				released.countDown();
+			}
+			var error = conflict.get(30, TimeUnit.SECONDS);
+			assertTrue(error.getMessage().startsWith("checkpoint append rejected:"), error::getMessage);
+			assertTrue(attempts.get() > 1);
+			assertTrue(writer.get(run).isEmpty());
+			assertEquals(1, count("checkpoint_collection"));
+		}
+	}
+
+	@Test
+	void conditionalAppendChecksImportedHistoryInTheSameTransaction() throws Exception {
+		var run = thread("import");
+		var legacy = saver(client, false);
+		var initial = checkpoint("initial");
+		legacy.put(run, initial);
+		legacy.activateManagedCheckpointWrites();
+		var managed = saver(client);
+		assertThrows(IllegalStateException.class, () -> managed.putIfLatest(run, null, checkpoint("stale")));
+		assertEquals(0, count(MongoCheckpointDatabase.RECORDS));
+		var next = checkpoint("next");
+		managed.putIfLatest(run, initial.getId(), next);
+		assertEquals(List.of(next.getId(), initial.getId()), managed.list(run).stream().map(Checkpoint::getId).toList());
 	}
 
 	@Test

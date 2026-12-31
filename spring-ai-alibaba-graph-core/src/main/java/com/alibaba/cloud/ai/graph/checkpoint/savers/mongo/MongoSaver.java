@@ -210,7 +210,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 	 * @param clientSession the MongoDB client session for transaction
 	 * @return the thread_id (UUID string)
 	 */
-	private String getOrCreateThreadId(String threadName, ClientSession clientSession) {
+	private String getOrCreateThreadId(String threadName, ClientSession clientSession, ExpectedLatest expected) {
 		MongoCollection<Document> threadMetaCollection = database.getCollection(THREAD_META_COLLECTION);
 		String metaId = THREAD_META_PREFIX + threadName;
 
@@ -222,11 +222,12 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		FindOneAndUpdateOptions findOptions = new FindOneAndUpdateOptions()
 				.returnDocument(ReturnDocument.AFTER);
 
-		// Atomically get an active thread (using a no-op update to ensure atomic read)
+		// release() updates this document, not the history. Force a real write for
+		// conditional appends even when two accesses fall in the same millisecond.
 		Document existingDoc = threadMetaCollection.findOneAndUpdate(
 				clientSession,
 				activeThreadFilter,
-				Updates.currentDate("_lastAccessed"), // No-op update for atomic read
+				expected == null ? Updates.currentDate("_lastAccessed") : Updates.inc("_conditionalWrites", 1L),
 				findOptions
 		);
 
@@ -236,6 +237,10 @@ public class MongoSaver implements ManagedCheckpointSaver {
 				// Active thread exists, return its thread_id
 				return threadId;
 			}
+		}
+
+		if (expected != null) {
+			expected.check(null);
 		}
 
 		// Step 2: No active thread exists, create a new one atomically
@@ -441,6 +446,52 @@ public class MongoSaver implements ManagedCheckpointSaver {
 		}
 	}
 
+	// A null id requires an empty history. A missing guard means plain put.
+	record ExpectedLatest(String id) {
+
+		void check(String actual) {
+			if (!Objects.equals(id, actual)) {
+				throw new IllegalStateException("checkpoint append rejected: expected latest '" + id
+						+ "' but current latest is '" + actual + "'");
+			}
+		}
+	}
+
+	@Override
+	public RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint) {
+		var expected = new ExpectedLatest(expectedCheckpointId);
+		if (managedStorage != null) {
+			return managedStorage.commitDirectIfLatest(config, expected, checkpoint);
+		}
+		requireCurrentCompatibilityMode();
+		try (var session = client.startSession()) {
+			return session.withTransaction(() -> {
+				fence(session, config);
+				String threadId = getOrCreateThreadId(threadName(config), session, expected);
+				String key = CHECKPOINT_PREFIX + threadId;
+				var collection = database.getCollection(CHECKPOINT_COLLECTION);
+				var document = collection.find(session, Filters.eq("_id", key)).first();
+				try {
+					var history = document == null ? new LinkedList<Checkpoint>()
+							: deserializeCheckpoints(document.getString(DOCUMENT_CONTENT_KEY));
+					expected.check(history.isEmpty() ? null : history.getFirst().getId());
+					if (history.stream().anyMatch(item -> item.getId().equals(checkpoint.getId()))) {
+						throw new IllegalStateException("checkpoint ID already exists: " + checkpoint.getId());
+					}
+					history.push(checkpoint);
+					retainLatestCheckpoints(history, config);
+					collection.replaceOne(session, Filters.eq("_id", key),
+							new Document("_id", key).append(DOCUMENT_CONTENT_KEY, serializeCheckpoints(history)),
+							new ReplaceOptions().upsert(true));
+				}
+				catch (IOException | ClassNotFoundException ex) {
+					throw new IllegalStateException("Cannot read or write MongoDB checkpoint history", ex);
+				}
+				return RunnableConfig.builder(config).checkPointId(checkpoint.getId()).build();
+			}, txnOptions);
+		}
+	}
+
 	@Override
 	public RunnableConfig put(RunnableConfig config, Checkpoint checkpoint) throws Exception {
 		if (managedStorage != null) {
@@ -472,7 +523,7 @@ public class MongoSaver implements ManagedCheckpointSaver {
 				lease.fence(clientSession);
 			}
 			// Get or create thread_id
-			String threadId = getOrCreateThreadId(threadName, clientSession);
+			String threadId = getOrCreateThreadId(threadName, clientSession, null);
 
 			// Use thread_id as key for checkpoint storage
 			MongoCollection<Document> collection = database.getCollection(CHECKPOINT_COLLECTION);
