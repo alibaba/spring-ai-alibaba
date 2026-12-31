@@ -54,10 +54,26 @@ interface StreamProviderProps {
 
 export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
   const [messages, setMessages] = useState<UIMessage[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
+  const isStreaming = streamingThreadId !== null;
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const { currentThreadId, createThread, isNewlyCreatedThread, appName, userId, mode, selectedGraph } = useThreads();
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  const startStream = useCallback((threadId: string) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setStreamingThreadId(threadId);
+    return controller;
+  }, []);
+
+  const finishStream = useCallback((controller: AbortController) => {
+    // The previous reader can finish after the next thread has started streaming.
+    if (abortControllerRef.current !== controller) return;
+    abortControllerRef.current = null;
+    setStreamingThreadId(null);
+  }, []);
 
   const loadThreadMessages = async (threadId: string, isCancelled: () => boolean) => {
     if (mode === 'agent' && !appName) return;
@@ -164,10 +180,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
       };
 
       setMessages((prev) => [...prev, userUIMessage]);
-      setIsStreaming(true);
-
-      // Create new abort controller for this request
-      abortControllerRef.current = new AbortController();
+      const controller = startStream(activeThreadId);
 
       try {
         const apiClient = createApiClient();
@@ -186,20 +199,21 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
               userId,
               activeThreadId,
               userMessageForApi,
-              abortControllerRef.current.signal
+              controller.signal
             )
           : apiClient.runAgentStream(
               appName,
               userId,
               activeThreadId,
               userMessageForApi,
-              abortControllerRef.current.signal
+              controller.signal
             );
 
         let isFirstChunk = true;
         console.log('[Stream] Starting to process agent responses...');
 
         for await (const agentResponse of stream) {
+          controller.signal.throwIfAborted();
           console.log('[Stream] Received agent response:', agentResponse);
 
           // Skip heartbeat messages
@@ -323,6 +337,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
         // Backend doesn't provide a separate API to fetch message history
 
       } catch (error: any) {
+        if (controller.signal.aborted) return;
         if (error.name === "AbortError") {
           console.log("Request was aborted");
           toast.info("Request cancelled");
@@ -331,20 +346,24 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
           toast.error(error.message || "Failed to send message");
         }
       } finally {
-        setIsStreaming(false);
-        abortControllerRef.current = null;
+        finishStream(controller);
       }
     },
-    [currentThreadId, createThread, appName, userId, mode, selectedGraph]
+    [currentThreadId, createThread, appName, userId, mode, selectedGraph, startStream, finishStream]
   );
 
   const clearMessages = useCallback(() => {
     setMessages([]);
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setStreamingThreadId(null);
   }, []);
+
+  useEffect(() => {
+    if (streamingThreadId !== null && streamingThreadId !== currentThreadId) {
+      clearMessages();
+    }
+  }, [currentThreadId, streamingThreadId, clearMessages]);
 
   const resumeFeedback = useCallback(
     async (toolFeedbacks: ToolFeedbackDTO[], interruptionId?: string) => {
@@ -358,9 +377,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
         throw new Error("No agent selected.");
       }
 
-      setIsStreaming(true);
-
-      abortControllerRef.current = new AbortController();
+      const controller = startStream(currentThreadId);
 
       try {
         const apiClient = createApiClient();
@@ -370,7 +387,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
               userId,
               currentThreadId,
               toolFeedbacks,
-              abortControllerRef.current.signal,
+              controller.signal,
               interruptionId
             );
 
@@ -378,6 +395,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
         console.log('[Stream] Starting to process resume agent responses...');
 
         for await (const agentResponse of stream) {
+          controller.signal.throwIfAborted();
           console.log('[Stream] Received agent response:', agentResponse);
 
           if (agentResponse.error) {
@@ -468,13 +486,13 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
           }
         }
 
+        controller.signal.throwIfAborted();
         console.log('[Stream] Resume streaming complete');
       } finally {
-        setIsStreaming(false);
-        abortControllerRef.current = null;
+        finishStream(controller);
       }
     },
-    [currentThreadId, appName, userId, mode]
+    [currentThreadId, appName, userId, mode, startStream, finishStream]
   );
 
   // Cleanup on unmount
