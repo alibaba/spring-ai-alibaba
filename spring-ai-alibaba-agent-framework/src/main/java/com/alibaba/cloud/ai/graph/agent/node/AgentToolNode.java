@@ -631,6 +631,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 				return ToolCallResponse.error(req.getToolCallId(), req.getToolName(), "Tool call requires confirmation");
 			}
 
+			// A timed-out dispatch must not spend the batch's budget on retries.
+			if (parallelEvents != null && parallelEvents.isStopped()) {
+				throw new ToolCancelledException("Tool dispatch stopped before callback invocation");
+			}
 			String limitMessage = continuation == null ? execution.budget().reserve(req.getToolName(), toolCallback) : null;
 			if (limitMessage != null) {
 				return ToolCallResponse.error(req.getToolCallId(), req.getToolName(), limitMessage);
@@ -1080,6 +1084,10 @@ public class AgentToolNode implements NodeActionWithConfig {
 
 		private CompletableFuture<ToolEvents> current;
 		private boolean stopped;
+
+		private synchronized boolean isStopped() {
+			return stopped;
+		}
 
 		private boolean start(ToolEvents attempt) {
 			// A retry follows a completed handler invocation. Its terminal subscriber
