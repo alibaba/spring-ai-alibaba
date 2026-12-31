@@ -15,6 +15,8 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.action.AsyncNodeAction;
+import com.alibaba.cloud.ai.graph.action.InterruptableAction;
 import com.alibaba.cloud.ai.graph.action.MultiCommand;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodePause;
@@ -39,6 +41,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -201,6 +204,84 @@ class ParallelTaskResumeTest {
 		var saver = FileSystemSaver.builder().targetFolder(directory).build();
 		return CompileConfig.builder().saverConfig(SaverConfig.builder().register(saver).build())
 				.taskCheckpoints(true).build();
+	}
+
+	@Test
+	void resumesAsyncActionWithItsSavedInterruption() throws Exception {
+		var review = new AsyncReview();
+		var definition = new StateGraph().addNode("review", review).addEdge(START, "review").addEdge("review", END);
+		var run = RunnableConfig.builder().threadId("async-review").build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				definition.compile(durableFileConfig()).stream(Map.of(), run).blockLast(Duration.ofSeconds(5)));
+		assertEquals("review-id", pause.interruptionId().orElseThrow());
+		assertEquals(0, review.calls.get());
+
+		var reopened = definition.compile(durableFileConfig());
+		var saved = reopened.getPendingInterruption(run).orElseThrow();
+		assertEquals(pause.interruptionId(), saved.interruptionId());
+		var resume = run.withResumeIfPending(saved.interruptionId().orElseThrow());
+		assertEquals(END, reopened.stream(Map.of(), resume).blockLast(Duration.ofSeconds(5)).node());
+		assertEquals(1, review.calls.get());
+		assertTrue(reopened.getPendingInterruption(run).isEmpty());
+	}
+
+	@Test
+	void resumesOnlyTheSelectedAsyncBranchWithItsSavedInterruption() throws Exception {
+		var left = new AsyncReview();
+		var right = new AsyncReview();
+		var definition = new StateGraph().addNode("left", left)
+			.addNode("right", right)
+			.addEdge(START, "left")
+			.addEdge(START, "right")
+			.addEdge("left", END)
+			.addEdge("right", END);
+		var run = RunnableConfig.builder().threadId("parallel-async-review").build();
+		var pause = assertInstanceOf(InterruptionMetadata.class,
+				definition.compile(durableFileConfig()).stream(Map.of(), run).blockLast(Duration.ofSeconds(5)));
+		assertEquals(2, pause.pendingInterruptions().size());
+
+		var remaining = assertInstanceOf(InterruptionMetadata.class,
+				definition.compile(durableFileConfig())
+					.stream(Map.of(), run.withResumeIfPending("right-id"))
+					.blockLast(Duration.ofSeconds(5)));
+		assertEquals(1, right.calls.get());
+		assertEquals(0, left.calls.get());
+		assertEquals("left-id", remaining.interruptionId().orElseThrow());
+
+		var result = definition.compile(durableFileConfig())
+			.stream(Map.of(), run.withResumeIfPending("left-id"))
+			.blockLast(Duration.ofSeconds(5));
+		assertEquals(END, result.node());
+		assertEquals(1, left.calls.get());
+		assertEquals(1, right.calls.get());
+	}
+
+	private static class AsyncReview implements AsyncNodeAction, InterruptableAction {
+
+		private final AtomicInteger calls = new AtomicInteger();
+
+		@Override
+		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config) {
+			return Optional.of(InterruptionMetadata.builder(nodeId, state).interruptionId(nodeId + "-id").build());
+		}
+
+		@Override
+		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config,
+				Optional<InterruptionMetadata> pending) {
+			if (pending.isEmpty()) {
+				return interrupt(nodeId, state, config);
+			}
+			var id = pending.get().interruptionId().orElseThrow();
+			var feedback = config.metadata(RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY).orElseThrow();
+			return new RunnableConfig.ResumeIfPending(id).equals(feedback) ? Optional.empty() : pending;
+		}
+
+		@Override
+		public CompletableFuture<Map<String, Object>> apply(OverAllState state) {
+			calls.incrementAndGet();
+			return CompletableFuture.completedFuture(Map.of());
+		}
+
 	}
 
 	@Test

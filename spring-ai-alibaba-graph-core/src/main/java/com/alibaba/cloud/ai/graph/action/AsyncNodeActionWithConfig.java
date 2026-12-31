@@ -108,6 +108,12 @@ public interface AsyncNodeActionWithConfig
 		}
 
 		@Override
+		public java.util.Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state,
+				RunnableConfig config, java.util.Optional<InterruptionMetadata> pending) {
+			return interruptable.interrupt(nodeId, state, config, pending);
+		}
+
+		@Override
 		public java.util.Optional<InterruptionMetadata> interruptAfter(String nodeId, OverAllState state,
 				Map<String, Object> actionResult, RunnableConfig config) {
 			return interruptable.interruptAfter(nodeId, state, actionResult, config);
