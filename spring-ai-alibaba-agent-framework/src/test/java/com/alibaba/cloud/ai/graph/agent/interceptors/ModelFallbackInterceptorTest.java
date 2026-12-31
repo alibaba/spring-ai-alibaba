@@ -27,6 +27,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback.ModelFallbackInterceptor;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
 
 import java.time.Duration;
 import java.util.List;
@@ -36,8 +37,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.metadata.FinishReasonCategory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -49,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class ModelFallbackInterceptorTest {
@@ -173,6 +177,53 @@ class ModelFallbackInterceptorTest {
 		assertEquals(5, completed.getMetadata().getUsage().getCompletionTokens());
 		assertEquals(17, completed.getMetadata().getUsage().getTotalTokens());
 		assertFalse(completed.getMetadata().containsKey("provider-note"));
+	}
+
+	@Test
+	void preservesFinishReasonMetadataWhenStreamingFallbackReturnsCompletedMessage() {
+		var fallbackModel = mock(ChatModel.class);
+		var interceptor = ModelFallbackInterceptor.builder().addFallbackModel(fallbackModel).build();
+		var attempts = new AtomicInteger();
+		var toolCall = new AssistantMessage.ToolCall("blocked-1", "function", "lookup", "{}");
+		var revisedMessage = AssistantMessage.builder()
+			.content("Filtered fallback response")
+			.toolCalls(List.of(toolCall))
+			.build();
+		var generationMetadata = ChatGenerationMetadata.builder()
+			.finishReason("provider_guardrail")
+			.finishReasonCategory(FinishReasonCategory.FILTERED)
+			.contentFilter("safety")
+			.metadata("raw-generation-note", "internal raw payload")
+			.build();
+		var providerResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage("Raw provider response"), generationMetadata)),
+				ChatResponseMetadata.builder().id("fallback-filtered-1").model("fallback-model").build());
+
+		var response = interceptor.interceptModel(ModelRequest.builder().build(), request -> {
+			if (attempts.incrementAndGet() == 1) {
+				return ModelResponse.of(Flux.error(new RuntimeException("primary stream failure")));
+			}
+			return ModelResponse.of(revisedMessage, providerResponse);
+		});
+		@SuppressWarnings("unchecked")
+		var chunks = (Flux<ChatResponse>) response.getMessage();
+		var results = chunks.collectList().block(TIMEOUT);
+
+		assertNotNull(results);
+		assertEquals(2, attempts.get());
+		assertEquals(1, results.size());
+		var completed = results.get(0);
+		assertSame(revisedMessage, completed.getResult().getOutput());
+		assertEquals("provider_guardrail", completed.getResult().getMetadata().getFinishReason());
+		assertEquals(FinishReasonCategory.FILTERED, completed.getResult().getMetadata().getFinishReasonCategory());
+		assertTrue(completed.getResult().getMetadata().getContentFilters().contains("safety"));
+		assertFalse(completed.getResult().getMetadata().containsKey("raw-generation-note"));
+
+		var finalized = FinishReasonMetadata.apply(completed.getResult().getOutput(),
+				completed.getResult().getMetadata());
+		assertFalse(finalized.hasToolCalls());
+		assertEquals("provider_guardrail", finalized.getMetadata().get(FinishReasonMetadata.FINISH_REASON));
+		assertEquals("FILTERED", finalized.getMetadata().get(FinishReasonMetadata.CATEGORY));
 	}
 
 	@Test

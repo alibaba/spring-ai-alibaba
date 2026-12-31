@@ -25,7 +25,9 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.model.ModelTarget;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.FinishReasonCategory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -133,7 +135,7 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 	}
 
 	private static ChatResponse toStreamingChatResponse(AssistantMessage assistant, ChatResponse providerResponse) {
-		var generations = List.of(new Generation(assistant));
+		var generations = List.of(new Generation(assistant, copyFinishMetadata(providerResponse)));
 		if (providerResponse != null && providerResponse.getMetadata() != null) {
 			var metadata = providerResponse.getMetadata();
 			var attributed = ChatResponseMetadata.builder()
@@ -145,6 +147,33 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 			return new ChatResponse(generations, attributed.build());
 		}
 		return new ChatResponse(generations);
+	}
+
+	private static ChatGenerationMetadata copyFinishMetadata(ChatResponse providerResponse) {
+		if (providerResponse == null || providerResponse.getResult() == null
+				|| providerResponse.getResult().getMetadata() == null) {
+			return ChatGenerationMetadata.NULL;
+		}
+		var source = providerResponse.getResult().getMetadata();
+		String finishReason = source.getFinishReason();
+		FinishReasonCategory category = source.getFinishReasonCategory();
+		var contentFilters = source.getContentFilters();
+		boolean hasContentFilters = contentFilters != null && !contentFilters.isEmpty();
+		if (finishReason == null && (category == null || category == FinishReasonCategory.UNSPECIFIED)
+				&& !hasContentFilters) {
+			return ChatGenerationMetadata.NULL;
+		}
+		var builder = ChatGenerationMetadata.builder();
+		if (finishReason != null) {
+			builder.finishReason(finishReason);
+		}
+		if (category != null && category != FinishReasonCategory.UNSPECIFIED) {
+			builder.finishReasonCategory(category);
+		}
+		if (hasContentFilters) {
+			builder.contentFilters(contentFilters);
+		}
+		return builder.build();
 	}
 
 	private static RuntimeException findTerminalException(Throwable error) {
