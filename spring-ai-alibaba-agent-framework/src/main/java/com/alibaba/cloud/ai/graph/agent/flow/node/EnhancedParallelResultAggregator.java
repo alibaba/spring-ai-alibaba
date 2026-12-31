@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,7 +95,8 @@ public class EnhancedParallelResultAggregator implements NodeAction {
 		logger.debug("Starting enhanced result aggregation for {} sub-agents", subAgents.size());
 
 		Map<String, Object> result = new HashMap<>();
-		Map<String, Object> subAgentResults = new HashMap<>();
+		// Keep the sub-agents' declared order for order-sensitive merges (concatenation, list).
+		Map<String, Object> subAgentResults = new LinkedHashMap<>();
 		// Collect extra state data written by tools via ToolContext in sub-agent graphs
 		Map<String, Object> extraStateFromSubAgents = new HashMap<>();
 
