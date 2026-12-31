@@ -68,6 +68,8 @@ This project consists of several core components:
 * spring-boot-starters: Starters integrating Agent Framework with Nacos to provide A2A and dynamic config features.
 * examples/graphengineering: Runnable Graph Engineering examples. The current RepoOps issue workflow shows how Spring AI Alibaba Graph owns state and routing while AgentScope Java implements specialist nodes.
 
+The [DashScope starter](https://github.com/spring-ai-alibaba/spring-ai-extensions/tree/main/starters/spring-ai-alibaba-starter-dashscope) is maintained in Spring AI Extensions. The [chatbot example](./examples/chatbot/pom.xml) imports `spring-ai-alibaba-extensions-bom` to manage the version of `com.alibaba.cloud.ai:spring-ai-alibaba-starter-dashscope`.
+
 ## Spring AI Alibaba Ecosystem
  Repository | Description | ⭐
   --- | --- | ---
