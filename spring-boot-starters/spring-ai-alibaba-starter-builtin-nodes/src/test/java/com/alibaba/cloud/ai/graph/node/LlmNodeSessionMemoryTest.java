@@ -18,14 +18,19 @@ package com.alibaba.cloud.ai.graph.node;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -44,6 +49,34 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LlmNodeSessionMemoryTest {
+
+	@Test
+	@ResourceLock(Resources.LOCALE)
+	void preservesAssistantRolesFromStateRegardlessOfLocale() {
+		Locale previous = Locale.getDefault();
+		Locale previousDisplay = Locale.getDefault(Locale.Category.DISPLAY);
+		Locale previousFormat = Locale.getDefault(Locale.Category.FORMAT);
+		try {
+			Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+			var roles = new ArrayList<MessageType>();
+			ChatModel model = prompt -> {
+				prompt.getInstructions().forEach(message -> roles.add(message.getMessageType()));
+				return new ChatResponse(List.of(new Generation(new AssistantMessage("reply"))));
+			};
+			var node = LlmNode.builder().chatClient(ChatClient.builder(model).build()).messagesKey("turn").build();
+			var assistant = Map.of("role", "ASSISTANT", "content", "answer");
+			var user = Map.of("role", "USER", "content", "follow-up");
+			var json = new ObjectMapper().valueToTree(assistant);
+			node.call(new OverAllState(Map.of("turn", List.of(assistant, user, json))));
+
+			assertEquals(List.of(MessageType.ASSISTANT, MessageType.USER, MessageType.ASSISTANT), roles);
+		}
+		finally {
+			Locale.setDefault(previous);
+			Locale.setDefault(Locale.Category.DISPLAY, previousDisplay);
+			Locale.setDefault(Locale.Category.FORMAT, previousFormat);
+		}
+	}
 
 	@Test
 	void restoresHistoryAcrossBlockingAndStreamingCallsAndIsolatesSessions() throws Exception {
