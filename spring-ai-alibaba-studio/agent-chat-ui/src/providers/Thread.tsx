@@ -228,16 +228,13 @@ export function ThreadProvider({ children, initialLock }: ThreadProviderProps) {
     }
   }, [mode, selectedAgent, selectedGraph, userId, currentThreadId]);
 
-  // When selected agent/graph changes, reload threads
   useEffect(() => {
-    if (mode === 'agent' && selectedAgent) {
-      setCurrentThreadId(null);
-      loadThreads();
-    } else if (mode === 'graph' && selectedGraph) {
-      setCurrentThreadId(null);
-      loadThreads();
-    }
-  }, [mode, selectedAgent, selectedGraph, loadThreads]);
+    if (!appName) return;
+    // The locked agent page restores threadId from the URL in a child effect.
+    // Don't clear that selection when the provider mounts.
+    if (!isLocked) setCurrentThreadId(null);
+    loadThreads();
+  }, [appName, isLocked, loadThreads]);
 
   const contextValue = useMemo(() => ({
     threads,
