@@ -408,6 +408,7 @@ public class ExperimentServiceImpl implements ExperimentService {
 
         int totalItems = datasetItems.size();
         AtomicInteger processedItems = new AtomicInteger(0);
+        AtomicInteger savedResults = new AtomicInteger(0);
 
         log.info("实验 {} 开始处理 {} 个数据项", experimentId, totalItems);
 
@@ -435,7 +436,10 @@ public class ExperimentServiceImpl implements ExperimentService {
                 evaluatorConfigs.forEach(
                         evaluatorConfig -> {
                             EvaluatorDebugResult debugResult= getEvaluatorResult(evaluatorConfig,dataContent,actualOutput);
-                            saveExperimentResult(experimentId, datasetItem.getId(), dataContent.getString("input"), actualOutput, dataContent.getString("reference_output"), debugResult.getScore(), debugResult.getReason(), evaluatorConfig.getEvaluatorVersionId());
+                            boolean saved = saveExperimentResult(experimentId, datasetItem.getId(), dataContent.getString("input"), actualOutput, dataContent.getString("reference_output"), debugResult.getScore(), debugResult.getReason(), evaluatorConfig.getEvaluatorVersionId());
+                            if (saved) {
+                                savedResults.incrementAndGet();
+                            }
                         }
 
                 );
@@ -451,6 +455,13 @@ public class ExperimentServiceImpl implements ExperimentService {
                 log.error("处理数据项失败: experimentId={}, itemId={}", experimentId, datasetItem.getId(), e);
                 // 继续处理下一个数据项，不中断整个实验
             }
+        }
+
+        // 没有任何评估结果时，不能标记为已完成
+        if (savedResults.get() == 0) {
+            log.error("实验 {} 失败，{} 个数据项均没有评估结果", experimentId, totalItems);
+            updateExperimentStatus(experimentId, ExperimentStatus.FAILED, null);
+            return;
         }
 
         // 实验完成
@@ -535,8 +546,10 @@ public class ExperimentServiceImpl implements ExperimentService {
 
     /**
      * 保存实验结果
+     *
+     * @return 是否保存成功
      */
-    private void saveExperimentResult(Long experimentId, Long datasetItemId,
+    private boolean saveExperimentResult(Long experimentId, Long datasetItemId,
                                       String input, String actualOutput, String referenceOutput,
                                       String score, String reason, Long evaluatorVersionId) {
         try {
@@ -558,9 +571,11 @@ public class ExperimentServiceImpl implements ExperimentService {
             results.add(resultDO);
             experimentResultMapper.batchInsert(results);
             log.debug("保存实验结果成功: experimentId={}, itemId={}", experimentId, datasetItemId);
-            
+            return true;
+
         } catch (Exception e) {
             log.error("保存实验结果失败: experimentId={}, itemId={}", experimentId, datasetItemId, e);
+            return false;
         }
     }
 
