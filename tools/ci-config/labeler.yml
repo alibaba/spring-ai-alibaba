@@ -13,6 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+# This file is consumed by the workflow_run labeler in pull-request-robot.yml.
+# Branch-based rules (head-branch/base-branch) do not work under workflow_run;
+# that workflow rejects them. Keep this file limited to changed-files rules.
 "area/infra":
   - changed-files:
       - any-glob-to-any-file:

@@ -15,9 +15,14 @@
 #
 name: 🤔 Lint PR
 on:
-  pull_request_target:
+  # GitHub blocks pull_request_target by default in public repositories since 2026-12-02,
+  # unless the repository's Actions event policy explicitly allows it.
+  # This check only needs read access. If it is a required check, pull requests from
+  # first-time contributors cannot pass it until a maintainer approves their run.
+  pull_request:
     types:
       - opened
+      - synchronize
       - edited
       - reopened
 jobs:
