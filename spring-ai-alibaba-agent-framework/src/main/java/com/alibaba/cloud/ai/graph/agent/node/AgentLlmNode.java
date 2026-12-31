@@ -82,6 +82,10 @@ import reactor.core.publisher.Flux;
 import static com.alibaba.cloud.ai.graph.checkpoint.BaseCheckpointSaver.THREAD_ID_DEFAULT;
 
 public class AgentLlmNode implements NodeActionWithConfig {
+
+	/** A reviewed draft must come from a model response, never a fallback error message. */
+	public static final String REQUIRE_MODEL_OUTPUT = "_AGENT_REQUIRE_MODEL_OUTPUT_";
+
 	private static final Logger logger = LoggerFactory.getLogger(AgentLlmNode.class);
 	public static final String MODEL_ITERATION_KEY = "_MODEL_ITERATION_";
 
@@ -285,7 +289,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 		}
 
 		ModelRequest modelRequest = route(requestBuilder.build(), state, updatedState);
-		boolean propagateModelErrors = this.structuredOutput != null || this.contextWindowPolicy != null || this.modelRoutingPolicy != null
+		boolean requireOutput = config.metadata(REQUIRE_MODEL_OUTPUT).filter(Boolean.TRUE::equals).isPresent();
+		boolean propagateModelErrors = requireOutput || this.structuredOutput != null || this.contextWindowPolicy != null
+				|| this.modelRoutingPolicy != null
 				|| this.modelInterceptors.stream().anyMatch(ModelFallbackInterceptor.class::isInstance);
 
 		// add streaming support
@@ -379,6 +385,9 @@ public class AgentLlmNode implements NodeActionWithConfig {
 					if (response != null && response.getResult() != null && response.getResult().getOutput() != null) {
 						var generation = response.getResult();
 						responseMessage = FinishReasonMetadata.apply(generation.getOutput(), generation.getMetadata());
+					}
+					else if (requireOutput) {
+						throw new IllegalStateException("No model output from " + agentName);
 					}
 
 					if (enableReasoningLog && streamingOutputFilters.isEmpty()) {

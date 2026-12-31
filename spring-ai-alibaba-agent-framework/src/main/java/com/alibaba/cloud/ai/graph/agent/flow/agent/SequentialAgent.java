@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.flow.agent;
 
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.agent.Agent;
 import com.alibaba.cloud.ai.graph.agent.BaseAgent;
@@ -23,6 +24,7 @@ import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowAgentBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.builder.FlowGraphBuilder;
 import com.alibaba.cloud.ai.graph.agent.flow.enums.FlowAgentEnum;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.alibaba.cloud.ai.graph.internal.node.Node;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +42,31 @@ public class SequentialAgent extends FlowAgent {
 	/** Maximum revisions for each child whose final text requires approval. */
 	public Map<String, Integer> outputReviews() {
 		return outputReviews;
+	}
+
+	@Override
+	public Node asNode() {
+		if (!outputReviews.isEmpty()) {
+			throw new IllegalArgumentException("Output review requires a top-level SequentialAgent");
+		}
+		return super.asNode();
+	}
+
+	@Override
+	protected RunnableConfig buildNonStreamConfig(RunnableConfig config) {
+		return validateRun(super.buildNonStreamConfig(config));
+	}
+
+	@Override
+	protected RunnableConfig buildStreamConfig(RunnableConfig config) {
+		return validateRun(super.buildStreamConfig(config));
+	}
+
+	private RunnableConfig validateRun(RunnableConfig run) {
+		if (!outputReviews.isEmpty()) {
+			OutputReview.validateRun(getAndCompileGraph().compileConfig, run);
+		}
+		return run;
 	}
 
 	public static SequentialAgentBuilder builder() {
@@ -61,8 +88,9 @@ public class SequentialAgent extends FlowAgent {
 
 		/**
 		 * Pause before handing this child's text to the next agent. Use a tool-free
-		 * ReactAgent with a dedicated, replace-only output key and a checkpoint saver
-		 * on the sequence. Only approved text is added to the parent's messages.
+		 * ReactAgent with a dedicated, replace-only output key. Run the sequence at
+		 * the top level with an explicit thread ID and a managed checkpoint saver
+		 * that takes an execution lease. Only approved text enters the parent history.
 		 * @param agentName name of a direct child
 		 * @param maxRevisions number of rewrites allowed after the initial draft, or
 		 * zero for approval only

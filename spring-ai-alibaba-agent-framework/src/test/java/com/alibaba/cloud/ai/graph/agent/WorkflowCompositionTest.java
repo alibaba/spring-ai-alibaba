@@ -18,6 +18,7 @@ package com.alibaba.cloud.ai.graph.agent;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
+import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 import com.alibaba.cloud.ai.graph.NodeOutput;
 import com.alibaba.cloud.ai.graph.OverAllState;
@@ -64,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -450,6 +452,106 @@ class WorkflowCompositionTest {
 				.containsExactly("first", "fix wording", "Write the update");
 		assertThat(sequence.getCurrentState(run).state().value("draft")).isEmpty();
 		assertThat(OutputReview.from(sequence.getPendingInterruption(run).orElseThrow())).contains(first);
+	}
+
+	@Test
+	void failedRevisionsKeepTheOriginalReviewAndBudget() throws Exception {
+		var model = new ChatModel() {
+			private int calls;
+
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				return switch (++calls) {
+					case 1 -> RecordingModel.response("original");
+					case 2 -> throw new IllegalStateException("network timeout");
+					case 3 -> new ChatResponse(List.of());
+					default -> RecordingModel.response("Exception: a real answer");
+				};
+			}
+		};
+		var writer = ReactAgent.builder().name("writer").model(model).outputKey("draft").build();
+		var sequence = SequentialAgent.builder().name("publish").subAgents(List.of(writer)).reviewOutput("writer", 1).build();
+		var run = RunnableConfig.builder().threadId("retry").build();
+		sequence.invoke("question", run);
+		var review = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		for (String error : List.of("network timeout", "No model output")) {
+			assertThatThrownBy(() -> sequence.invoke(Map.of(), review.revise(run, "rewrite"))).hasMessageContaining(error);
+			assertThat(OutputReview.from(sequence.getPendingInterruption(run).orElseThrow())).contains(review);
+		}
+		sequence.invoke(Map.of(), review.revise(run, "rewrite"));
+		var revised = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		assertThat(revised.text()).isEqualTo("Exception: a real answer");
+		assertThat(revised.revision()).isOne();
+	}
+
+	@Test
+	void reviewRequiresATopLevelSequenceAndAnExclusiveThread() throws Exception {
+		var model = new RecordingModel(prompt -> "draft");
+		var writer = ReactAgent.builder().name("writer").model(model).outputKey("draft").build();
+		var builder = SequentialAgent.builder().name("sequence").subAgents(List.of(writer)).reviewOutput("writer", 1);
+		var sequence = builder.build();
+		assertThatThrownBy(sequence::asNode).hasMessageContaining("top-level");
+		assertThatThrownBy(() -> sequence.invoke("question")).hasMessageContaining("threadId");
+		assertThatThrownBy(() -> sequence.stream("question", RunnableConfig.builder().threadId(" ").build())
+				.blockLast(Duration.ofSeconds(6))).hasMessageContaining("threadId");
+		var run = RunnableConfig.builder().threadId("named").build();
+		var outer = new StateGraph().addNode("inner", sequence.getAndCompileGraph())
+				.addEdge(START, "inner").addEdge("inner", END).compile();
+		assertThatThrownBy(() -> outer.invoke(Map.of("input", "question"), run)).hasMessageContaining("top-level");
+		var legacy = builder.saver(MemorySaver.builder().managedCheckpoints(false).build()).build();
+		assertThatThrownBy(() -> legacy.invoke("question", run)).hasMessageContaining("execution lease");
+		assertThatThrownBy(() -> legacy.getAndCompileGraph().invoke(Map.of("input", "question"), run))
+				.hasMessageContaining("execution lease");
+		var unlocked = builder.saver(new MemorySaver() {
+			@Override
+			public boolean requiresExecutionLease(RunnableConfig config) {
+				return false;
+			}
+		}).build();
+		assertThatThrownBy(() -> unlocked.invoke("question", run)).hasMessageContaining("execution lease");
+		assertThat(model.prompts).isEmpty();
+
+		var plain = SequentialAgent.builder().name("plain").subAgents(List.of(writer))
+				.saver(MemorySaver.builder().managedCheckpoints(false).build()).build();
+		assertThat(text(plain.invoke("question").orElseThrow(), "draft")).isEqualTo("draft");
+	}
+
+	@Test
+	void concurrentApprovalsAndRepeatedSubscriptionsDeliverOnce() throws Exception {
+		var entered = new CompletableFuture<Void>();
+		var release = new CompletableFuture<Void>();
+		var visits = new AtomicInteger();
+		var listener = new GraphLifecycleListener() {
+			@Override
+			public void before(String node, Map<String, Object> state, RunnableConfig config, Long time) {
+				if ("writer".equals(node) && visits.incrementAndGet() == 2) {
+					entered.complete(null);
+					release.orTimeout(10, TimeUnit.SECONDS).join();
+				}
+			}
+		};
+		var writer = new RecordingModel(prompt -> "draft");
+		var reader = new RecordingModel(prompt -> "published");
+		var sequence = SequentialAgent.builder().name("publish").subAgents(List.of(
+				ReactAgent.builder().name("writer").model(writer).outputKey("draft").build(),
+				ReactAgent.builder().name("reader").model(reader).instruction("Read {draft}").build()))
+				.reviewOutput("writer", 1).compileConfig(CompileConfig.builder().withLifecycleListener(listener).build()).build();
+		var run = RunnableConfig.builder().threadId("approval").build();
+		sequence.invoke("question", run);
+		var review = OutputReview.from(sequence.getPendingInterruption(run).orElseThrow()).orElseThrow();
+		var resume = sequence.stream(Map.of(), review.approve(run));
+		var first = CompletableFuture.supplyAsync(() -> resume.blockLast(Duration.ofSeconds(10)));
+		try {
+			entered.get(6, TimeUnit.SECONDS);
+			assertThatThrownBy(() -> sequence.invoke(Map.of(), review.approve(run))).hasMessageContaining("already active");
+		}
+		finally {
+			release.complete(null);
+		}
+		assertThat(text(first.get(6, TimeUnit.SECONDS).state(), "draft")).isEqualTo("draft");
+		assertThatThrownBy(() -> resume.blockLast(Duration.ofSeconds(6))).hasMessageContaining("No pending interruption");
+		assertThat(writer.prompts).hasSize(1);
+		assertThat(reader.prompts).hasSize(1);
 	}
 
 	@Test

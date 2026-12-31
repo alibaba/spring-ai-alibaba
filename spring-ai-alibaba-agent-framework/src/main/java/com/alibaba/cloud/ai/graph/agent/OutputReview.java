@@ -24,8 +24,11 @@ import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
 import com.alibaba.cloud.ai.graph.action.InterruptableAction;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.NodePause;
+import com.alibaba.cloud.ai.graph.agent.node.AgentLlmNode;
+import com.alibaba.cloud.ai.graph.checkpoint.ManagedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import com.alibaba.cloud.ai.graph.internal.node.Node;
 import com.alibaba.cloud.ai.graph.internal.node.ResumableSubGraphAction;
 import com.alibaba.cloud.ai.graph.state.strategy.ReplaceStrategy;
 
@@ -100,15 +103,27 @@ public record OutputReview(String agentName, String text, int revision, String i
 		return writer;
 	}
 
+	/** A decision must be checked and consumed under the same thread's execution lease. */
+	public static void validateRun(CompileConfig parent, RunnableConfig run) {
+		if (run.threadId().filter(StringUtils::hasText).isEmpty()) {
+			throw new IllegalArgumentException("Output review requires an explicit threadId");
+		}
+		if (!(parent.checkpointSaver().orElse(null) instanceof ManagedCheckpointSaver saver)
+				|| !saver.managedCheckpointsEnabled() || !saver.requiresExecutionLease(run)) {
+			throw new IllegalArgumentException("Output review requires a managed checkpoint saver with an execution lease");
+		}
+	}
+
 	/** Adapt a text writer to a single resumable node in its parent sequence. */
-	public static AsyncNodeActionWithConfig node(Agent agent, int maxRevisions) throws GraphStateException {
+	public static Node node(Agent agent, int maxRevisions) throws GraphStateException {
 		var writer = validate(agent);
 		// The parent owns the pause. A child checkpoint must never seed a later draft.
 		var config = CompileConfig.builder(writer.compileConfig).saverConfig(new SaverConfig()).build();
-		return new ReviewNode(writer, writer.getGraph().compile(config), maxRevisions);
+		var graph = writer.getGraph().compile(config);
+		return new Node(writer.name(), parent -> new ReviewNode(writer, graph, maxRevisions, parent));
 	}
 
-	private record ReviewNode(ReactAgent writer, CompiledGraph graph, int maxRevisions)
+	private record ReviewNode(ReactAgent writer, CompiledGraph graph, int maxRevisions, CompileConfig parent)
 			implements AsyncNodeActionWithConfig, InterruptableAction {
 
 		@Override
@@ -119,6 +134,12 @@ public record OutputReview(String agentName, String text, int revision, String i
 		@Override
 		public Optional<InterruptionMetadata> interrupt(String nodeId, OverAllState state, RunnableConfig config,
 				Optional<InterruptionMetadata> pending) {
+			// Direct CompiledGraph calls may bypass SequentialAgent's entry checks.
+			validateRun(parent, config);
+			if (!nodeId.equals(writer.name())
+					|| config.metadata(ResumableSubGraphAction.CAPTURE_WRITES).filter(Boolean.TRUE::equals).isPresent()) {
+				throw new IllegalArgumentException("Output review requires a top-level SequentialAgent");
+			}
 			config.context().remove(DECISION);
 			if (!(config.metadata(DECISION).orElse(null) instanceof Decision decision)) {
 				return pending;
@@ -163,6 +184,7 @@ public record OutputReview(String agentName, String text, int revision, String i
 			}
 			inputs.put("messages", messages);
 			var child = ResumableSubGraphAction.childInvocation(config, false).clearContext()
+					.addMetadata(AgentLlmNode.REQUIRE_MODEL_OUTPUT, true)
 					.addMetadata(RunnableConfig.AGENT_NAME_KEY, writer.name()).eventAgentName(writer.name()).build();
 			int revision = decision == null ? 0 : decision.review().revision() + 1;
 			return graph.stream(inputs, child).last().map(output -> pause(state, output, revision)).toFuture();
