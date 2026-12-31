@@ -37,11 +37,13 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -50,14 +52,18 @@ import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import io.netty.buffer.Unpooled;
 import org.redisson.RedissonObject;
 import org.redisson.api.RBucket;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
+import org.redisson.api.RObject;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.ByteArrayCodec;
 import org.redisson.client.codec.StringCodec;
+import org.redisson.client.handler.State;
+import org.redisson.client.protocol.Encoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
@@ -93,9 +99,32 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	private static final String CLAIM_LEASE = """
 			return redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) and 1 or 0
 			""";
-	private static final String COMMIT_WITH_LEASE = """
-			if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+	private static final String COMMIT_GUARDED = """
+			local owner = redis.call('GET', KEYS[1]) or ''
+			if owner ~= ARGV[1] then return 0 end
 			local ttl = tonumber(ARGV[3])
+			if KEYS[3] then
+				local meta, reverse = KEYS[3], KEYS[4]
+				local idField, expectedId, releasedField = ARGV[5], ARGV[6], ARGV[7]
+				local id = redis.call('HGET', meta, idField)
+				local released = redis.call('HGET', meta, releasedField) == ARGV[8]
+				if (redis.call('GET', KEYS[2]) or '') ~= ARGV[4] then return -1 end
+				if reverse then
+					-- A plain reopen writes the new id before clearing the release flag.
+					-- Only the lock owner may publish a new generation in that window.
+					if redis.call('HEXISTS', KEYS[5], ARGV[12]) == 0 then return -3 end
+					if id and not released then return -2 end
+					local active, nameField, name = ARGV[9], ARGV[10], ARGV[11]
+					redis.call('HSET', reverse, nameField, name, releasedField, active)
+					redis.call('HSET', meta, idField, expectedId, releasedField, active)
+					if ttl >= 0 then
+						redis.call('PEXPIRE', meta, ttl)
+						redis.call('PEXPIRE', reverse, ttl)
+					end
+				elseif id ~= expectedId or released then
+					return -2
+				end
+			end
 			if ttl == 0 then
 				redis.call('DEL', KEYS[2])
 			elseif ttl > 0 then
@@ -246,12 +275,20 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 				.map(RedisExecutionLease.class::cast).filter(lease -> lease.belongsTo(this, threadName)).orElse(null);
 	}
 
+	private static String rawName(RObject key) {
+		return key instanceof RedissonObject object ? object.getRawName() : key.getName();
+	}
+
+	// Keep the lease and its mapped content key in the same Redis cluster slot.
+	private static byte[] leaseKey(String rawName) {
+		return RedissonObject.suffixName(rawName, EXECUTION_LEASE_SUFFIX).getBytes(UTF_8);
+	}
+
 	private final class RedisExecutionLease implements ExecutionLease {
 
 		private final String threadName;
 		private final String threadId;
 		private final String contentKey;
-		private final byte[] rawContentKey;
 		private final byte[] key;
 		private final byte[] token = UUID.randomUUID().toString().getBytes(UTF_8);
 		private Disposable renewal;
@@ -260,12 +297,7 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			this.threadName = threadName;
 			this.threadId = threadId;
 			this.contentKey = CHECKPOINT_PREFIX + threadId;
-			var bucket = redisson.getBucket(contentKey);
-			String rawName = bucket instanceof RedissonObject object ? object.getRawName() : contentKey;
-			this.rawContentKey = rawName.getBytes(UTF_8);
-			// Key bytes are already mapped. Redisson's suffix keeps both keys in
-			// the same cluster slot without changing the existing content key.
-			this.key = RedissonObject.suffixName(rawName, EXECUTION_LEASE_SUFFIX).getBytes(UTF_8);
+			this.key = leaseKey(rawName(redisson.getBucket(contentKey)));
 		}
 
 		private void startRenewal() {
@@ -327,13 +359,6 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 					script, RScript.ReturnType.INTEGER, keys, values) == 1L;
 		}
 
-		private void commit(byte[] bytes) {
-			long retention = ttl > 0 ? ttlUnit.toMillis(ttl) : -1;
-			if (!execute(COMMIT_WITH_LEASE, List.of(key, rawContentKey), bytes, ttlBytes(retention))) {
-				throw expired();
-			}
-		}
-
 		@Override
 		public void close() {
 			renewal.dispose();
@@ -393,8 +418,11 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 	}
 
 	private LinkedList<Checkpoint> deserializeCheckpoints(String contentKey) throws IOException, ClassNotFoundException {
-		RBucket<byte[]> binaryBucket = redisson.getBucket(contentKey, ByteArrayCodec.INSTANCE);
-		byte[] content = binaryBucket.get();
+		return deserializeCheckpoints(contentKey, redisson.<byte[]>getBucket(contentKey, ByteArrayCodec.INSTANCE).get());
+	}
+
+	private LinkedList<Checkpoint> deserializeCheckpoints(String contentKey, byte[] content)
+			throws IOException, ClassNotFoundException {
 		if (content == null || content.length == 0) {
 			return new LinkedList<>();
 		}
@@ -402,7 +430,15 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			return readCompressedHistory(content);
 		}
 
-		String legacyContent = redisson.<String>getBucket(contentKey).get();
+		// Decode the exact bytes we will compare at commit, without a second Redis GET.
+		var buffer = Unpooled.wrappedBuffer(content);
+		String legacyContent;
+		try {
+			legacyContent = (String) redisson.getBucket(contentKey).getCodec().getValueDecoder().decode(buffer, new State());
+		}
+		finally {
+			buffer.release();
+		}
 		if (legacyContent == null || legacyContent.isEmpty()) {
 			return new LinkedList<>();
 		}
@@ -603,6 +639,25 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		if (managedStorage != null) {
 			return managedStorage.commitDirect(config, checkpoint);
 		}
+		return putLegacy(config, null, checkpoint, false);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 * Legacy mode requires the metadata, history and lease keys to share a Redis slot.
+	 * Initializing a generation also requires the thread lock in that slot.
+	 */
+	@Override
+	public RunnableConfig putIfLatest(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint)
+			throws Exception {
+		if (managedStorage != null) {
+			return managedStorage.commitDirectIfLatest(config, expectedCheckpointId, checkpoint);
+		}
+		return putLegacy(config, expectedCheckpointId, checkpoint, true);
+	}
+
+	private RunnableConfig putLegacy(RunnableConfig config, String expectedCheckpointId, Checkpoint checkpoint,
+			boolean conditional) throws Exception {
 		requireCurrentCompatibilityMode();
 		Optional<String> threadNameOpt = config.threadId();
 		if (!threadNameOpt.isPresent()) {
@@ -621,16 +676,35 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			}
 
 			var lease = executionLease(config, threadName);
-			String threadId = lease == null ? getOrCreateThreadId(threadName, Duration.ZERO) : getActiveThreadId(threadName);
+			String threadId = lease == null && !conditional
+					? getOrCreateThreadId(threadName, Duration.ZERO) : getActiveThreadId(threadName);
 			if (lease != null && !lease.threadId.equals(threadId)) {
 				throw lease.expired();
 			}
-
-			// Use thread_id as key for checkpoint storage
+			// Publish a new mapping only in the same script as the first conditional append.
+			boolean initialize = threadId == null;
+			if (initialize && expectedCheckpointId != null) {
+				throw new IllegalStateException("checkpoint append rejected: no active thread '" + threadName + "'");
+			}
+			if (initialize) {
+				threadId = UUID.randomUUID().toString();
+			}
 			String contentKey = CHECKPOINT_PREFIX + threadId;
-			LinkedList<Checkpoint> checkpoints = deserializeCheckpoints(contentKey);
+			byte[] snapshot = redisson.<byte[]>getBucket(contentKey, ByteArrayCodec.INSTANCE).get();
+			LinkedList<Checkpoint> checkpoints = deserializeCheckpoints(contentKey, snapshot);
+			if (conditional) {
+				String actualLatest = checkpoints.isEmpty() ? null : checkpoints.getFirst().getId();
+				if (!Objects.equals(expectedCheckpointId, actualLatest)) {
+					throw new IllegalStateException("checkpoint append rejected: expected latest '" + expectedCheckpointId
+							+ "' but current latest is '" + actualLatest + "'");
+				}
+				// Reusing an earlier id would make a stale writer's base current again.
+				if (checkpoints.stream().anyMatch(existing -> existing.getId().equals(checkpoint.getId()))) {
+					throw new IllegalStateException("checkpoint ID already exists: " + checkpoint.getId());
+				}
+			}
 
-			if (config.checkPointId().isPresent()) {
+			if (!conditional && config.checkPointId().isPresent()) {
 				// Replace Checkpoint
 				String checkPointId = config.checkPointId().get();
 				int index = IntStream.range(0, checkpoints.size())
@@ -647,18 +721,12 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 
 			String content = serializePublishedCheckpoints(checkpoints);
 			RBucket<String> bucket = redisson.getBucket(contentKey);
-			if (lease != null) {
-				// The lease script writes raw Redis bytes, so use the exact
-				// same codec as the published String bucket.
-				var encoded = bucket.getCodec().getValueEncoder().encode(content);
-				try {
-					var data = new byte[encoded.readableBytes()];
-					encoded.readBytes(data);
-					lease.commit(data);
+			if (conditional || lease != null) {
+				if (conditional && !lock.isHeldByCurrentThread()) {
+					throw new IllegalStateException("checkpoint append rejected: thread lock lost");
 				}
-				finally {
-					encoded.release();
-				}
+				var guard = conditional ? new AppendGuard(threadName, threadId, initialize ? lock : null, snapshot) : null;
+				commitGuarded(bucket, content, lease, guard);
 			}
 			else if (ttl > 0) {
 				bucket.set(content, Duration.ofMillis(ttlUnit.toMillis(ttl)));
@@ -679,6 +747,71 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 			if (lock.isHeldByCurrentThread()) {
 				lock.unlock();
 			}
+		}
+	}
+
+	private record AppendGuard(String threadName, String threadId, RLock initializationLock, byte[] snapshot) {
+	}
+
+	// release() changes the mapping without modifying the history. Check both in
+	// the write script even if the lock was still held immediately before EVAL.
+	private void commitGuarded(RBucket<String> bucket, String content, RedisExecutionLease lease, AppendGuard guard)
+			throws IOException {
+		String name = rawName(bucket);
+		List<Object> keys = new ArrayList<>(List.of(leaseKey(name), name.getBytes(UTF_8)));
+		List<Object> args = new ArrayList<>();
+		args.add(lease == null ? new byte[0] : lease.token);
+		args.add(encode(bucket.getCodec().getValueEncoder(), content));
+		args.add(ttlBytes(ttl > 0 ? ttlUnit.toMillis(ttl) : -1));
+		if (guard != null) {
+			var meta = redisson.getMap(THREAD_META_PREFIX + guard.threadName());
+			keys.add(rawName(meta).getBytes(UTF_8));
+			// RMap fields and values use the configured codec, not necessarily UTF-8.
+			var field = meta.getCodec().getMapKeyEncoder();
+			var value = meta.getCodec().getMapValueEncoder();
+			args.add(guard.snapshot() == null ? new byte[0] : guard.snapshot());
+			args.add(encode(field, FIELD_THREAD_ID));
+			args.add(encode(value, guard.threadId()));
+			args.add(encode(field, FIELD_IS_RELEASED));
+			args.add(encode(value, "true"));
+			var lock = guard.initializationLock();
+			if (lock != null) {
+				keys.add(rawName(redisson.getMap(THREAD_REVERSE_PREFIX + guard.threadId())).getBytes(UTF_8));
+				String lockName = lock instanceof RedissonObject object ? object.getRawName() : lock.getName();
+				keys.add(lockName.getBytes(UTF_8));
+				args.add(encode(value, "false"));
+				args.add(encode(field, FIELD_THREAD_NAME));
+				args.add(encode(value, guard.threadName()));
+				// RedissonBaseLock.getLockName uses the client id and Java thread id as the hash field.
+				args.add((redisson.getId() + ":" + Thread.currentThread().getId()).getBytes(UTF_8));
+			}
+		}
+		long result = redisson.getScript(ByteArrayCodec.INSTANCE).eval(bucket.getName(), RScript.Mode.READ_WRITE,
+				COMMIT_GUARDED, RScript.ReturnType.INTEGER, keys, args.toArray());
+		if (result == 0) {
+			throw lease == null ? new IllegalStateException("A durable graph execution is already active")
+					: lease.expired();
+		}
+		if (result == -3) {
+			throw new IllegalStateException("checkpoint append rejected: thread lock lost");
+		}
+		if (result == -2) {
+			throw new IllegalStateException("checkpoint append rejected: thread changed or released during commit");
+		}
+		if (result != 1) {
+			throw new IllegalStateException("checkpoint append rejected: history changed or expired during commit");
+		}
+	}
+
+	private static byte[] encode(Encoder encoder, String value) throws IOException {
+		var encoded = encoder.encode(value);
+		try {
+			byte[] data = new byte[encoded.readableBytes()];
+			encoded.readBytes(data);
+			return data;
+		}
+		finally {
+			encoded.release();
 		}
 	}
 

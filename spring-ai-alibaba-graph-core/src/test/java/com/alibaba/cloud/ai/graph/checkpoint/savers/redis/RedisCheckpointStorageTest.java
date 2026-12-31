@@ -16,6 +16,7 @@
 package com.alibaba.cloud.ai.graph.checkpoint.savers.redis;
 
 import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
@@ -25,6 +26,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.CheckpointStorage;
 import com.alibaba.cloud.ai.graph.checkpoint.PublishedCheckpointSaver;
 import com.alibaba.cloud.ai.graph.checkpoint.ChildCheckpoint;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
+import com.alibaba.cloud.ai.graph.serializer.StateSerializer;
 import com.alibaba.cloud.ai.graph.state.RemoveMessage;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.state.strategy.MessageIdStrategy;
@@ -34,6 +36,8 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.ObjectInput;
+import java.io.ObjectOutput;
 import java.io.ObjectOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -47,6 +51,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -58,8 +64,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.Redisson;
 import org.redisson.api.NameMapper;
+import org.redisson.api.RMap;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.ByteArrayCodec;
@@ -79,6 +89,7 @@ import static com.alibaba.cloud.ai.graph.checkpoint.savers.keyvalue.KeyValueChec
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -163,6 +174,400 @@ class RedisCheckpointStorageTest {
 	void freshNamespaceDefaultsToManaged() {
 		assertTrue(RedisSaver.builder().redisson(client).build().managedCheckpointsEnabled());
 		assertTrue(RedisSaver.builder().redisson(client).build().managedCheckpointsEnabled());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void plainPutAllowsStaleAppendAcrossRedisClients(boolean managed) throws Exception {
+		var other = newClient();
+		try {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("plain");
+			first.put(run, checkpoint("initial"));
+			assertEquals(first.get(run).orElseThrow().getId(), second.get(run).orElseThrow().getId());
+			first.put(run, checkpoint("first-turn"));
+			second.put(run, checkpoint("second-turn"));
+			assertEquals(List.of("second-turn", "first-turn", "initial"),
+					first.list(run).stream().map(cp -> cp.getState().get("marker")).toList());
+		}
+		finally {
+			other.shutdown();
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestRejectsStaleAppendWithoutChangingHistory(boolean managed) throws Exception {
+		var other = newClient();
+		try {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("conditional");
+			first.put(run, checkpoint("initial"));
+			var base = first.get(run).orElseThrow().getId();
+			assertEquals(base, second.get(run).orElseThrow().getId());
+
+			var winner = checkpoint("winner");
+			var result = first.putIfLatest(run, base, winner);
+			assertEquals(winner.getId(), result.checkPointId().orElseThrow());
+			assertThrows(IllegalStateException.class, () -> second.putIfLatest(run, base, checkpoint("stale")));
+			assertEquals(winner.getId(), second.get(run).orElseThrow().getId());
+			assertEquals(List.of(winner.getId(), base), first.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			other.shutdown();
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "true, true", "true, false", "false, true", "false, false" })
+	void putIfLatestAllowsOnlyOneConcurrentWriter(boolean managed, boolean empty) throws Exception {
+		var other = newClient();
+		var executor = Executors.newFixedThreadPool(2);
+		try {
+			var first = saver(client, managed);
+			var second = saver(other, managed);
+			var run = thread("race");
+			var initial = checkpoint("initial");
+			if (!empty) {
+				first.put(run, initial);
+			}
+			var base = empty ? null : initial.getId();
+			var ready = new CountDownLatch(2);
+			var a = executor.submit(() -> tryAppend(first, run, base, checkpoint("a"), ready));
+			var b = executor.submit(() -> tryAppend(second, run, base, checkpoint("b"), ready));
+			var firstId = a.get(20, TimeUnit.SECONDS);
+			var secondId = b.get(20, TimeUnit.SECONDS);
+			assertTrue((firstId == null) != (secondId == null), "Exactly one append should succeed");
+			var winner = firstId != null ? firstId : secondId;
+			assertEquals(empty ? List.of(winner) : List.of(winner, base),
+					second.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	private static String tryAppend(RedisSaver saver, RunnableConfig run, String base, Checkpoint next,
+			CountDownLatch ready) throws Exception {
+		assertEquals(base, saver.get(run).map(Checkpoint::getId).orElse(null));
+		ready.countDown();
+		await(ready);
+		try {
+			return saver.putIfLatest(run, base, next).checkPointId().orElseThrow();
+		}
+		catch (IllegalStateException conflict) {
+			// A lock timeout or an exhausted transaction retry is not a stale append.
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+			return null;
+		}
+	}
+
+	@Test
+	void putIfLatestRechecksTheOriginalBaseOnManagedTransactionRetry() throws Exception {
+		var run = thread("retry");
+		var writer = saver(client);
+		var initial = checkpoint("initial");
+		var stale = checkpoint("stale");
+		var winner = checkpoint("winner");
+		writer.put(run, initial);
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			// Interleave another append after validation but before the Redis transaction commits.
+			var paused = saver(blockCommit(other, checkpointKey(stale.getId()), ready, proceed));
+			var result = executor.submit(() -> paused.putIfLatest(run, initial.getId(), stale));
+			try {
+				await(ready);
+				writer.putIfLatest(run, initial.getId(), winner);
+			}
+			finally {
+				proceed.countDown();
+			}
+			var failure = assertThrows(ExecutionException.class, () -> result.get(15, TimeUnit.SECONDS));
+			var conflict = assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertTrue(conflict.getMessage().contains(winner.getId()), conflict::getMessage);
+			assertEquals(List.of(winner.getId(), initial.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void putIfLatestCannotOverwriteAWriterAfterLosingTheLegacyLock() throws Exception {
+		var run = thread("lock-loss");
+		var initial = checkpoint("initial");
+		var winner = checkpoint("winner");
+		var other = newClient();
+		try {
+			var successor = RedisSaver.builder().redisson(other).managedCheckpoints(false).build();
+			successor.put(run, initial);
+			var paused = legacySaverDuringWrite(() -> {
+				assertTrue(other.getLock("graph:checkpoint:lock:lock-loss").forceUnlock());
+				assertDoesNotThrow(() -> successor.putIfLatest(run, initial.getId(), winner));
+			});
+			assertThrows(IllegalStateException.class, () -> paused.putIfLatest(run, initial.getId(), checkpoint("stale")));
+			assertEquals(winner.getId(), successor.get(run).orElseThrow().getId());
+		}
+		finally {
+			other.shutdown();
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void legacyAppendCannotCommitAfterReleaseBetweenPreflightAndEval(boolean reopen) throws Exception {
+		var run = thread("release-race");
+		var initial = checkpoint("initial");
+		var writer = saver(client, false);
+		writer.put(run, initial);
+		var id = client.getMap("graph:thread:meta:release-race").get("thread_id");
+		var key = "graph:checkpoint:content:" + id;
+		var history = client.<byte[]>getBucket(key, ByteArrayCodec.INSTANCE);
+		var before = history.get();
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var paused = saver(blockCommit(other, keyPrefix + key, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, initial.getId(), checkpoint("stale")));
+			var next = checkpoint("new generation");
+			try {
+				await(ready);
+				assertTrue(client.getLock("graph:checkpoint:lock:release-race").forceUnlock());
+				var tag = writer.release(run);
+				assertEquals(List.of(initial.getId()), tag.checkpoints().stream().map(Checkpoint::getId).toList());
+				if (reopen) {
+					writer.put(run, next);
+				}
+			}
+			finally {
+				proceed.countDown();
+			}
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			var conflict = assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+			assertArrayEquals(before, history.get());
+			assertEquals(reopen ? List.of(next.getId()) : List.of(), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void legacyFirstAppendCannotReplaceAGenerationOpenedBeforeEval() throws Exception {
+		var run = thread("first-race");
+		var writer = saver(client, false);
+		var winner = checkpoint("winner");
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var meta = "graph:thread:meta:first-race";
+			var paused = saver(blockCommit(other, keyPrefix + meta, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, null, checkpoint("stale")));
+			try {
+				await(ready);
+				assertFalse(client.getMap(meta).isExists());
+				assertTrue(client.getLock("graph:checkpoint:lock:first-race").forceUnlock());
+				writer.putIfLatest(run, null, winner);
+			}
+			finally {
+				proceed.countDown();
+			}
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertEquals(List.of(winner.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void legacyFirstAppendCannotStealAnInProgressPlainReopen() throws Exception {
+		var run = thread("reopen-race");
+		var metaKey = "graph:thread:meta:reopen-race";
+		var meta = client.<String, String>getMap(metaKey);
+		var writer = saver(client, false);
+		writer.put(run, checkpoint("initial"));
+		writer.release(run);
+		var previous = meta.get("thread_id");
+		var ready = new CountDownLatch(1);
+		var proceed = new CountDownLatch(1);
+		var mapped = new CountDownLatch(1);
+		var finish = new CountDownLatch(1);
+		var other = newClient();
+		var executor = Executors.newFixedThreadPool(2);
+		try {
+			var paused = saver(blockCommit(other, keyPrefix + metaKey, ready, proceed), false);
+			var stale = executor.submit(() -> paused.putIfLatest(run, null, checkpoint("stale")));
+			await(ready);
+			assertTrue(client.getLock("graph:checkpoint:lock:reopen-race").forceUnlock());
+
+			var reopening = saver(blockAfterThreadId(client, metaKey, mapped, finish), false);
+			var winner = checkpoint("winner");
+			var plain = executor.submit(() -> reopening.put(run, winner));
+			await(mapped);
+			var generation = meta.get("thread_id");
+			assertNotEquals(previous, generation);
+			assertEquals("true", meta.get("is_released"));
+			proceed.countDown();
+			var failure = assertThrows(ExecutionException.class, () -> stale.get(15, TimeUnit.SECONDS));
+			var conflict = assertInstanceOf(IllegalStateException.class, failure.getCause());
+			assertTrue(conflict.getMessage().startsWith("checkpoint append rejected:"), conflict::getMessage);
+
+			finish.countDown();
+			assertEquals(winner.getId(), plain.get(15, TimeUnit.SECONDS).checkPointId().orElseThrow());
+			assertEquals(generation, meta.get("thread_id"));
+			assertEquals(List.of(winner.getId()), writer.list(run).stream().map(Checkpoint::getId).toList());
+		}
+		finally {
+			proceed.countDown();
+			finish.countDown();
+			executor.shutdownNow();
+			other.shutdown();
+		}
+	}
+
+	@Test
+	void putIfLatestCannotRestoreHistoryThatExpiresDuringLegacySerialization() throws Exception {
+		var run = thread("expire-during-write");
+		var initial = checkpoint("initial");
+		var writer = RedisSaver.builder().redisson(client).managedCheckpoints(false).build();
+		writer.put(run, initial);
+		var id = client.getMap("graph:thread:meta:expire-during-write").get("thread_id");
+		var content = client.getBucket("graph:checkpoint:content:" + id);
+		var paused = legacySaverDuringWrite(() -> assertTrue(content.expire(Duration.ZERO)));
+		assertThrows(IllegalStateException.class, () -> paused.putIfLatest(run, initial.getId(), checkpoint("stale")));
+		assertFalse(content.isExists());
+	}
+
+	// Run once after the latest id check, before the serialized history reaches Redis.
+	private RedisSaver legacySaverDuringWrite(Runnable action) {
+		var serializer = new StateSerializer(OverAllState::new) {
+			private boolean fired;
+
+			@Override
+			public void writeData(Map<String, Object> data, ObjectOutput out) throws IOException {
+				if (!fired) {
+					fired = true;
+					action.run();
+				}
+				StateGraph.DEFAULT_JACKSON_SERIALIZER.writeData(data, out);
+			}
+
+			@Override
+			public Map<String, Object> readData(ObjectInput in) throws IOException, ClassNotFoundException {
+				return StateGraph.DEFAULT_JACKSON_SERIALIZER.readData(in);
+			}
+		};
+		return RedisSaver.builder().redisson(client).managedCheckpoints(false).stateSerializer(serializer).build();
+	}
+
+	@Test
+	void putIfLatestPreservesLegacyTtlAndRejectsExpiredContent() throws Exception {
+		var saver = RedisSaver.builder().redisson(client).managedCheckpoints(false).ttl(1, TimeUnit.MINUTES).build();
+		var run = thread("ttl");
+		var initial = checkpoint("initial");
+		var next = checkpoint("next");
+		saver.putIfLatest(run, null, initial);
+		saver.putIfLatest(run, initial.getId(), next);
+		var meta = client.getMap("graph:thread:meta:ttl");
+		var threadId = meta.get("thread_id");
+		var reverse = client.getMap("graph:thread:reverse:" + threadId);
+		assertEquals("ttl", reverse.get("thread_name"));
+		assertTrue(meta.remainTimeToLive() > 0);
+		assertTrue(reverse.remainTimeToLive() > 0);
+		var content = client.getBucket("graph:checkpoint:content:" + threadId);
+		long remaining = content.remainTimeToLive();
+		assertTrue(remaining > 0 && remaining <= TimeUnit.MINUTES.toMillis(1));
+		// Expire only the history while the thread mapping is still present.
+		assertTrue(content.expire(Duration.ZERO));
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, next.getId(), checkpoint("stale")));
+		assertFalse(content.isExists());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestCannotRecreateMissingOrReleasedThreads(boolean managed) throws Exception {
+		var saver = saver(client, managed);
+		var run = thread("released");
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, "missing", checkpoint("stale")));
+		assertTrue(saver.get(run).isEmpty());
+		if (!managed) {
+			assertFalse(client.getMap("graph:thread:meta:released").isExists());
+		}
+		var initial = checkpoint("initial");
+		saver.put(run, initial);
+		saver.release(run);
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, initial.getId(), checkpoint("stale")));
+		assertTrue(saver.get(run).isEmpty());
+		if (!managed) {
+			assertEquals("true", client.getMap("graph:thread:meta:released").get("is_released"));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestCannotReuseAnOlderCheckpointId(boolean managed) throws Exception {
+		var saver = saver(client, managed);
+		var run = thread("id-reuse");
+		var initial = checkpoint("initial");
+		var next = checkpoint("next");
+		saver.put(run, initial);
+		saver.putIfLatest(run, initial.getId(), next);
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, next.getId(), initial));
+		assertEquals(List.of(next.getId(), initial.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestAcceptsNullOnlyForAnEmptyHistoryAndIgnoresSelectors(boolean managed) throws Exception {
+		var saver = saver(client, managed);
+		var run = thread("append-only");
+		var initial = checkpoint("initial");
+		var selected = saver.putIfLatest(run, null, initial);
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(run, null, checkpoint("already initialized")));
+		var next = checkpoint("next");
+		saver.putIfLatest(selected, initial.getId(), next);
+		assertThrows(IllegalStateException.class,
+				() -> saver.putIfLatest(selected, initial.getId(), checkpoint("stale")));
+		assertEquals(List.of(next.getId(), initial.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
+		saver.release(run);
+		var reopened = checkpoint("reopened");
+		saver.putIfLatest(run, null, reopened);
+		assertEquals(List.of(reopened.getId()), saver.list(run).stream().map(Checkpoint::getId).toList());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void putIfLatestStillFencesAnExpiredLeaseWithAMatchingBase(boolean managed) throws Exception {
+		var saver = saver(client, managed);
+		var run = thread("leased");
+		var initial = checkpoint("initial");
+		var next = checkpoint("next");
+		saver.put(run, initial);
+		RunnableConfig expired;
+		try (var lease = saver.acquireExecutionLease(run)) {
+			assertThrows(IllegalStateException.class,
+					() -> saver.putIfLatest(run, initial.getId(), checkpoint("without lease")));
+			expired = lease.configure(run);
+			saver.putIfLatest(expired, initial.getId(), next);
+		}
+		assertThrows(IllegalStateException.class, () -> saver.putIfLatest(expired, next.getId(), checkpoint("stale")));
+		assertEquals(next.getId(), saver.get(run).orElseThrow().getId());
 	}
 
 	@Test
@@ -542,7 +947,13 @@ class RedisCheckpointStorageTest {
 	}
 
 	static RedisSaver saver(RedissonClient connection) {
-		return RedisSaver.builder().redisson(connection).managedCheckpoints(true).build();
+		return saver(connection, true);
+	}
+
+	private static RedisSaver saver(RedissonClient connection, boolean managed) {
+		var saver = RedisSaver.builder().redisson(connection).managedCheckpoints(managed).build();
+		assertEquals(managed, saver.managedCheckpointsEnabled());
+		return saver;
 	}
 
 	static RedisCheckpointBlobStore store(RedissonClient connection) {
@@ -592,6 +1003,27 @@ class RedisCheckpointStorageTest {
 		return blobs.collectGarbage(Duration.ZERO, 100).deleted() + blobs.collectGarbage(Duration.ZERO, 100).deleted();
 	}
 
+	// Stop plain put between publishing the new thread_id and clearing is_released.
+	private static RedissonClient blockAfterThreadId(RedissonClient client, String metaKey, CountDownLatch mapped,
+			CountDownLatch finish) {
+		return (RedissonClient) Proxy.newProxyInstance(RedissonClient.class.getClassLoader(),
+				new Class<?>[] { RedissonClient.class }, (proxy, method, args) -> {
+					Object result = invoke(client, method, args);
+					if (result instanceof RMap<?, ?> map && metaKey.equals(args[0])) {
+						return Proxy.newProxyInstance(RMap.class.getClassLoader(), new Class<?>[] { RMap.class },
+								(ignored, called, supplied) -> {
+									Object value = invoke(map, called, supplied);
+									if (called.getName().equals("put") && "thread_id".equals(supplied[0])) {
+										mapped.countDown();
+										await(finish);
+									}
+									return value;
+								});
+					}
+					return result;
+				});
+	}
+
 	private static RedissonClient blockCommit(RedissonClient client, String key, CountDownLatch ready, CountDownLatch finish) {
 		var first = new AtomicBoolean(true);
 		return (RedissonClient) Proxy.newProxyInstance(RedissonClient.class.getClassLoader(),
@@ -600,8 +1032,10 @@ class RedisCheckpointStorageTest {
 					if (result instanceof RScript scripts && method.getName().equals("getScript")) {
 						return Proxy.newProxyInstance(RScript.class.getClassLoader(), new Class<?>[] { RScript.class },
 								(ignored, called, supplied) -> {
-									if (called.getName().equals("eval") && supplied.length == 5
-											&& supplied[3] instanceof List<?> keys && keys.contains(key)
+									if (called.getName().equals("eval")
+											&& supplied[supplied.length - 2] instanceof List<?> keys
+											&& keys.stream().anyMatch(k -> k instanceof byte[] bytes
+													? key.equals(new String(bytes, UTF_8)) : key.equals(k))
 											&& first.compareAndSet(true, false)) {
 										ready.countDown();
 										await(finish);
