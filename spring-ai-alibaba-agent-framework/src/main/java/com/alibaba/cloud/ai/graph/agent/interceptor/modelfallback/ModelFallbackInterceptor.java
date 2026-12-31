@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.agent.interceptor.modelfallback;
 
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowExceededException;
 import com.alibaba.cloud.ai.graph.agent.context.ContextWindowPolicy;
+import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitExceededException;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
@@ -24,6 +25,7 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.model.ModelTarget;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -76,10 +78,11 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 	}
 
 	private ModelResponse fallback(ModelRequest request, ModelCallHandler handler, RuntimeException failure, int from) {
+		RuntimeException terminal = findTerminalException(failure);
+		if (terminal != null) {
+			throw terminal;
+		}
 		for (int i = from; i < this.fallbackModels.size(); i++) {
-			if (ExceptionUtils.throwableOfType(failure, CancellationException.class) != null) {
-				break;
-			}
 			var target = this.fallbackModels.get(i);
 			if ((request.getModelTarget() != null && request.getModelTarget().model() == target.model())
 					|| (target.contextWindowPolicy() == null
@@ -93,6 +96,10 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 				return watchStream(request, handler, handler.call(alternative), i + 1);
 			}
 			catch (RuntimeException error) {
+				terminal = findTerminalException(error);
+				if (terminal != null) {
+					throw terminal;
+				}
 				failure = error;
 			}
 		}
@@ -114,15 +121,39 @@ public class ModelFallbackInterceptor extends ModelInterceptor {
 					if (alternative.getMessage() instanceof Flux<?> stream) {
 						return stream.cast(ChatResponse.class);
 					}
+					if (alternative.getMessage() instanceof AssistantMessage assistant) {
+						return Flux.just(toStreamingChatResponse(assistant, alternative.getChatResponse()));
+					}
 					if (alternative.getChatResponse() != null) {
 						return Flux.just(alternative.getChatResponse());
-					}
-					if (alternative.getMessage() instanceof AssistantMessage assistant) {
-						return Flux.just(new ChatResponse(List.of(new Generation(assistant))));
 					}
 					return Flux.error(new IllegalStateException("Fallback returned no streaming response"));
 				});
 		}));
+	}
+
+	private static ChatResponse toStreamingChatResponse(AssistantMessage assistant, ChatResponse providerResponse) {
+		var generations = List.of(new Generation(assistant));
+		if (providerResponse != null && providerResponse.getMetadata() != null) {
+			var metadata = providerResponse.getMetadata();
+			var attributed = ChatResponseMetadata.builder()
+				.id(metadata.getId())
+				.model(metadata.getModel());
+			if (metadata.getUsage() != null) {
+				attributed.usage(metadata.getUsage());
+			}
+			return new ChatResponse(generations, attributed.build());
+		}
+		return new ChatResponse(generations);
+	}
+
+	private static RuntimeException findTerminalException(Throwable error) {
+		for (Throwable cause : ExceptionUtils.getThrowableList(error)) {
+			if (cause instanceof CancellationException || cause instanceof ModelCallLimitExceededException) {
+				return (RuntimeException) cause;
+			}
+		}
+		return null;
 	}
 
 	@Override
