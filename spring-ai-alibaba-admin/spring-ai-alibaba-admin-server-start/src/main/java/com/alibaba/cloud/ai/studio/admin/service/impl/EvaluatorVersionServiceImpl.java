@@ -66,8 +66,8 @@ public class EvaluatorVersionServiceImpl implements EvaluatorVersionService {
 
         // 封装分页结果
         return new PageResult<>(
-                (long) pageNumber,
                 (long) total,
+                (long) pageNumber,
                 (long) pageSize,
                 evaluatorVersionDOList.stream()
                         .map(EvaluatorVersion::fromDO)
