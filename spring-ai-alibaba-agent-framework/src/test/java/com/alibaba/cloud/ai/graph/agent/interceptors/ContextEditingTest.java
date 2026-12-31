@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.agent.interceptors;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.hook.TokenCounter;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 import com.alibaba.cloud.ai.graph.agent.interceptor.contextediting.ContextEditingInterceptor;
@@ -101,6 +102,44 @@ class ContextEditingTest {
 
 		assertTrue(result.isPresent(), "Agent result should be present");
 //		assertCompactionOccurred(result.get());
+	}
+
+	@Test
+	void automaticEditingAccountsForPlaceholderTokens() {
+		var interceptor = ContextEditingInterceptor.builder().trigger(20).keep(1).build();
+		var recent = toolResponse("call-3", "search", "c".repeat(40));
+		List<Message> messages = List.of(toolResponse("call-1", "search", "a".repeat(40)),
+				toolResponse("call-2", "search", "b".repeat(40)), recent);
+
+		// Each response costs 10 tokens. Replacing just one with "[cleared]" leaves 22.
+		var edited = interceptMessages(interceptor, messages);
+		assertEquals(2, countClearedToolResponses(edited));
+		assertSame(recent, edited.get(2));
+	}
+
+	@Test
+	void automaticEditingSkipsReplacementsThatSaveNoTokens() {
+		var interceptor = ContextEditingInterceptor.builder().trigger(26).keep(1)
+				.tokenCounter(TokenCounter.approximateMsgCounter(1)).build();
+		var shortResult = toolResponse("call-1", "search", "done");
+		var sameSize = toolResponse("call-2", "search", "available");
+		var recent = toolResponse("call-4", "search", "last");
+		List<Message> messages = List.of(shortResult, sameSize, toolResponse("call-3", "search", "b".repeat(40)), recent);
+
+		var edited = interceptMessages(interceptor, messages);
+		assertSame(shortResult, edited.get(0));
+		assertSame(sameSize, edited.get(1));
+		assertEquals(1, countClearedToolResponses(edited));
+		assertSame(recent, edited.get(3));
+	}
+
+	private List<Message> interceptMessages(ContextEditingInterceptor interceptor, List<Message> messages) {
+		var observed = new AtomicReference<List<Message>>();
+		interceptor.interceptModel(ModelRequest.builder().messages(messages).build(), request -> {
+			observed.set(request.getMessages());
+			return ModelResponse.of(new AssistantMessage("done"));
+		});
+		return observed.get();
 	}
 
 	@Test
