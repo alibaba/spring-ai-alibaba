@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.exception.GraphStateException;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 
 import java.util.List;
@@ -27,6 +28,8 @@ import static com.alibaba.cloud.ai.graph.StateGraph.START;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An inline subgraph whose conditional edge routes to END leaves through the subgraph
@@ -78,6 +81,18 @@ class InlineSubGraphConditionalEndTest {
 				Map.of("next", "after", "stop", END)));
 
 		assertEquals(List.of(START, SUB_WORK, "after", END), run(graph));
+	}
+
+	@Test
+	void parentNodeWithTheExitNodeIdIsRejected() throws Exception {
+		var graph = new StateGraph(() -> Map.of("visits", new AppendStrategy())).addNode("sub", child(1))
+			.addNode(SUB_EXIT, node_async(state -> Map.of("visits", SUB_EXIT)))
+			.addEdge(START, "sub")
+			.addConditionalEdges("sub", edge_async(state -> "next"), Map.of("next", SUB_EXIT, "stop", END))
+			.addEdge(SUB_EXIT, END);
+
+		var error = assertThrows(GraphStateException.class, graph::compile);
+		assertTrue(error.getMessage().contains(SUB_EXIT), error.getMessage());
 	}
 
 	/** A child that runs {@code work} {@code times} times, then routes to END. */

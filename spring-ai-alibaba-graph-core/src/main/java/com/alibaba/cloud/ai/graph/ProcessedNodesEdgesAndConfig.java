@@ -205,6 +205,11 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 			Function<String, EdgeValue> conditionalEndTarget = endTarget;
 			if (exitTarget.id() == null && sgEdgesEnd.stream().anyMatch(ProcessedNodesEdgesAndConfig::isConditional)) {
 				var exitId = subgraphNode.formatId(END);
+				if (nodes.anyMatchById(exitId) || stateGraph.nodes.anyMatchById(exitId)) {
+					throw new GraphStateException(format(
+							"node '%s' has the id of the exit node of inline subgraph '%s', rename it", exitId,
+							subgraphNode.id()));
+				}
 				nodes.elements.add(new Node(exitId, compileConfig -> (state, runnableConfig) -> completedFuture(Map.of())));
 				edges.elements.add(new Edge(exitId, exitTarget));
 				inlinePaths.put(exitId, List.of(subgraphNode.id()));
