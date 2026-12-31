@@ -29,6 +29,8 @@ import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.SystemMessage;
 
 import java.io.IOException;
@@ -163,8 +165,9 @@ class ParallelTaskResumeTest {
 		assertEquals(List.of("paused", "finished", "sibling"), resumed.state().value("log").orElseThrow());
 	}
 
-	@Test
-	void resumesAnAnyOfWinnerAfterTheJoinReducerFails() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void resumesAnAnyOfWinnerAfterTheJoinReducerFails(boolean freshConfig) throws Exception {
 		var wins = new AtomicInteger();
 		var losses = new AtomicInteger();
 		var reductions = new AtomicInteger();
@@ -182,16 +185,19 @@ class ParallelTaskResumeTest {
 					losses.incrementAndGet();
 					return new CompletableFuture<>();
 				})
-				.addEdge(START, "winner").addEdge(START, "loser")
+				.addEdge(START, "loser").addEdge(START, "winner")
 				.addEdge("winner", END).addEdge("loser", END);
 		var config = RunnableConfig.builder().threadId("any-of")
+				.defaultParallelExecutor(Runnable::run)
 				.defaultParallelAggregationStrategy(NodeAggregationStrategy.ANY_OF).build();
-		assertThrows(IllegalStateException.class,
+		var failure = assertThrows(IllegalStateException.class,
 				() -> definition.compile(durableFileConfig()).stream(Map.of(), config).blockLast(Duration.ofSeconds(5)));
+		assertEquals("temporary reducer failure", failure.getMessage());
 		int loserCalls = losses.get();
+		assertEquals(1, loserCalls);
 		var readOnly = CompileConfig.builder(durableFileConfig()).taskCheckpoints(false).build();
-		var last = definition.compile(readOnly).stream(Map.of(), config.withResume())
-				.blockLast(Duration.ofSeconds(5));
+		var resume = freshConfig ? RunnableConfig.builder().threadId("any-of").resume().build() : config.withResume();
+		var last = definition.compile(readOnly).stream(Map.of(), resume).blockLast(Duration.ofSeconds(5));
 		assertEquals("winner", last.state().value("result").orElseThrow());
 		assertEquals(1, wins.get());
 		assertEquals(loserCalls, losses.get());

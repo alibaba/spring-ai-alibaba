@@ -344,12 +344,11 @@ public class NodeExecutor extends BaseGraphExecutor {
 			AtomicReference<Object> resultValue, RunEventContext events) {
 		var journal = new ParallelStepJournal(context);
 		journal.begin(execution);
-		if (execution.strategy() == NodeAggregationStrategy.ANY_OF) {
-			var restored = journal.restoreWinningWrites();
-			if (restored.isPresent()) {
-				return finishParallel(context, execution.routingUpdate(),
-						List.of(new BranchResult(restored.get(), null, false)), resultValue);
-			}
+		// A saved winner settles this step even if the resume config uses a different strategy.
+		var restored = journal.restoreWinningWrites();
+		if (restored.isPresent()) {
+			return finishParallel(context, execution.routingUpdate(),
+					List.of(new BranchResult(restored.get(), null, false)), resultValue);
 		}
 		var interruptionsByTask = journal.restoreInterruptions();
 		var feedback = context.getConfig().metadata(HUMAN_FEEDBACK_METADATA_KEY).orElse(null);
