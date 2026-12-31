@@ -17,6 +17,7 @@ package com.alibaba.cloud.ai.graph.node;
 
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.action.NodeAction;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -139,18 +140,7 @@ public class TemplateTransformNode implements NodeAction {
 			String actualKey = rootMatcher.group(1);
 			int index = Integer.parseInt(rootMatcher.group(2));
 			if (state.data().containsKey(actualKey)) {
-				Object rootValue = state.data().get(actualKey);
-				if (rootValue instanceof String && isJsonString((String) rootValue)) {
-					try {
-						rootValue = OBJECT_MAPPER.readValue((String) rootValue, Object.class);
-						logger.debug("Parsed JSON string at root key: {}", actualKey);
-					}
-					catch (Exception e) {
-						logger.debug("Failed to parse JSON string at root: {}", e.getMessage());
-						return null;
-					}
-				}
-				current = getArrayElement(rootValue, index);
+				current = getArrayElement(state.data().get(actualKey), index);
 			}
 			else {
 				return null;
@@ -269,15 +259,25 @@ public class TemplateTransformNode implements NodeAction {
 	}
 
 	/**
-	 * Get an element from an array or list. Supports {@link List}, reference arrays
-	 * (e.g. {@code Integer[]}), and primitive arrays (e.g. {@code int[]}, {@code long[]}).
-	 * @param obj the array or list object
+	 * Get an element from a {@link List}, a reference array (e.g. {@code Integer[]}), a
+	 * primitive array (e.g. {@code int[]} or {@code long[]}), or a JSON array string.
+	 * @param obj the list, array, or JSON array string
 	 * @param index the index
 	 * @return the element or null if index out of bounds
 	 */
 	private Object getArrayElement(Object obj, int index) {
 		if (obj == null) {
 			return null;
+		}
+
+		if (obj instanceof String json && json.stripLeading().startsWith("[")) {
+			try {
+				obj = OBJECT_MAPPER.readValue(json, List.class);
+			}
+			catch (JsonProcessingException ex) {
+				logger.debug("Failed to parse JSON array for index {}", index);
+				return null;
+			}
 		}
 
 		if (obj instanceof List) {
