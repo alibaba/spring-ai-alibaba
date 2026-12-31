@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.WaitForTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserWaiter extends BaseSandboxAwareTool<WaitForTool, SaaBrowserWaiter.WaitForToolRequest, SaaBrowserWaiter.WaitForToolResponse> {
+public class SaaBrowserWaiter extends BaseSandboxAwareTool<SaaBrowserWaiter.WaitForToolRequest, SaaBrowserWaiter.WaitForToolResponse> {
     public SaaBrowserWaiter() {
-        super(new WaitForTool());
+        super(SandboxToolDefinitions.BROWSER_WAIT_FOR);
     }
 
     @Override
     public WaitForToolResponse apply(WaitForToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_wait_for(request.time, request.text, request.textGone);
+        String result = call(arguments("time", request.time, "text", request.text, "textGone", request.textGone));
         return new WaitForToolResponse(new Response(result, "Browser wait_for completed"));
     }
 
@@ -80,23 +78,6 @@ public class SaaBrowserWaiter extends BaseSandboxAwareTool<WaitForTool, SaaBrows
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(WaitForToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(WaitForToolRequest.class);
     }
 }

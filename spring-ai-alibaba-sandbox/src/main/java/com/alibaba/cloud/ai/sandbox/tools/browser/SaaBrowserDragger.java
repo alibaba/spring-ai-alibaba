@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.DragTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserDragger extends BaseSandboxAwareTool<DragTool, SaaBrowserDragger.DragToolRequest, SaaBrowserDragger.DragToolResponse> {
+public class SaaBrowserDragger extends BaseSandboxAwareTool<SaaBrowserDragger.DragToolRequest, SaaBrowserDragger.DragToolResponse> {
     public SaaBrowserDragger() {
-        super(new DragTool());
+        super(SandboxToolDefinitions.BROWSER_DRAG);
     }
 
     @Override
     public DragToolResponse apply(DragToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_drag(request.startElement, request.startRef, request.endElement, request.endRef);
+        String result = call(arguments("startElement", request.startElement, "startRef", request.startRef, "endElement", request.endElement, "endRef", request.endRef));
         return new DragToolResponse(new Response(result, "Browser drag completed"));
     }
 
@@ -84,23 +82,6 @@ public class SaaBrowserDragger extends BaseSandboxAwareTool<DragTool, SaaBrowser
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(DragToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(DragToolRequest.class);
     }
 }

@@ -19,11 +19,9 @@ import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
 import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
-import io.agentscope.runtime.sandbox.box.BaseSandbox;
-import io.agentscope.runtime.sandbox.box.BrowserSandbox;
-import io.agentscope.runtime.sandbox.box.FilesystemSandbox;
-import io.agentscope.runtime.sandbox.manager.ManagerConfig;
-import io.agentscope.runtime.sandbox.manager.SandboxService;
+import com.alibaba.cloud.ai.sandbox.runtime.RuntimeSandboxBackend;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxSession;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -47,7 +45,7 @@ class AgentToolTest {
 
     private static ChatModel chatModel;
 
-    private static SandboxService sandboxService;
+    private static RuntimeSandboxBackend sandboxBackend;
 
     @BeforeAll
     static void setUp() {
@@ -57,22 +55,20 @@ class AgentToolTest {
         // Create DashScope ChatModel instance
         chatModel = DashScopeChatModel.builder().dashScopeApi(dashScopeApi).build();
 
-        // Initialize SandboxService for agent tool execution
-        ManagerConfig managerConfig = ManagerConfig.builder().build();
-        sandboxService = new SandboxService(managerConfig);
-        sandboxService.start();
+        // Initialize the runtime sandbox backend for agent tool execution
+        sandboxBackend = new RuntimeSandboxBackend();
     }
 
     @AfterAll
     static void tearDown() {
-        if (sandboxService != null) {
-            sandboxService.cleanupAllSandboxes();
+        if (sandboxBackend != null) {
+            sandboxBackend.cleanup();
         }
     }
 
     @Test
     public void testBaseSandboxTools() throws Exception{
-        BaseSandbox sandbox = new BaseSandbox(sandboxService, "testUser", "testSession");
+        SandboxSession sandbox = sandboxBackend.open("testUser", "testSession", SandboxType.BASE);
 
         ReactAgent baseSandboxToolAgent = ReactAgent.builder()
                 .name("tool_test_agent")
@@ -121,7 +117,7 @@ class AgentToolTest {
 
     @Test
     public void testBrowserSandboxTools() throws Exception{
-        BrowserSandbox sandbox = new BrowserSandbox(sandboxService, "testUser", "testSession");
+        SandboxSession sandbox = sandboxBackend.open("testUser", "testSession", SandboxType.BROWSER);
 
         ReactAgent browserSandboxToolAgent = ReactAgent.builder()
                 .name("tool_test_agent")
@@ -155,7 +151,7 @@ class AgentToolTest {
 
     @Test
     public void testFsSandboxTools() throws Exception{
-        FilesystemSandbox sandbox = new FilesystemSandbox(sandboxService, "testUser", "testSession");
+        SandboxSession sandbox = sandboxBackend.open("testUser", "testSession", SandboxType.FILESYSTEM);
 
         ReactAgent fsSandboxToolAgent = ReactAgent.builder()
                 .name("tool_test_agent")

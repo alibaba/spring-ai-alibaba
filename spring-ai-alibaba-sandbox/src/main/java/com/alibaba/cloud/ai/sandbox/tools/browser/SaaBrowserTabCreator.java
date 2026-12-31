@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.TabNewTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserTabCreator extends BaseSandboxAwareTool<TabNewTool, SaaBrowserTabCreator.TabNewToolRequest, SaaBrowserTabCreator.TabNewToolResponse> {
+public class SaaBrowserTabCreator extends BaseSandboxAwareTool<SaaBrowserTabCreator.TabNewToolRequest, SaaBrowserTabCreator.TabNewToolResponse> {
     public SaaBrowserTabCreator() {
-        super(new TabNewTool());
+        super(SandboxToolDefinitions.BROWSER_TAB_NEW);
     }
 
     @Override
     public TabNewToolResponse apply(TabNewToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_tab_new(request.url);
+        String result = call(arguments("url", request.url));
         return new TabNewToolResponse(new Response(result, "Browser tab_new completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaBrowserTabCreator extends BaseSandboxAwareTool<TabNewTool, SaaBr
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(TabNewToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(TabNewToolRequest.class);
     }
 }

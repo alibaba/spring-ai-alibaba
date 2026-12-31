@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.GetFileInfoTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsFileInfoRetriever extends BaseSandboxAwareTool<GetFileInfoTool, SaaFsFileInfoRetriever.GetFileInfoToolRequest, SaaFsFileInfoRetriever.GetFileInfoToolResponse> {
+public class SaaFsFileInfoRetriever extends BaseSandboxAwareTool<SaaFsFileInfoRetriever.GetFileInfoToolRequest, SaaFsFileInfoRetriever.GetFileInfoToolResponse> {
     public SaaFsFileInfoRetriever() {
-        super(new GetFileInfoTool());
+        super(SandboxToolDefinitions.FS_GET_FILE_INFO);
     }
 
     @Override
     public GetFileInfoToolResponse apply(GetFileInfoToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_get_file_info(request.path);
+        String result = call(arguments("path", request.path));
         return new GetFileInfoToolResponse(new Response(result, "Filesystem get_file_info completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsFileInfoRetriever extends BaseSandboxAwareTool<GetFileInfoTool
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(GetFileInfoToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(GetFileInfoToolRequest.class);
     }
 }

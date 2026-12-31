@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.ResizeTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserWindowResizer extends BaseSandboxAwareTool<ResizeTool, SaaBrowserWindowResizer.ResizeToolRequest, SaaBrowserWindowResizer.ResizeToolResponse> {
+public class SaaBrowserWindowResizer extends BaseSandboxAwareTool<SaaBrowserWindowResizer.ResizeToolRequest, SaaBrowserWindowResizer.ResizeToolResponse> {
     public SaaBrowserWindowResizer() {
-        super(new ResizeTool());
+        super(SandboxToolDefinitions.BROWSER_RESIZE);
     }
 
     @Override
     public ResizeToolResponse apply(ResizeToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_resize(request.width, request.height);
+        String result = call(arguments("width", request.width, "height", request.height));
         return new ResizeToolResponse(new Response(result, "Browser resize completed"));
     }
 
@@ -76,23 +74,6 @@ public class SaaBrowserWindowResizer extends BaseSandboxAwareTool<ResizeTool, Sa
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ResizeToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ResizeToolRequest.class);
     }
 }

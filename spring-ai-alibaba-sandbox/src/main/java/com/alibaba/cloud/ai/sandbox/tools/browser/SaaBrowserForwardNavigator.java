@@ -17,22 +17,20 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.NavigateForwardTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserForwardNavigator extends BaseSandboxAwareTool<NavigateForwardTool, SaaBrowserForwardNavigator.NavigateForwardToolRequest, SaaBrowserForwardNavigator.NavigateForwardToolResponse> {
+public class SaaBrowserForwardNavigator extends BaseSandboxAwareTool<SaaBrowserForwardNavigator.NavigateForwardToolRequest, SaaBrowserForwardNavigator.NavigateForwardToolResponse> {
     public SaaBrowserForwardNavigator() {
-        super(new NavigateForwardTool());
+        super(SandboxToolDefinitions.BROWSER_NAVIGATE_FORWARD);
     }
 
     @Override
     public NavigateForwardToolResponse apply(NavigateForwardToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_navigate_forward();
+        String result = call(arguments());
         return new NavigateForwardToolResponse(new Response(result, "Browser navigate forward completed"));
     }
 
@@ -66,23 +64,6 @@ public class SaaBrowserForwardNavigator extends BaseSandboxAwareTool<NavigateFor
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(NavigateForwardToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(NavigateForwardToolRequest.class);
     }
 }

@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.DirectoryTreeTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsTreeBuilder extends BaseSandboxAwareTool<DirectoryTreeTool, SaaFsTreeBuilder.DirectoryTreeToolRequest, SaaFsTreeBuilder.DirectoryTreeToolResponse> {
+public class SaaFsTreeBuilder extends BaseSandboxAwareTool<SaaFsTreeBuilder.DirectoryTreeToolRequest, SaaFsTreeBuilder.DirectoryTreeToolResponse> {
     public SaaFsTreeBuilder() {
-        super(new DirectoryTreeTool());
+        super(SandboxToolDefinitions.FS_DIRECTORY_TREE);
     }
 
     @Override
     public DirectoryTreeToolResponse apply(DirectoryTreeToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_directory_tree(request.path);
+        String result = call(arguments("path", request.path));
         return new DirectoryTreeToolResponse(new Response(result, "Filesystem directory_tree completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsTreeBuilder extends BaseSandboxAwareTool<DirectoryTreeTool, Sa
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(DirectoryTreeToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(DirectoryTreeToolRequest.class);
     }
 }

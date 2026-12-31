@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.MoveFileTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsFileMover extends BaseSandboxAwareTool<MoveFileTool, SaaFsFileMover.MoveFileToolRequest, SaaFsFileMover.MoveFileToolResponse> {
+public class SaaFsFileMover extends BaseSandboxAwareTool<SaaFsFileMover.MoveFileToolRequest, SaaFsFileMover.MoveFileToolResponse> {
 	public SaaFsFileMover() {
-		super(new MoveFileTool());
+		super(SandboxToolDefinitions.FS_MOVE_FILE);
 	}
 
 	@Override
 	public MoveFileToolResponse apply(MoveFileToolRequest request, ToolContext toolContext) {
-		String result = sandboxTool.fs_move_file(request.source, request.destination);
+		String result = call(arguments("source", request.source, "destination", request.destination));
 		return new MoveFileToolResponse(new Response(result, "Filesystem move_file completed"));
 	}
 
@@ -78,23 +76,6 @@ public class SaaFsFileMover extends BaseSandboxAwareTool<MoveFileTool, SaaFsFile
 	}
 
 	public RuntimeFunctionToolCallback<?, ?> buildTool() {
-		ObjectMapper mapper = new ObjectMapper();
-		String inputSchema = "";
-		try {
-			inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-		} catch (Exception e) {
-			logger.error("Error generating input schema: {}", e.getMessage());
-		}
-
-		return RuntimeFunctionToolCallback
-				.builder(
-						sandboxTool.getName(),
-						this
-				).description(sandboxTool.getDescription())
-				.inputSchema(
-						inputSchema
-				).inputType(MoveFileToolRequest.class)
-				.toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-				.build();
-	}
+        return buildTool(MoveFileToolRequest.class);
+    }
 }

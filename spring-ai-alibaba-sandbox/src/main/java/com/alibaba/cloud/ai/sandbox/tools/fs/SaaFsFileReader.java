@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.ReadFileTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsFileReader extends BaseSandboxAwareTool<ReadFileTool, SaaFsFileReader.ReadFileToolRequest, SaaFsFileReader.ReadFileToolResponse> {
+public class SaaFsFileReader extends BaseSandboxAwareTool<SaaFsFileReader.ReadFileToolRequest, SaaFsFileReader.ReadFileToolResponse> {
     public SaaFsFileReader() {
-        super(new ReadFileTool());
+        super(SandboxToolDefinitions.FS_READ_FILE);
     }
 
     @Override
     public ReadFileToolResponse apply(ReadFileToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_read_file(request.path);
+        String result = call(arguments("path", request.path));
         return new ReadFileToolResponse(new Response(result, "Filesystem read_file completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsFileReader extends BaseSandboxAwareTool<ReadFileTool, SaaFsFil
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ReadFileToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ReadFileToolRequest.class);
     }
 }

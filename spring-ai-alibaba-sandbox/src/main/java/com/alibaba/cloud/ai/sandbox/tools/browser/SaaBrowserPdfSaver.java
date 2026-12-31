@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.PdfSaveTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserPdfSaver extends BaseSandboxAwareTool<PdfSaveTool, SaaBrowserPdfSaver.PdfSaveToolRequest, SaaBrowserPdfSaver.PdfSaveToolResponse> {
+public class SaaBrowserPdfSaver extends BaseSandboxAwareTool<SaaBrowserPdfSaver.PdfSaveToolRequest, SaaBrowserPdfSaver.PdfSaveToolResponse> {
     public SaaBrowserPdfSaver() {
-        super(new PdfSaveTool());
+        super(SandboxToolDefinitions.BROWSER_PDF_SAVE);
     }
 
     @Override
     public PdfSaveToolResponse apply(PdfSaveToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_pdf_save(request.filename);
+        String result = call(arguments("filename", request.filename));
         return new PdfSaveToolResponse(new Response(result, "Browser PDF save completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaBrowserPdfSaver extends BaseSandboxAwareTool<PdfSaveTool, SaaBro
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(PdfSaveToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(PdfSaveToolRequest.class);
     }
 }

@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.ReadMultipleFilesTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsMultiFileReader extends BaseSandboxAwareTool<ReadMultipleFilesTool, SaaFsMultiFileReader.ReadMultipleFilesToolRequest, SaaFsMultiFileReader.ReadMultipleFilesToolResponse> {
+public class SaaFsMultiFileReader extends BaseSandboxAwareTool<SaaFsMultiFileReader.ReadMultipleFilesToolRequest, SaaFsMultiFileReader.ReadMultipleFilesToolResponse> {
     public SaaFsMultiFileReader() {
-        super(new ReadMultipleFilesTool());
+        super(SandboxToolDefinitions.FS_READ_MULTIPLE_FILES);
     }
 
     @Override
     public ReadMultipleFilesToolResponse apply(ReadMultipleFilesToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_read_multiple_files(request.paths);
+        String result = call(arguments("paths", (Object) request.paths));
         return new ReadMultipleFilesToolResponse(new Response(result, "Filesystem read_multiple_files completed"));
     }
 
@@ -74,23 +72,6 @@ public class SaaFsMultiFileReader extends BaseSandboxAwareTool<ReadMultipleFiles
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ReadMultipleFilesToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ReadMultipleFilesToolRequest.class);
     }
 }

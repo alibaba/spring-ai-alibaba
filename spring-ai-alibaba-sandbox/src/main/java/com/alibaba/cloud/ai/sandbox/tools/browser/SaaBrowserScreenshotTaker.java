@@ -17,22 +17,20 @@
 package com.alibaba.cloud.ai.sandbox.tools.browser;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.browser.TakeScreenshotTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaBrowserScreenshotTaker extends BaseSandboxAwareTool<TakeScreenshotTool, SaaBrowserScreenshotTaker.TakeScreenshotToolRequest, SaaBrowserScreenshotTaker.TakeScreenshotToolResponse> {
+public class SaaBrowserScreenshotTaker extends BaseSandboxAwareTool<SaaBrowserScreenshotTaker.TakeScreenshotToolRequest, SaaBrowserScreenshotTaker.TakeScreenshotToolResponse> {
     public SaaBrowserScreenshotTaker() {
-        super(new TakeScreenshotTool());
+        super(SandboxToolDefinitions.BROWSER_TAKE_SCREENSHOT);
     }
 
     @Override
     public TakeScreenshotToolResponse apply(TakeScreenshotToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.browser_take_screenshot(request.raw, request.filename, request.element, request.ref);
+        String result = call(arguments("raw", request.raw, "filename", request.filename, "element", request.element, "ref", request.ref));
         return new TakeScreenshotToolResponse(new Response(result, "Browser take_screenshot completed"));
     }
 
@@ -83,23 +81,6 @@ public class SaaBrowserScreenshotTaker extends BaseSandboxAwareTool<TakeScreensh
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(TakeScreenshotToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(TakeScreenshotToolRequest.class);
     }
 }

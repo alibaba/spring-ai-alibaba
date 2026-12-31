@@ -17,25 +17,23 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.EditFileTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
 import java.util.Map;
 
-public class SaaFsFileEditor extends BaseSandboxAwareTool<EditFileTool, SaaFsFileEditor.EditFileToolRequest, SaaFsFileEditor.EditFileToolResponse> {
+public class SaaFsFileEditor extends BaseSandboxAwareTool<SaaFsFileEditor.EditFileToolRequest, SaaFsFileEditor.EditFileToolResponse> {
     public SaaFsFileEditor() {
-        super(new EditFileTool());
+        super(SandboxToolDefinitions.FS_EDIT_FILE);
     }
 
     @Override
     public EditFileToolResponse apply(EditFileToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_edit_file(request.path, request.edits);
+        String result = call(arguments("path", request.path, "edits", (Object) request.edits, "dryRun", false));
         return new EditFileToolResponse(new Response(result, "Filesystem edit_file completed"));
     }
 
@@ -80,23 +78,6 @@ public class SaaFsFileEditor extends BaseSandboxAwareTool<EditFileTool, SaaFsFil
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(EditFileToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(EditFileToolRequest.class);
     }
 }

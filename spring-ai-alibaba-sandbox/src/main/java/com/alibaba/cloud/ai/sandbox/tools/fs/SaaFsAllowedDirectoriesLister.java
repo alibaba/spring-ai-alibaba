@@ -17,23 +17,21 @@
 package com.alibaba.cloud.ai.sandbox.tools.fs;
 
 import com.alibaba.cloud.ai.sandbox.BaseSandboxAwareTool;
+import com.alibaba.cloud.ai.sandbox.spi.SandboxToolDefinitions;
 import com.alibaba.cloud.ai.sandbox.RuntimeFunctionToolCallback;
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agentscope.runtime.sandbox.tools.fs.ListAllowedDirectoriesTool;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.tool.metadata.ToolMetadata;
 
-public class SaaFsAllowedDirectoriesLister extends BaseSandboxAwareTool<ListAllowedDirectoriesTool, SaaFsAllowedDirectoriesLister.ListAllowedDirectoriesToolRequest, SaaFsAllowedDirectoriesLister.ListAllowedDirectoriesToolResponse> {
+public class SaaFsAllowedDirectoriesLister extends BaseSandboxAwareTool<SaaFsAllowedDirectoriesLister.ListAllowedDirectoriesToolRequest, SaaFsAllowedDirectoriesLister.ListAllowedDirectoriesToolResponse> {
     public SaaFsAllowedDirectoriesLister() {
-        super(new ListAllowedDirectoriesTool());
+        super(SandboxToolDefinitions.FS_LIST_ALLOWED_DIRECTORIES);
     }
 
     @Override
     public ListAllowedDirectoriesToolResponse apply(ListAllowedDirectoriesToolRequest request, ToolContext toolContext) {
-        String result = sandboxTool.fs_list_allowed_directories();
+        String result = call(arguments());
         return new ListAllowedDirectoriesToolResponse(new Response(result, "Filesystem list_allowed_directories completed"));
     }
 
@@ -69,23 +67,6 @@ public class SaaFsAllowedDirectoriesLister extends BaseSandboxAwareTool<ListAllo
     }
 
     public RuntimeFunctionToolCallback<?, ?> buildTool() {
-        ObjectMapper mapper = new ObjectMapper();
-        String inputSchema = "";
-        try {
-            inputSchema = mapper.writeValueAsString(sandboxTool.getSchema());
-        } catch (Exception e) {
-            logger.error("Error generating input schema: {}", e.getMessage());
-        }
-
-        return RuntimeFunctionToolCallback
-                .builder(
-                        sandboxTool.getName(),
-                        this
-                ).description(sandboxTool.getDescription())
-                .inputSchema(
-                        inputSchema
-                ).inputType(ListAllowedDirectoriesToolRequest.class)
-                .toolMetadata(ToolMetadata.builder().returnDirect(false).build())
-                .build();
+        return buildTool(ListAllowedDirectoriesToolRequest.class);
     }
 }
