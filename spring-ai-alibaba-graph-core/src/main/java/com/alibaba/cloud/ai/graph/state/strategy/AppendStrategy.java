@@ -57,6 +57,12 @@ public class AppendStrategy implements KeyStrategy {
 			oldValue = oldValueOptional.orElse(null);
 		}
 
+		boolean oldValueIsScalar = oldValue != null && !(oldValue instanceof Collection<?>)
+				&& !oldValue.getClass().isArray();
+		if (oldValueIsScalar) {
+			oldValue = new ArrayList<>(List.of(oldValue));
+		}
+
 		boolean oldValueIsList = oldValue instanceof List<?>;
 
 		if (newValue instanceof AppenderChannel.RemoveIdentifier<?>) {
@@ -77,6 +83,10 @@ public class AppendStrategy implements KeyStrategy {
 		}
 		else if (newValue instanceof Collection) {
 			list = new ArrayList<>((Collection<?>) newValue);
+		}
+		else if (oldValueIsScalar) {
+			// Merge two scalars through the batch path to honor the duplicate policy.
+			list = List.of(newValue);
 		}
 
 		if (oldValueIsList) {
