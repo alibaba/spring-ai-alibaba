@@ -57,6 +57,7 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const { currentThreadId, createThread, isNewlyCreatedThread, appName, userId, mode, selectedGraph } = useThreads();
+  const firstSendThreadId = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const loadThreadMessages = async (threadId: string, isCancelled: () => boolean) => {
@@ -118,12 +119,22 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
   useEffect(() => {
     let cancelled = false;
     if (currentThreadId && appName) {
-      loadThreadMessages(currentThreadId, () => cancelled);
+      // Auto-creation can select the thread before or after createThread resolves.
+      // Don't let an empty initial snapshot replace the first exchange in either case.
+      const isFirstSend = () => firstSendThreadId.current === currentThreadId;
+      if (!isFirstSend()) {
+        loadThreadMessages(currentThreadId, () => cancelled || isFirstSend());
+      }
     } else if (!currentThreadId) {
       setMessages([]);
       setIsLoadingMessages(false);
     }
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (firstSendThreadId.current === currentThreadId) {
+        firstSendThreadId.current = null;
+      }
+    };
   }, [currentThreadId, appName, mode, selectedGraph, userId]);
 
   const sendMessage = useCallback(
@@ -150,6 +161,8 @@ export const StreamProvider: React.FC<StreamProviderProps> = ({ children }) => {
           return;
         }
         activeThreadId = newThread.thread_id;
+        firstSendThreadId.current = activeThreadId;
+        setIsLoadingMessages(false);
       }
 
       // Add user message immediately - create proper UIMessage structure
