@@ -170,7 +170,7 @@ public class UnmodifiableDeque<T> implements Deque<T> {
 
 	@Override
 	public Iterator<T> iterator() {
-		return deque.iterator();
+		return readOnlyIterator(deque.iterator());
 	}
 
 	@Override
@@ -185,7 +185,24 @@ public class UnmodifiableDeque<T> implements Deque<T> {
 
 	@Override
 	public Iterator<T> descendingIterator() {
-		return deque.descendingIterator();
+		return readOnlyIterator(deque.descendingIterator());
+	}
+
+	// Iterator.remove also backs Collection.removeIf when an element matches.
+	private Iterator<T> readOnlyIterator(Iterator<T> delegate) {
+		return new Iterator<>() {
+
+			@Override
+			public boolean hasNext() {
+				return delegate.hasNext();
+			}
+
+			@Override
+			public T next() {
+				return delegate.next();
+			}
+
+		};
 	}
 
 	@Override
