@@ -18,6 +18,8 @@ package com.alibaba.cloud.ai.graph;
 import com.alibaba.cloud.ai.graph.internal.edge.EdgeCondition;
 import com.alibaba.cloud.ai.graph.internal.node.Node;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -223,7 +225,9 @@ public abstract class DiagramGenerator {
 
 		appendHeader(ctx);
 
+		var nodeIds = new HashSet<String>();
 		for (var n : nodes.elements) {
+			nodeIds.add(n.id());
 
 			if (n instanceof SubGraphNode subGraphNode) {
 
@@ -242,18 +246,23 @@ public abstract class DiagramGenerator {
 			}
 		}
 
-		final int[] conditionalEdgeCount = { 0 };
-
-		edges.elements.stream()
-			.filter(e -> !Objects.equals(e.sourceId(), START))
-			.filter(e -> !e.isParallel())
-			.forEach(e -> {
-				if (e.target().value() != null) {
-					conditionalEdgeCount[0] += 1;
-					commentLine(ctx, !ctx.printConditionalEdge());
-					declareConditionalEdge(ctx, conditionalEdgeCount[0]);
-				}
-			});
+		// Synthetic decisions share the diagram's identifier space with user nodes.
+		var conditionNames = new HashMap<String, String>();
+		int ordinal = 0;
+		for (var edge : edges.elements) {
+			if (Objects.equals(edge.sourceId(), START) || edge.isParallel() || edge.target().value() == null) {
+				continue;
+			}
+			String conditionName;
+			do {
+				ordinal++;
+				conditionName = format("condition%d", ordinal);
+			}
+			while (nodeIds.contains(conditionName));
+			conditionNames.put(edge.sourceId(), conditionName);
+			commentLine(ctx, !ctx.printConditionalEdge());
+			declareConditionalEdge(ctx, ordinal);
+		}
 
 		var edgeStart = edges.elements.stream()
 			.filter(e -> Objects.equals(e.sourceId(), START))
@@ -269,12 +278,15 @@ public abstract class DiagramGenerator {
 		}
 		else if (edgeStart.target().value() != null) {
 			String conditionName = "startcondition";
+			int suffix = 0;
+			while (nodeIds.contains(conditionName)) {
+				suffix++;
+				conditionName = "startcondition" + suffix;
+			}
 			commentLine(ctx, !ctx.printConditionalEdge());
 			declareConditionalStart(ctx, conditionName);
 			edgeCondition(ctx, edgeStart.target().value(), START, conditionName);
 		}
-
-		conditionalEdgeCount[0] = 0; // reset
 
 		edges.elements.stream().filter(e -> !Objects.equals(e.sourceId(), START)).forEach(v -> {
 
@@ -287,10 +299,7 @@ public abstract class DiagramGenerator {
 				call(ctx, v.sourceId(), v.target().id(), CallStyle.DEFAULT);
 			}
 			else if (v.target().value() != null) {
-				conditionalEdgeCount[0] += 1;
-				String conditionName = format("condition%d", conditionalEdgeCount[0]);
-
-				edgeCondition(ctx, v.targets().get(0).value(), v.sourceId(), conditionName);
+				edgeCondition(ctx, v.target().value(), v.sourceId(), conditionNames.get(v.sourceId()));
 			}
 		});
 
