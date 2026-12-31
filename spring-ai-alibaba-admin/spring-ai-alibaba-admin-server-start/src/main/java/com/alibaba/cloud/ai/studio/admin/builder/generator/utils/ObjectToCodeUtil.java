@@ -38,6 +38,13 @@ public final class ObjectToCodeUtil {
 	}
 
 	private static String mapToCode(Map<?, ?> map) {
+		if (map.size() > 10) {
+			String entries = map.entrySet()
+				.stream()
+				.map(e -> "Map.entry(" + toCode(e.getKey()) + ", " + toCode(e.getValue()) + ")")
+				.collect(Collectors.joining(", "));
+			return "Map.ofEntries(" + entries + ")";
+		}
 		String elements = map.entrySet()
 			.stream()
 			.flatMap(e -> Stream.of(e.getKey(), e.getValue()))
