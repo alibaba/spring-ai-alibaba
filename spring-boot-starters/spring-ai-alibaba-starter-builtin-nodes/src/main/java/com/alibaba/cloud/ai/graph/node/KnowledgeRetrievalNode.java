@@ -36,14 +36,15 @@ import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 public class KnowledgeRetrievalNode implements NodeAction {
 
@@ -186,12 +187,18 @@ public class KnowledgeRetrievalNode implements NodeAction {
 				if (Objects.nonNull(query) && StringUtils.hasText(query.text())) {
 					RerankRequest rerankRequest = new RerankRequest(query.text(), documents, rerankOptions);
 					RerankResponse rerankResp = rerankModel.call(rerankRequest);
-					Map<String, Document> docMap = documents.stream()
-						.collect(Collectors.toMap(Document::getId, Function.identity()));
+					// DashScope returns input instances by index. Copies can only be
+					// matched by ID when that ID identifies a single input.
+					Set<Document> originals = Collections.newSetFromMap(new IdentityHashMap<>());
+					Map<String, Document> uniqueById = new HashMap<>();
+					for (Document document : documents) {
+						originals.add(document);
+						String id = document.getId();
+						uniqueById.put(id, uniqueById.containsKey(id) ? null : document);
+					}
 					rerankResp.getResults().forEach(res -> {
-						Document outputDocs = res.getOutput();
-
-						Document doc = docMap.get(outputDocs.getId());
+						Document output = res.getOutput();
+						Document doc = originals.contains(output) ? output : uniqueById.get(output.getId());
 						if (doc != null) {
 							reorderDocs.add(doc);
 						}
