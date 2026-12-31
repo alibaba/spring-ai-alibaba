@@ -62,7 +62,7 @@ public class CompileConfig {
 	private Store store;
 
 	private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
-	private Deque<GraphLifecycleListener> lifecycleListeners = new LinkedBlockingDeque<>(25);
+	private final Deque<GraphLifecycleListener> lifecycleListeners = new LinkedBlockingDeque<>(25);
 
 	// private BaseCheckpointSaver checkpointSaver; // replaced with SaverConfig
 	private Set<String> interruptsBefore = Set.of();
@@ -473,7 +473,7 @@ public class CompileConfig {
 		this.checkpointDeltaReaders = config.checkpointDeltaReaders;
 		this.nodePolicies = config.nodePolicies;
 		this.recursionLimit = config.recursionLimit;
-		this.lifecycleListeners = config.lifecycleListeners;
+		this.lifecycleListeners.addAll(config.lifecycleListeners);
 		this.observationRegistry = config.observationRegistry;
 		this.interruptBeforeEdge = config.interruptBeforeEdge;
 		this.store = config.store;
