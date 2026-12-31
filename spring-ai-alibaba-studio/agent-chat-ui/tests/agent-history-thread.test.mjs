@@ -17,6 +17,8 @@ for (const scenario of [
   "cleared selection",
   "returned to A",
   "current failure",
+  "first send",
+  "first send after selection",
 ]) {
   test(
     `Agent Studio history request lifecycle: ${scenario}`,
@@ -30,12 +32,13 @@ for (const scenario of [
             resolveDir: process.cwd(),
             contents: `
               import React, { act } from "react";
+              import { flushSync } from "react-dom";
               import { createRoot } from "react-dom/client";
               import { StreamProvider, useStream } from "./src/providers/Stream";
               globalThis.IS_REACT_ACT_ENVIRONMENT = true;
               const scenario = ${JSON.stringify(scenario)};
               let context;
-              let thread = "A";
+              let thread = scenario.startsWith("first send") ? null : "A";
               const requests = new Map();
               const errors = [];
               const root = createRoot(document.getElementById("fixture"));
@@ -44,7 +47,16 @@ for (const scenario of [
               globalThis.agentThread = () => ({
                 currentThreadId: thread, appName: "agent", userId: "user",
                 mode: "agent", selectedGraph: "",
-                isNewlyCreatedThread: () => false,
+                isNewlyCreatedThread: id => id === "new",
+                createThread: async () => {
+                  thread = "new";
+                  if (scenario === "first send after selection") {
+                    flushSync(() => root.render(render()));
+                  } else {
+                    root.render(render());
+                  }
+                  return { thread_id: thread };
+                },
               });
               globalThis.sessionHistory = (_, __, id) =>
                 new Promise((resolve, reject) => requests.set(id, { resolve, reject }));
@@ -56,9 +68,21 @@ for (const scenario of [
               const contents = () => context.messages.map(m => m.message.content).join(",");
               try {
                 await act(async () => root.render(render()));
-                check(requests.has("A"), "A history was not requested");
+                if (thread === "A") check(requests.has("A"), "A history was not requested");
                 const oldA = requests.get("A");
-                if (scenario === "current failure") {
+                if (scenario.startsWith("first send")) {
+                  await act(async () => context.sendMessage("hello"));
+                  check(contents() === "hello,reply", "first exchange was not displayed");
+                  await act(async () => requests.get("new")?.resolve({ values: { messages: [] } }));
+                  check(contents() === "hello,reply", "empty history erased the first exchange");
+                  await act(async () => { thread = null; root.render(render()); });
+                  requests.delete("new");
+                  await act(async () => { thread = "new"; root.render(render()); });
+                  check(requests.has("new"), "reopening the thread did not load history");
+                  await act(async () => requests.get("new").resolve(history("saved")));
+                  check(contents() === "saved", "saved history was not displayed on return");
+                  document.body.dataset.result = "pass";
+                } else if (scenario === "current failure") {
                   await act(async () => oldA.reject(new Error("A failed")));
                   check(contents() === "" && errors.length === 1,
                     "a current history request failure was not reported");
@@ -110,11 +134,11 @@ for (const scenario of [
                   ({ path }) => ({
                     contents: {
                       "@/lib/spring-ai-api":
-                        "export const createApiClient = () => ({ getSession: globalThis.sessionHistory });",
+                        "export const createApiClient = () => ({ getSession: globalThis.sessionHistory, async *runAgentStream() { yield { chunk: 'reply' }; } });",
                       "./Thread":
                         "export const useThreads = () => globalThis.agentThread();",
                       sonner:
-                        "export const toast = { error: (...args) => globalThis.historyError(...args) };",
+                        "export const toast = { info() {}, error: (...args) => globalThis.historyError(...args) };",
                     }[path],
                   }),
                 );
