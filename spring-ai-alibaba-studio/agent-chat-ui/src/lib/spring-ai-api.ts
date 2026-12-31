@@ -356,7 +356,7 @@ class SpringAIApiClient {
   // 获取会话列表
   async listSessions(appName: string, userId: string): Promise<Session[]> {
     const response = await fetch(
-      `${this.baseUrl}/apps/${appName}/users/${userId}/threads`
+      `${this.baseUrl}/apps/${encodeURIComponent(appName)}/users/${userId}/threads`,
     );
     if (!response.ok) {
       throw new Error(`Failed to fetch sessions: ${response.statusText}`);
@@ -367,7 +367,7 @@ class SpringAIApiClient {
   // 获取单个会话
   async getSession(appName: string, userId: string, sessionId: string): Promise<Session> {
     const response = await fetch(
-      `${this.baseUrl}/apps/${appName}/users/${userId}/threads/${sessionId}`
+      `${this.baseUrl}/apps/${encodeURIComponent(appName)}/users/${userId}/threads/${sessionId}`,
     );
     if (!response.ok) {
       throw new Error(`Failed to fetch session: ${response.statusText}`);
@@ -382,7 +382,7 @@ class SpringAIApiClient {
     initialState?: Record<string, any>
   ): Promise<Session> {
     const response = await fetch(
-      `${this.baseUrl}/apps/${appName}/users/${userId}/threads`,
+      `${this.baseUrl}/apps/${encodeURIComponent(appName)}/users/${userId}/threads`,
       {
         method: 'POST',
         headers: {
@@ -405,7 +405,7 @@ class SpringAIApiClient {
     initialState?: Record<string, any>
   ): Promise<Session> {
     const response = await fetch(
-      `${this.baseUrl}/apps/${appName}/users/${userId}/threads/${sessionId}`,
+      `${this.baseUrl}/apps/${encodeURIComponent(appName)}/users/${userId}/threads/${sessionId}`,
       {
         method: 'POST',
         headers: {
@@ -427,7 +427,7 @@ class SpringAIApiClient {
     sessionId: string
   ): Promise<void> {
     const response = await fetch(
-      `${this.baseUrl}/apps/${appName}/users/${userId}/threads/${sessionId}`,
+      `${this.baseUrl}/apps/${encodeURIComponent(appName)}/users/${userId}/threads/${sessionId}`,
       {
         method: 'DELETE',
       }
