@@ -115,6 +115,47 @@ class KnowledgeRetrievalNodeContractTest {
 	}
 
 	@Test
+	void rerankingKeepsOnlyTheSelectedSourceWhenDocumentIdsCollide() throws Exception {
+		var first = Document.builder().id("42").text("Old policy").metadata("source", "archive").build();
+		var second = Document.builder().id("42").text("Current policy").metadata("source", "manual").build();
+		var model = mock(RerankModel.class);
+		when(model.call(any(RerankRequest.class))).thenAnswer(invocation -> {
+			RerankRequest request = invocation.getArgument(0);
+			return new RerankResponse(List.of(rankedDocument(request.getInstructions().get(1), 0.9)));
+		});
+		var node = KnowledgeRetrievalNode.builder()
+			.userPrompt("Returns")
+			.documentRetriever(query -> List.of(first, second))
+			.enableRanker(true)
+			.rerankModel(model)
+			.rerankOptions(DashScopeRerankOptions.builder().topN(1).build())
+			.build();
+
+		var state = node.apply(new OverAllState());
+		assertThat((List<?>) state.get("output")).singleElement().isSameAs(second);
+		assertThat((String) state.get("user_prompt")).contains("Current policy", "manual")
+			.doesNotContain("Old policy", "archive");
+	}
+
+	@Test
+	void rerankingResolvesCopiesOnlyByUnambiguousIdAndKeepsModelOrder() {
+		var first = Document.builder().id("42").text("Old policy").build();
+		var second = Document.builder().id("42").text("Current policy").build();
+		var appendix = Document.builder().id("43").text("Appendix").build();
+		var copy = first.mutate().build();
+		var model = mock(RerankModel.class);
+		when(model.call(any(RerankRequest.class)))
+			.thenReturn(new RerankResponse(List.of(rankedDocument(copy, 0.9), rankedDocument("43", 0.8),
+					rankedDocument("unknown", 0.7), rankedDocument(second, 0.6), rankedDocument(first, 0.5))));
+		var ranker = new KnowledgeRetrievalNode.KnowledgeRetrievalDocumentRanker(model,
+				DashScopeRerankOptions.builder().build());
+
+		var ranked = ranker.process(new Query("Returns"), List.of(first, second, appendix));
+		assertThat(ranked).containsExactly(appendix, second, first);
+		assertThat(ranked.get(0)).isSameAs(appendix);
+	}
+
+	@Test
 	void rerankPostProcessorApplyPreservesEvidenceOnModelFailure() throws Exception {
 		var documents = List.of(new Document("Warranty"), new Document("Returns"));
 		var query = new Query("Returns");
@@ -171,8 +212,12 @@ class KnowledgeRetrievalNodeContractTest {
 	}
 
 	private static DocumentWithScore rankedDocument(String id, double score) {
+		return rankedDocument(Document.builder().id(id).text("Reranker output").build(), score);
+	}
+
+	private static DocumentWithScore rankedDocument(Document document, double score) {
 		var ranked = new DocumentWithScore();
-		ranked.setDocument(Document.builder().id(id).text("Reranker output").build());
+		ranked.setDocument(document);
 		ranked.setScore(score);
 		return ranked;
 	}
