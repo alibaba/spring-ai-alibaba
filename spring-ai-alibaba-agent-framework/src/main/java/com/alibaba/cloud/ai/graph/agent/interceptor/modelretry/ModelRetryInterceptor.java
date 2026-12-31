@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -309,7 +310,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 	 * Determine if the exception message indicates a retryable error.
 	 */
 	private boolean isRetryableExceptionMessage(String exceptionText) {
-		String lowerText = exceptionText.toLowerCase();
+		String lowerText = exceptionText.toLowerCase(Locale.ROOT);
 		return lowerText.contains("i/o error") ||
 				lowerText.contains("remote host terminated") ||
 				lowerText.contains("connection") ||
@@ -398,7 +399,7 @@ public class ModelRetryInterceptor extends ModelInterceptor {
 		private static boolean isRetryableException(Exception e) {
 			String message = e.getMessage();
 			if (message != null) {
-				String lowerMessage = message.toLowerCase();
+				String lowerMessage = message.toLowerCase(Locale.ROOT);
 
 				// Network-related exceptions
 				if (lowerMessage.contains("i/o error") ||

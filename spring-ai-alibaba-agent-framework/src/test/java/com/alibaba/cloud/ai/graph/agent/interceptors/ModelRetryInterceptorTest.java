@@ -23,6 +23,10 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -33,6 +37,7 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -90,6 +95,37 @@ class ModelRetryInterceptorTest {
 
 		assertEquals(2, attemptCount.get(), "应该调用两次（首次失败，第二次成功）");
 		assertEquals("Success on retry", ((AssistantMessage) response.getMessage()).getText());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	@ResourceLock(Resources.LOCALE)
+	void retriesIoErrorsWithTurkishDefaultLocale(boolean thrown) {
+		Locale previous = Locale.getDefault();
+		Locale previousDisplay = Locale.getDefault(Locale.Category.DISPLAY);
+		Locale previousFormat = Locale.getDefault(Locale.Category.FORMAT);
+		try {
+			Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+			var retry = ModelRetryInterceptor.builder().maxAttempts(2).initialDelay(0).build();
+			AtomicInteger attempts = new AtomicInteger();
+			ModelResponse response = retry.interceptModel(ModelRequest.builder().build(), request -> {
+				if (attempts.incrementAndGet() == 1) {
+					if (thrown) {
+						throw new RuntimeException("I/O error on POST request");
+					}
+					return ModelResponse.of(new AssistantMessage("Exception: I/O error on POST request"));
+				}
+				return ModelResponse.of(new AssistantMessage("Success"));
+			});
+
+			assertEquals(2, attempts.get());
+			assertEquals("Success", assertInstanceOf(AssistantMessage.class, response.getMessage()).getText());
+		}
+		finally {
+			Locale.setDefault(previous);
+			Locale.setDefault(Locale.Category.DISPLAY, previousDisplay);
+			Locale.setDefault(Locale.Category.FORMAT, previousFormat);
+		}
 	}
 
 	@Test
