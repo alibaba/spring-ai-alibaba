@@ -37,7 +37,7 @@ import org.slf4j.LoggerFactory;
 /**
  * FileSystem-based implementation of SkillRegistry.
  *
- * This implementation loads skills from the filesystem:
+ * By default, this implementation loads skills from two filesystem directories:
  * - User-level: ~/saa/skills/ (global skills)
  * - Project-level: current working directory/skills/ (project-specific skills, higher priority)
  *
@@ -135,17 +135,16 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 	private final SystemPromptTemplate systemPromptTemplate;
 
 	private FileSystemSkillRegistry(Builder builder) {
-		// Set default userSkillsDirectory to ~/saa/skills if not provided
 		if (builder.userSkillsDirectory == null || builder.userSkillsDirectory.isEmpty()) {
-			this.userSkillsDirectory = System.getProperty("user.home") + "/saa/skills";
+			this.userSkillsDirectory = builder.defaultsEnabled ? System.getProperty("user.home") + "/saa/skills" : null;
 		}
 		else {
 			this.userSkillsDirectory = builder.userSkillsDirectory;
 		}
 
-		// Set default projectSkillsDirectory to current working directory if not provided
 		if (builder.projectSkillsDirectory == null || builder.projectSkillsDirectory.isEmpty()) {
-			this.projectSkillsDirectory = Path.of("").toAbsolutePath().resolve("skills").toString();
+			this.projectSkillsDirectory = builder.defaultsEnabled
+					? Path.of("").toAbsolutePath().resolve("skills").toString() : null;
 		}
 		else {
 			this.projectSkillsDirectory = builder.projectSkillsDirectory;
@@ -213,7 +212,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 	 * Get the project skills directory path.
 	 * This is an implementation-specific method, not part of the SkillRegistry interface.
 	 *
-	 * @return the project skills directory path
+	 * @return the project skills directory path, or {@code null} if omitted with defaults disabled
 	 */
 	public String getProjectSkillsDirectory() {
 		return projectSkillsDirectory;
@@ -223,7 +222,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 	 * Get the user skills directory path.
 	 * This is an implementation-specific method, not part of the SkillRegistry interface.
 	 *
-	 * @return the user skills directory path
+	 * @return the user skills directory path, or {@code null} if omitted with defaults disabled
 	 */
 	public String getUserSkillsDirectory() {
 		return userSkillsDirectory;
@@ -298,6 +297,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 	 * <ul>
 	 *   <li><b>userSkillsDirectory</b>: defaults to <code>~/saa/skills</code> - global skills available across all projects</li>
 	 *   <li><b>projectSkillsDirectory</b>: defaults to <code>./skills</code> (current working directory) - project-specific skills</li>
+	 *   <li><b>defaultsEnabled</b>: defaults to <code>true</code> - use default paths for unspecified directories</li>
 	 *   <li><b>autoLoad</b>: defaults to <code>true</code> - automatically load skills during initialization</li>
 	 * </ul>
 	 *
@@ -326,12 +326,13 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 	public static class Builder {
 		private String userSkillsDirectory;
 		private String projectSkillsDirectory;
+		private boolean defaultsEnabled = true;
 		private boolean autoLoad = true;
 		private SystemPromptTemplate systemPromptTemplate;
 
 		/**
 		 * Sets the user skills directory path.
-		 * <p><b>Optional</b>: If not set, defaults to <code>~/saa/skills</code>
+		 * <p><b>Optional</b>: With defaults enabled, falls back to <code>~/saa/skills</code>
 		 *
 		 * @param directory the directory path for user-level skills
 		 * @return this builder
@@ -343,7 +344,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 
 		/**
 		 * Sets the user skills directory from a Spring Resource.
-		 * <p><b>Optional</b>: If not set, defaults to <code>~/saa/skills</code>
+		 * <p><b>Optional</b>: With defaults enabled, falls back to <code>~/saa/skills</code>
 		 * <p>The Resource will be converted to a file system path. If the resource cannot be
 		 * resolved to a file (e.g., it's inside a JAR), an IllegalArgumentException will be thrown.
 		 *
@@ -366,7 +367,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 
 		/**
 		 * Sets the project skills directory path.
-		 * <p><b>Optional</b>: If not set, defaults to <code>./skills</code>
+		 * <p><b>Optional</b>: With defaults enabled, falls back to <code>./skills</code>
 		 * (current working directory with "skills" subdirectory).
 		 *
 		 * @param directory the directory path for project-level skills
@@ -379,7 +380,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 
 		/**
 		 * Sets the project skills directory from a Spring Resource.
-		 * <p><b>Optional</b>: If not set, defaults to <code>./skills</code> (current working directory)
+		 * <p><b>Optional</b>: With defaults enabled, falls back to <code>./skills</code> (current working directory)
 		 * <p>The Resource will be converted to a file system path. If the resource cannot be
 		 * resolved to a file (e.g., it's inside a JAR), an IllegalArgumentException will be thrown.
 		 *
@@ -397,6 +398,24 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 			catch (IOException e) {
 				throw new IllegalArgumentException("Cannot convert resource to file system path: " + resource, e);
 			}
+			return this;
+		}
+
+		/**
+		 * Controls whether null or empty directory paths fall back to the user and project defaults.
+		 * Disable this to load only explicitly configured directories. With neither directory
+		 * configured, the registry remains empty even after a reload.
+		 *
+		 * <p>For example, to load only project skills:
+		 * <pre>{@code
+		 * FileSystemSkillRegistry.builder().defaultsEnabled(false).projectSkillsDirectory("./skills/purchase").build();
+		 * }</pre>
+		 *
+		 * @param defaultsEnabled whether to use default directories (default {@code true})
+		 * @return this builder
+		 */
+		public Builder defaultsEnabled(boolean defaultsEnabled) {
+			this.defaultsEnabled = defaultsEnabled;
 			return this;
 		}
 
@@ -452,7 +471,7 @@ public class FileSystemSkillRegistry extends AbstractSkillRegistry {
 
 		/**
 		 * Builds the FileSystemSkillRegistry instance with the configured parameters.
-		 * <p>All parameters are optional and will use default values if not set.
+		 * <p>Unspecified directories use their default paths unless disabled via {@link #defaultsEnabled(boolean)}.
 		 *
 		 * @return a new FileSystemSkillRegistry instance
 		 */
