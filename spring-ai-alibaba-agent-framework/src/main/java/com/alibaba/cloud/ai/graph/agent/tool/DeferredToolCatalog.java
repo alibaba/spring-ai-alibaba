@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import com.alibaba.cloud.ai.graph.GraphLifecycleListener;
 import com.alibaba.cloud.ai.graph.KeyStrategy;
@@ -44,6 +45,8 @@ import org.springframework.util.StringUtils;
 
 /**
  * Registers searchable descriptors and loads reusable callbacks on demand.
+ * An exact, case-sensitive tool name comes first in search results. Other matches
+ * follow in registration order.
  * Attach a catalog with {@code ReactAgent.builder().deferredTools(catalog)}. A successful
  * load exposes its tool definition to subsequent requests in the same execution.
  * Suppliers create callbacks that can be reused across executions.
@@ -147,16 +150,18 @@ public final class DeferredToolCatalog {
 	}
 
 	private List<Descriptor> search(String query) {
-		String text = Objects.toString(query, "").strip().toLowerCase(Locale.ROOT);
+		String name = Objects.toString(query, "").strip();
+		var exact = Stream.ofNullable(this.entries.get(name)).map(entry -> new Descriptor(name, entry.description()));
+		String text = name.toLowerCase(Locale.ROOT);
 		List<String> terms = text.isEmpty() ? List.of() : List.of(text.split("\\s+"));
-		return this.entries.entrySet().stream()
+		var matches = this.entries.entrySet().stream()
+			.filter(item -> !item.getKey().equals(name))
 			.filter(item -> {
 				String candidate = (item.getKey() + " " + item.getValue().description()).toLowerCase(Locale.ROOT);
 				return terms.stream().allMatch(candidate::contains);
 			})
-			.limit(this.maxResults)
-			.map(item -> new Descriptor(item.getKey(), item.getValue().description()))
-			.toList();
+			.map(item -> new Descriptor(item.getKey(), item.getValue().description()));
+		return Stream.concat(exact, matches).limit(this.maxResults).toList();
 	}
 
 	private Map<String, Object> load(String agentName, LoadRequest request, ToolContext context) {
