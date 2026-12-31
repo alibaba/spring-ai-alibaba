@@ -67,9 +67,11 @@ test('graph stream still ignores malformed JSON and completes normally', async (
   );
 });
 
-async function withOpenGraphStream(body, check) {
+async function withOpenStream(body, check, path = '/graph_run_sse') {
   let responseClosed;
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, path);
     responseClosed = once(response, 'close', {
       signal: AbortSignal.timeout(2000),
     }).then(
@@ -94,7 +96,7 @@ async function withOpenGraphStream(body, check) {
 }
 
 test('graph stream closes the HTTP response after a workflow error', async () => {
-  await withOpenGraphStream(
+  await withOpenStream(
     'event:error\ndata:{"error":true,"errorMessage":"node failed"}\n\n',
     async (client) => {
       const stream = client.runGraphStream('graph', 'user', 'thread', {
@@ -107,7 +109,7 @@ test('graph stream closes the HTTP response after a workflow error', async () =>
 });
 
 test('caller abort still rejects the pending read and closes the response', async () => {
-  await withOpenGraphStream(
+  await withOpenStream(
     `data:${JSON.stringify(runEvent)}\n\n`,
     async (client) => {
       const controller = new AbortController();
@@ -166,5 +168,91 @@ test('graph stream releases the reader without canceling at EOF', async (t) => {
   });
   assert.deepEqual(await stream.next(), { value: undefined, done: true });
   assert.equal(cancel.mock.callCount(), 0);
+  assert.equal(source.locked, false);
+});
+
+function runAgent(client, signal) {
+  return client.runAgentStream(
+    'agent',
+    'user',
+    'thread',
+    {
+      messageType: 'user',
+      content: 'hello',
+    },
+    signal,
+  );
+}
+
+function resumeAgent(client, signal) {
+  return client.resumeAgentStream('agent', 'user', 'thread', [], signal);
+}
+
+for (const [name, stream, path] of [
+  ['agent run', runAgent, '/run_sse'],
+  ['agent resume', resumeAgent, '/resume_sse'],
+]) {
+  test(`${name} yields preceding output and rejects a backend execution failure`, async (t) => {
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async () =>
+        new Response(
+          `data:${JSON.stringify(runEvent)}\n\nevent:error\ndata:{"error":true,"errorMessage":"agent failed"}\n\n`,
+        ),
+    );
+    const iterator = stream(new SpringAIApiClient('https://example.invalid'));
+    assert.deepEqual(await iterator.next(), { value: runEvent, done: false });
+    await assert.rejects(iterator.next(), { message: 'agent failed' });
+  });
+
+  test(`${name} rejects the serialization error and closes the HTTP response`, async () => {
+    await withOpenStream(
+      'data:{"error":"Failed to serialize response"}\n\n',
+      async (client) => {
+        await assert.rejects(stream(client).next(), {
+          message: 'Failed to serialize response',
+        });
+      },
+      path,
+    );
+  });
+
+  test(`${name} still skips malformed JSON and yields successful output`, async (t) => {
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async () =>
+        new Response(`data:not-json\n\ndata:${JSON.stringify(runEvent)}\n\n`),
+    );
+    assert.deepEqual(
+      await Array.fromAsync(
+        stream(new SpringAIApiClient('https://example.invalid')),
+      ),
+      [runEvent],
+    );
+  });
+}
+
+test('agent stream preserves the server error if reader cancellation fails', async (t) => {
+  const source = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode(
+          'data:{"error":true,"errorMessage":"agent failed"}\n\n',
+        ),
+      );
+    },
+    cancel() {
+      throw new Error('transport cancel failed');
+    },
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response(source));
+  await assert.rejects(
+    runAgent(new SpringAIApiClient('https://example.invalid')).next(),
+    {
+      message: 'agent failed',
+    },
+  );
   assert.equal(source.locked, false);
 });
