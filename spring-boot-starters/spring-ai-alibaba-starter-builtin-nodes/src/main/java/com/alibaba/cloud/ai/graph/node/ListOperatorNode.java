@@ -106,10 +106,12 @@ public class ListOperatorNode<T> implements NodeAction {
 					yield Arrays.asList((T[]) inputObject);
 				}
 			};
-			List<T> listElements = inputList.stream()
-				.filter(filterChain)
-				.sorted(comparatorChain)
-				.limit(limitNumber != null && limitNumber > 0 ? limitNumber : Long.MAX_VALUE)
+			var filtered = inputList.stream().filter(filterChain);
+			// Skip sorting so limit can stop after the first matching elements.
+			if (comparatorChain != null) {
+				filtered = filtered.sorted(comparatorChain);
+			}
+			List<T> listElements = filtered.limit(limitNumber != null && limitNumber > 0 ? limitNumber : Long.MAX_VALUE)
 				.toList();
 
 			Object output = switch (mode) {
@@ -199,7 +201,7 @@ public class ListOperatorNode<T> implements NodeAction {
 			// single Comparator, respectively.
 			return new ListOperatorNode<T>(mode, inputKey, outputKey,
 					filters.stream().reduce(Predicate::and).orElse(t -> true),
-					comparators.stream().reduce(Comparator::thenComparing).orElse((a, b) -> 0), limitNumber, type);
+					comparators.stream().reduce(Comparator::thenComparing).orElse(null), limitNumber, type);
 		}
 
 	}

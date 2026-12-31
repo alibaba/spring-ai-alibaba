@@ -24,6 +24,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -39,6 +41,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 public class ListOperatorNodeTest {
+
+	@Test
+	void stopsFilteringAfterLimitWithoutComparator() throws Exception {
+		var state = new OverAllState();
+		state.input(Map.of("input", IntStream.range(0, 1000).map(i -> 1000 - i).boxed().toList()));
+		var visited = new AtomicInteger();
+		var node = ListOperatorNode.<Integer>builder().mode(ListOperatorNode.Mode.LIST).filter(value -> {
+			visited.incrementAndGet();
+			return value % 2 != 0;
+		}).limitNumber(2).build();
+
+		assertEquals(List.of(999, 997), node.apply(state).get("output"));
+		assertEquals(4, visited.get());
+	}
 
 	@Test
 	@DisplayName("Test Array Input and Output")
