@@ -24,6 +24,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -126,7 +127,7 @@ public class Messageutils {
 			return null;
 		}
 
-		String role = roleObj != null ? roleObj.toString().toLowerCase() : "user";
+		String role = roleObj != null ? roleObj.toString().toLowerCase(Locale.ROOT) : "user";
 
 		switch (role) {
 		case "system":
@@ -164,7 +165,7 @@ public class Messageutils {
 			return null;
 		}
 
-		String role = roleNode != null && roleNode.isTextual() ? roleNode.asText().toLowerCase() : "user";
+		String role = roleNode != null && roleNode.isTextual() ? roleNode.asText().toLowerCase(Locale.ROOT) : "user";
 
 		return switch (role) {
 			case "system" -> new SystemMessage(content);
