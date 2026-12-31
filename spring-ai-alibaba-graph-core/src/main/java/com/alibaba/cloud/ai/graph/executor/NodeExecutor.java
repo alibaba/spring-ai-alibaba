@@ -82,6 +82,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collector;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.alibaba.cloud.ai.graph.GraphRunnerContext.INTERRUPT_AFTER;
 import static com.alibaba.cloud.ai.graph.RunnableConfig.HUMAN_FEEDBACK_METADATA_KEY;
@@ -327,14 +328,18 @@ public class NodeExecutor extends BaseGraphExecutor {
 			boolean allowDeferredEdge, List<Map<String, Object>> writes) {
 		String nodeId = context.getCurrentNodeId();
 		var config = context.getCompiledGraph().compileConfig;
-		Mono<String> next = allowDeferredEdge && config.interruptBeforeEdge() && config.interruptsAfter().contains(nodeId)
-				? Mono.just(INTERRUPT_AFTER)
-				: context.resolveNextNode(nodeId, context.getCurrentStateData()).map(Command::gotoNode);
-		return next.flatMap(target -> Mono.deferContextual(reactorContext -> Mono.fromCallable(() -> {
-			context.setNextNodeId(target);
+		Mono<Command> next = allowDeferredEdge && config.interruptBeforeEdge() && config.interruptsAfter().contains(nodeId)
+				? Mono.just(new Command(INTERRUPT_AFTER)) : context.resolveTransition(nodeId);
+		return next.flatMap(command -> Mono.deferContextual(reactorContext -> Mono.fromCallable(() -> {
+			context.setNextNodeId(command.gotoNode());
 			NodeOutput output = context.buildNodeOutputAndAddCheckpoint(update);
 			reactorContext.<RunEventContext>getOrEmpty(RunEventContext.class)
-					.ifPresent(events -> events.stateCommitted(writes, output.state().data()));
+					.ifPresent(events -> {
+						// Keep node and edge writes distinct, even when they append to the same key.
+						var committed = command.update().isEmpty() ? writes
+								: Stream.concat(writes.stream(), Stream.of(command.update())).toList();
+						events.stateCommitted(committed, output.state().data());
+					});
 			context.doListeners(NODE_AFTER, null);
 			return output;
 		})));
