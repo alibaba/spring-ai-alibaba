@@ -503,27 +503,18 @@ public class ElasticsearchVectorStore extends AbstractObservationVectorStore imp
 		}
 
 		try {
-			CompletableFuture<List<Document>> textFuture = CompletableFuture.supplyAsync(() -> {
-				int textTopK = Math.round(searchRequest.getTopK() * (1 - searchRequest.getHybridWeight()));
-				return searchByFullText(SearchRequest.builder()
-					.query(searchRequest.getQuery())
-					.similarityThreshold(searchRequest.getSimilarityThreshold())
-					.topK(textTopK)
-					.filterExpression(searchRequest.getFilterExpression())
-					.build());
-			}, DEFAULT_TASK_EXECUTOR);
+			int textTopK = Math.round(searchRequest.getTopK() * (1 - searchRequest.getHybridWeight()));
+			CompletableFuture<List<Document>> textFuture = textTopK == 0 ? CompletableFuture.completedFuture(List.of())
+					: CompletableFuture.supplyAsync(
+							() -> searchByFullText(SearchRequest.from(searchRequest).topK(textTopK).build()),
+							DEFAULT_TASK_EXECUTOR);
 			futureList.add(textFuture);
 
-			// 基于向量检索召回内容
-			CompletableFuture<List<Document>> vectorFuture = CompletableFuture.supplyAsync(() -> {
-				int textTopK = Math.round(searchRequest.getTopK() * searchRequest.getHybridWeight());
-				return searchBySemantic(SearchRequest.builder()
-					.query(searchRequest.getQuery())
-					.similarityThreshold(searchRequest.getSimilarityThreshold())
-					.topK(textTopK)
-					.filterExpression(searchRequest.getFilterExpression())
-					.build());
-			}, DEFAULT_TASK_EXECUTOR);
+			int vectorTopK = Math.round(searchRequest.getTopK() * searchRequest.getHybridWeight());
+			CompletableFuture<List<Document>> vectorFuture = vectorTopK == 0 ? CompletableFuture.completedFuture(List.of())
+					: CompletableFuture.supplyAsync(
+							() -> searchBySemantic(SearchRequest.from(searchRequest).topK(vectorTopK).build()),
+							DEFAULT_TASK_EXECUTOR);
 			futureList.add(vectorFuture);
 
 			for (CompletableFuture<List<Document>> future : futureList) {
