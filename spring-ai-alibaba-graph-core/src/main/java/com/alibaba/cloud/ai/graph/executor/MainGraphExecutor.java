@@ -96,13 +96,18 @@ public class MainGraphExecutor extends BaseGraphExecutor {
 			final var resumeFrom = context.getResumeFromAndReset();
 			if (resumeFrom.isPresent() && context.getCompiledGraph().compileConfig.interruptBeforeEdge()
 					&& Objects.equals(context.getNextNodeId(), INTERRUPT_AFTER)) {
-				return context.resolveNextNode(resumeFrom.get(), context.getCurrentStateData())
-						.flatMapMany(command -> {
+				return context.resolveTransition(resumeFrom.get())
+						.flatMap(command -> Mono.fromCallable(() -> {
 							context.setNextNodeId(command.gotoNode());
 							context.setCurrentNodeId(null);
-							return context.isEndNode() ? handleEndNode(context, resultValue)
-									: executeNext(context, resultValue);
-						})
+							var events = context.getConfig().eventContext();
+							if (events.isPresent() && !command.update().isEmpty()) {
+								var output = context.buildNodeOutput(resumeFrom.get());
+								events.get().stateCommitted(command.update(), output.state().data());
+							}
+							return context.isEndNode();
+						}))
+						.flatMapMany(end -> end ? handleEndNode(context, resultValue) : executeNext(context, resultValue))
 						.onErrorResume(error -> graphError(context, error));
 			}
 
@@ -135,11 +140,12 @@ public class MainGraphExecutor extends BaseGraphExecutor {
 	private Flux<GraphResponse<NodeOutput>> handleStartNode(GraphRunnerContext context,
 			AtomicReference<Object> resultValue) {
 		context.doListeners(START, null);
-		return context.resolveEntryPoint().flatMap(command -> Mono.fromCallable(() -> {
+		return context.resolveTransition(START).flatMap(command -> Mono.fromCallable(() -> {
 			context.setNextNodeId(command.gotoNode());
 			Optional<Checkpoint> checkpoint = context.addCheckpoint(START, command.gotoNode());
 			NodeOutput output = context.buildOutput(START, checkpoint);
-			context.getConfig().eventContext().ifPresent(events -> events.stateCommitted(Map.of(), output.state().data()));
+			context.getConfig().eventContext()
+					.ifPresent(events -> events.stateCommitted(command.update(), output.state().data()));
 			context.setCurrentNodeId(command.gotoNode());
 			return output;
 		})).flatMapMany(output -> Flux.just(GraphResponse.of(output),

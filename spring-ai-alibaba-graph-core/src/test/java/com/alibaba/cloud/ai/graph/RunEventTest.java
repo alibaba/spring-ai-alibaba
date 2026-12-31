@@ -15,7 +15,9 @@
  */
 package com.alibaba.cloud.ai.graph;
 
+import com.alibaba.cloud.ai.graph.action.AsyncCommandAction;
 import com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig;
+import com.alibaba.cloud.ai.graph.action.Command;
 import com.alibaba.cloud.ai.graph.action.InterruptionMetadata;
 import com.alibaba.cloud.ai.graph.action.MultiCommand;
 import com.alibaba.cloud.ai.graph.action.NodePause;
@@ -114,6 +116,56 @@ class RunEventTest {
 				.map(event -> ((RunEvent.State) event.data()).values().get("log"))
 				.collectList().block(TIMEOUT);
 		assertThat(snapshots).containsExactly(List.of("first"), List.of("first", "second"));
+	}
+
+	@Test
+	void conditionalWritesFollowNodeWritesInCommitOrder() throws Exception {
+		AsyncCommandAction enter = (state, run) -> completedFuture(new Command("start", Map.of("trace", "entry")));
+		AsyncCommandAction leave = (state, run) -> completedFuture(new Command("next", Map.of("trace", "edge")));
+		AsyncCommandAction finish = (state, run) -> completedFuture(new Command("done", Map.of("trace", "route")));
+		var graph = new StateGraph(() -> Map.of("trace", new AppendStrategy()))
+				.addConditionalEdges(START, enter, Map.of("start", "work"))
+				.addNode("work", (state, run) -> completedFuture(Map.of("trace", "node")))
+				.addConditionalEdges("work", leave, Map.of("next", "route"))
+				.addNode("route", finish, Map.of("done", "end"))
+				.addNode("end", (state, run) -> completedFuture(Map.of()))
+				.addEdge("end", END).compile();
+
+		var events = graph.streamEvents(Map.of(), runConfig(), StreamOptions.all()).collectList().block(TIMEOUT);
+		var outcome = events.get(events.size() - 1);
+		assertThat(outcome.type()).isEqualTo(Type.RUN_COMPLETED);
+		assertThat(((RunEvent.State) outcome.data()).values())
+				.containsEntry("trace", List.of("entry", "node", "edge", "route"));
+		var updates = events.stream().filter(event -> event.type() == Type.STATE_UPDATE).toList();
+		assertThat(updates).extracting(event -> event.scope().nodeId()).containsExactly(null, "work", "route");
+		assertThat(updates).extracting(event -> ((RunEvent.StateUpdate) event.data()).writes())
+				.containsExactly(List.of(Map.of("trace", "entry")),
+						List.of(Map.of("trace", "node"), Map.of("trace", "edge")), List.of(Map.of("trace", "route")));
+	}
+
+	@Test
+	void deferredEdgePublishesOnlyItsOwnWritesOnResume() throws Exception {
+		AsyncCommandAction finish = (state, run) -> completedFuture(new Command("done", Map.of("approved", true)));
+		var graph = new StateGraph()
+				.addNode("work", (state, run) -> completedFuture(Map.of("worked", true)))
+				.addEdge(START, "work")
+				.addConditionalEdges("work", finish, Map.of("done", END))
+				.compile(CompileConfig.builder().interruptAfter("work").interruptBeforeEdge(true).build());
+		var config = runConfig();
+		var paused = graph.streamEvents(Map.of(), config, StreamOptions.all()).collectList().block(TIMEOUT);
+		assertThat(paused.get(paused.size() - 1).type()).isEqualTo(Type.RUN_PAUSED);
+		assertThat(paused).filteredOn(event -> event.type() == Type.STATE_UPDATE)
+				.extracting(event -> ((RunEvent.StateUpdate) event.data()).writes())
+				.containsExactly(List.of(Map.of("worked", true)));
+
+		var resumed = graph.streamEvents(Map.of(), config.withResume(), StreamOptions.all()).collectList().block(TIMEOUT);
+		var outcome = resumed.get(resumed.size() - 1);
+		assertThat(outcome.type()).isEqualTo(Type.RUN_COMPLETED);
+		assertThat(((RunEvent.State) outcome.data()).values()).containsEntry("worked", true)
+				.containsEntry("approved", true);
+		assertThat(resumed).filteredOn(event -> event.type() == Type.STATE_UPDATE)
+				.extracting(event -> ((RunEvent.StateUpdate) event.data()).writes())
+				.containsExactly(List.of(Map.of("approved", true)));
 	}
 
 	@Test

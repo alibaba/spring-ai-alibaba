@@ -354,30 +354,32 @@ public class GraphRunnerContext {
 	}
 
 	public Mono<Command> resolveEntryPoint() {
-		if (branchPath != null) {
-			return Mono.just(new Command(branchPath.entry(), overallState.data()));
-		}
-		return resolveNextNode(compiledGraph.getEdge(START), overallState.data(), START);
+		return resolveNextNode(START, overallState.data());
 	}
 
 	public Mono<Command> resolveNextNode(String nodeId, Map<String, Object> state) {
-		return resolveNextNode(compiledGraph.getEdge(nodeId), state, nodeId);
+		return resolveTransition(nodeId).map(command -> new Command(command.gotoNode(), state));
 	}
 
-	private Mono<Command> resolveNextNode(EdgeValue route, Map<String, Object> state, String nodeId) {
+	/** Apply the route once and return only its writes so event consumers can replay the transition. */
+	public Mono<Command> resolveTransition(String nodeId) {
+		if (START.equals(nodeId) && branchPath != null) {
+			return Mono.just(new Command(branchPath.entry()));
+		}
+		EdgeValue route = compiledGraph.getEdge(nodeId);
 		return Mono.defer(() -> {
 			if (route == null) {
 				return Mono.error(RunnableErrors.missingEdge.exception(nodeId));
 			}
 			if (route.id() != null) {
-				return Mono.just(new Command(route.id(), state));
+				return Mono.just(new Command(route.id()));
 			}
 			var condition = route.value();
 			if (condition == null) {
 				return Mono.error(RunnableErrors.executionError.exception(format("Invalid edge value for node '%s'", nodeId)));
 			}
 			if (condition.isMultiCommand()) {
-				return Mono.just(new Command(ParallelNode.formatNodeId(nodeId), state));
+				return Mono.just(new Command(ParallelNode.formatNodeId(nodeId)));
 			}
 			return Mono.fromFuture(condition.singleAction().apply(overallState, config))
 					.switchIfEmpty(Mono.error(RunnableErrors.executionError.exception(
@@ -388,8 +390,8 @@ public class GraphRunnerContext {
 							sink.error(RunnableErrors.missingNodeInEdgeMapping.exception(command.gotoNode(), nodeId));
 						}
 						else {
-							mergeIntoCurrentState(command.update());
-							sink.next(new Command(target, state));
+							var writes = mergeStateUpdate(command.update());
+							sink.next(new Command(target, writes));
 						}
 					});
 		});
@@ -766,6 +768,10 @@ public class GraphRunnerContext {
 	 * @param updateState the state updates to apply
 	 */
 	public void mergeIntoCurrentState(Map<String, Object> updateState) {
+		mergeStateUpdate(updateState);
+	}
+
+	private Map<String, Object> mergeStateUpdate(Map<String, Object> updateState) {
 		// Create a new map and filter out ChatResponse entries
 		Map<String, Object> filteredState = findTokenUsageInDeltaState(updateState);
 		var write = captureWrites && !filteredState.isEmpty()
@@ -774,6 +780,7 @@ public class GraphRunnerContext {
 		if (write != null) {
 			branchWrites.add(write);
 		}
+		return filteredState;
 	}
 
 	/**
