@@ -81,6 +81,9 @@ class TypedScalarStateRoundTripTest {
 
 	}
 
+	record Links(Map<String, List<String>> lists) {
+	}
+
 	private static Map<String, Object> values() {
 		Map<String, Object> values = new HashMap<>();
 		values.put("day", DayOfWeek.MONDAY);
@@ -95,6 +98,8 @@ class TypedScalarStateRoundTripTest {
 		values.put("locale", Locale.forLanguageTag("zh-CN"));
 		values.put("tags", new LinkedHashSet<>(List.of("b", "a")));
 		values.put("names", List.of("java.util.UUID", "x"));
+		values.put("links", new Links(Map.of("uri", List.of("java.net.URI", "https://example.com"), "id",
+				List.of("java.util.UUID", "123e4567-e89b-12d3-a456-426614174000"))));
 		return values;
 	}
 

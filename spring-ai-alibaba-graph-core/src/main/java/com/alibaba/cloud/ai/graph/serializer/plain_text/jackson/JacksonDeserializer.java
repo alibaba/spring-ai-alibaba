@@ -429,10 +429,7 @@ public interface JacksonDeserializer<T> {
 							return value;
 						}
 					}
-					List<Object> list = new java.util.ArrayList<>(payload.size());
-					for (JsonNode element : payload) {
-						list.add(valueFromNode(element, objectMapper, typeMapper));
-					}
+					List<Object> list = listFromNode(payload, objectMapper, typeMapper);
 					if (type != null && Set.class.isAssignableFrom(type)) {
 						return new LinkedHashSet<>(list);
 					}
@@ -440,8 +437,17 @@ public interface JacksonDeserializer<T> {
 				}
 			}
 		}
-		List<Object> list = new java.util.ArrayList<>(valueNode.size());
-		for (JsonNode element : valueNode) {
+		return listFromNode(valueNode, objectMapper, typeMapper);
+	}
+
+	/**
+	 * Reads a JSON array as a list of its elements, without treating the array itself as
+	 * a {@code [className, payload]} pair.
+	 */
+	static List<Object> listFromNode(JsonNode arrayNode, ObjectMapper objectMapper, TypeMapper typeMapper)
+			throws IOException {
+		List<Object> list = new java.util.ArrayList<>(arrayNode.size());
+		for (JsonNode element : arrayNode) {
 			list.add(valueFromNode(element, objectMapper, typeMapper));
 		}
 		return list;
