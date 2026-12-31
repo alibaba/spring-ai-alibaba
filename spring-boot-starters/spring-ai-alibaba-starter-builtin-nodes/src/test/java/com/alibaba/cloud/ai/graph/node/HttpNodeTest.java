@@ -29,9 +29,13 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -121,6 +125,90 @@ public class HttpNodeTest {
 		assertEquals("/users", httpUrl.encodedPath());
 		assertEquals("test-query", httpUrl.queryParameter("param"));
 		assertEquals("test-header", request.getHeader("X-Header"));
+	}
+
+	@Test
+	void queryParamValuesAreSentAsSingleParameters() throws Exception {
+		mockWebServer.enqueue(new MockResponse().setBody("OK"));
+
+		HttpNode node = HttpNode.builder()
+			.webClient(webClient)
+			.method(HttpMethod.GET)
+			.url(mockWebServer.url("/search").toString() + "?fixed=1")
+			.queryParam("q", "${question}")
+			.queryParam("phone", "${phone}")
+			.queryParam("rate", "100%")
+			.queryParam("城市", "上海 浦东")
+			.build();
+
+		node.apply(new OverAllState(Map.of("question", "tom&jerry=cartoon", "phone", "+86 138")));
+
+		HttpUrl httpUrl = mockWebServer.takeRequest().getRequestUrl();
+		assertEquals("1", httpUrl.queryParameter("fixed"));
+		assertEquals("tom&jerry=cartoon", httpUrl.queryParameter("q"));
+		assertEquals("+86 138", httpUrl.queryParameter("phone"));
+		assertEquals("100%", httpUrl.queryParameter("rate"));
+		assertEquals("上海 浦东", httpUrl.queryParameter("城市"));
+		assertEquals(5, httpUrl.querySize());
+	}
+
+	@Test
+	void urlIsBuiltAsBeforeWhenNoQueryParamsAreConfigured() {
+		for (String url : List.of("http://host/api?fixed=1", "http://host/a b/中文?x=1 2", "http://host/api#frag",
+				"http://host/api/{id}?f={\"a\":1}")) {
+			assertEquals(UriComponentsBuilder.fromUriString(url).build().toUri(), HttpNode.buildUri(url, Map.of()));
+		}
+		assertEquals("http://host/api?x=1%202&q=a%26b#frag",
+				HttpNode.buildUri("http://host/api?x=1 2#frag", Map.of("q", "a&b")).toASCIIString());
+	}
+
+	@Test
+	void existingQueryWithBracketsIsKeptWhenQueryParamsAreAppended() {
+		String url = "http://host/api?ids[]=1";
+
+		URI uri = assertDoesNotThrow(() -> HttpNode.buildUri(url, Map.of("q", "ok")));
+
+		assertEquals("http://host/api?ids[]=1&q=ok", uri.toString());
+		assertEquals(UriComponentsBuilder.fromUriString(url).queryParam("q", "ok").build().toUri(), uri);
+	}
+
+	@Test
+	void existingQueryWithEqualsSignInValueIsKeptWhenQueryParamsAreAppended() {
+		String url = "http://host/api?f=a=b";
+
+		URI uri = assertDoesNotThrow(() -> HttpNode.buildUri(url, Map.of("q", "ok")));
+
+		assertEquals("http://host/api?f=a=b&q=ok", uri.toString());
+		assertEquals(UriComponentsBuilder.fromUriString(url).queryParam("q", "ok").build().toUri(), uri);
+	}
+
+	@Test
+	void appendedValueStaysOneParameterAfterExistingQuery() throws Exception {
+		URI uri = HttpNode.buildUri("http://host/api?ids[]=1&f=a=b#frag", Map.of("q", "a&b+c"));
+
+		assertEquals("ids[]=1&f=a=b&q=a%26b%2Bc", uri.getRawQuery());
+		assertEquals("frag", uri.getFragment());
+		String[] params = uri.getRawQuery().split("&");
+		assertEquals(3, params.length);
+		assertEquals("ids[]=1", params[0]);
+		assertEquals("f=a=b", params[1]);
+		assertEquals("q=a&b+c", URLDecoder.decode(params[2], StandardCharsets.UTF_8));
+
+		mockWebServer.enqueue(new MockResponse().setBody("OK"));
+		HttpNode node = HttpNode.builder()
+			.webClient(webClient)
+			.method(HttpMethod.GET)
+			.url(mockWebServer.url("/search").toString() + "?ids[]=1&f=a=b")
+			.queryParam("q", "${question}")
+			.build();
+
+		node.apply(new OverAllState(Map.of("question", "a&b+c")));
+
+		HttpUrl httpUrl = mockWebServer.takeRequest().getRequestUrl();
+		assertEquals("1", httpUrl.queryParameter("ids[]"));
+		assertEquals("a=b", httpUrl.queryParameter("f"));
+		assertEquals("a&b+c", httpUrl.queryParameter("q"));
+		assertEquals(3, httpUrl.querySize());
 	}
 
 	@Test
