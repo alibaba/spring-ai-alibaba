@@ -139,7 +139,7 @@ public class DateUtils extends org.apache.commons.lang3.time.DateUtils {
 	 */
 	public static String getDateTime14(long time) {
 		Date date = new Date(time);
-		SimpleDateFormat format = new SimpleDateFormat(DATE_FULL_STR);
+		SimpleDateFormat format = new SimpleDateFormat(DATE_KEY_STR);
 		return format.format(date);
 	}
 
