@@ -37,7 +37,8 @@ import org.slf4j.LoggerFactory;
  *
  * Example:
  * ToolRetryInterceptor interceptor = ToolRetryInterceptor.builder()
- *     .maxRetries(3)
+ *     .maxAttempts(3)
+ *     .excludedToolNames(Set.of("send_email", "append_file"))
  *     .backoffFactor(2.0)
  *     .initialDelay(1000)
  *     .build();
@@ -48,6 +49,7 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 
 	private final int maxAttempts;
 	private final Set<String> toolNames;
+	private final Set<String> excludedToolNames;
 	private final Predicate<Exception> retryOn;
 	private final OnFailureBehavior onFailure;
 	private final Function<Exception, String> errorFormatter;
@@ -59,6 +61,7 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 	private ToolRetryInterceptor(Builder builder) {
 		this.maxAttempts = builder.maxAttempts;
 		this.toolNames = builder.toolNames != null ? new HashSet<>(builder.toolNames) : null;
+		this.excludedToolNames = builder.excludedToolNames;
 		this.retryOn = builder.retryOn;
 		this.onFailure = builder.onFailure;
 		this.errorFormatter = builder.errorFormatter;
@@ -77,7 +80,7 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 		String toolName = request.getToolName();
 
 		// Check if this tool should be retried
-		if (toolNames != null && !toolNames.contains(toolName)) {
+		if (excludedToolNames.contains(toolName) || (toolNames != null && !toolNames.contains(toolName))) {
 			return handler.call(request);
 		}
 
@@ -168,6 +171,7 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 		// Total number of attempts including the first call.
 		private int maxAttempts = 3;
 		private Set<String> toolNames;
+		private Set<String> excludedToolNames = new HashSet<>();
 		private Predicate<Exception> retryOn = e -> true; // Retry on all exceptions by default
 		private OnFailureBehavior onFailure = OnFailureBehavior.RETURN_MESSAGE;
 		private Function<Exception, String> errorFormatter;
@@ -212,6 +216,18 @@ public class ToolRetryInterceptor extends ToolInterceptor {
 				this.toolNames = new HashSet<>();
 			}
 			this.toolNames.add(toolName);
+			return this;
+		}
+
+		/**
+		 * Skip retries for the named tools, for example tools with non-idempotent side effects.
+		 * Exclusions take precedence over {@link #toolNames(Set)} and {@link #toolName(String)}.
+		 * Excluded tools are called once and their response or exception is passed through.
+		 * @param excludedToolNames tool names to exclude from retries
+		 * @return this builder
+		 */
+		public Builder excludedToolNames(Set<String> excludedToolNames) {
+			this.excludedToolNames = new HashSet<>(excludedToolNames);
 			return this;
 		}
 
