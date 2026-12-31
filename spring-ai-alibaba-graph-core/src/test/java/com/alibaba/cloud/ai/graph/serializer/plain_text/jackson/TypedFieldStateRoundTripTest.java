@@ -29,10 +29,13 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -100,6 +103,67 @@ class TypedFieldStateRoundTripTest {
 
 	}
 
+	public static final class Tagged {
+
+		private String id;
+
+		private BigDecimal amount;
+
+		private final Map<String, Object> extra = new LinkedHashMap<>();
+
+		public Tagged() {
+		}
+
+		Tagged(String id, BigDecimal amount, Map<String, Object> extra) {
+			this.id = id;
+			this.amount = amount;
+			this.extra.putAll(extra);
+		}
+
+		public String getId() {
+			return id;
+		}
+
+		public void setId(String id) {
+			this.id = id;
+		}
+
+		public BigDecimal getAmount() {
+			return amount;
+		}
+
+		public void setAmount(BigDecimal amount) {
+			this.amount = amount;
+		}
+
+		@JsonAnyGetter
+		public Map<String, Object> getExtra() {
+			return extra;
+		}
+
+		@JsonAnySetter
+		public void putExtra(String key, Object value) {
+			extra.put(key, value);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof Tagged other && Objects.equals(id, other.id) && Objects.equals(amount, other.amount)
+					&& Objects.equals(extra, other.extra);
+		}
+
+		@Override
+		public int hashCode() {
+			return Objects.hash(id, amount, extra);
+		}
+
+		@Override
+		public String toString() {
+			return "Tagged[id=" + id + ", amount=" + amount + ", extra=" + extra + "]";
+		}
+
+	}
+
 	private static Map<String, Object> values() {
 		Map<String, Object> values = new HashMap<>();
 		values.put("order", new Order("o1", new BigDecimal("12.5"), new Date(1_700_000_000_000L)));
@@ -143,6 +207,17 @@ class TypedFieldStateRoundTripTest {
 		graph.invoke(Map.of());
 
 		assertValues(graph.invoke(Map.of()).orElseThrow());
+	}
+
+	@Test
+	void finalBeanWithAnySetterSurvivesRepeatedCopies() throws Exception {
+		var serializer = new SpringAIJacksonStateSerializer(OverAllState::new);
+		var tagged = new Tagged("t1", new BigDecimal("7.5"), Map.of("note", "kept"));
+
+		Map<String, Object> once = serializer.dataFromBytes(serializer.dataToBytes(Map.of("tagged", tagged)));
+		Map<String, Object> twice = serializer.dataFromBytes(serializer.dataToBytes(once));
+
+		assertAll(() -> assertEquals(tagged, once.get("tagged")), () -> assertEquals(tagged, twice.get("tagged")));
 	}
 
 	private static void assertValues(OverAllState state) {

@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -238,13 +239,21 @@ public interface JacksonDeserializer<T> {
 	}
 
 	/**
-	 * Read the node with the serializer's own mapper and the type id that the caller
-	 * removed, so that fields written with their type are read back.
+	 * Read the node with the serializer's own mapper, so that fields written with their
+	 * type are read back. The type id that the caller removed is put back only when the
+	 * mapper reads one for the class itself: a final class such as a record has none, and
+	 * there it would become a property.
 	 */
 	private static Object readWithTypeInfo(ObjectNode node, Class<?> targetClass, ObjectMapper objectMapper)
 			throws IOException {
-		ObjectNode typed = node.deepCopy();
-		typed.put("@class", targetClass.getName());
+		ObjectNode typed = node;
+		DeserializationConfig config = objectMapper.getDeserializationConfig();
+		if (objectMapper.getDeserializationContext()
+			.getFactory()
+			.findTypeDeserializer(config, config.constructType(targetClass)) != null) {
+			typed = node.deepCopy();
+			typed.put("@class", targetClass.getName());
+		}
 		return objectMapper.readValue(objectMapper.treeAsTokens(typed), targetClass);
 	}
 
