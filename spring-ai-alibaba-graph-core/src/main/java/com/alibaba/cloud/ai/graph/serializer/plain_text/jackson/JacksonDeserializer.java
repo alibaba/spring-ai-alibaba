@@ -17,7 +17,9 @@ package com.alibaba.cloud.ai.graph.serializer.plain_text.jackson;
 
 import java.io.IOException;
 import java.lang.reflect.Array;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -73,6 +75,21 @@ public interface JacksonDeserializer<T> {
 			"java.math.BigInteger",
 			"java.math.BigDecimal"
 	);
+
+	/**
+	 * JDK value types, besides the {@code java.time} package, that are read back from a
+	 * {@code [className, payload]} pair.
+	 */
+	Set<String> JDK_VALUE_TYPES = Set.of(
+			"java.util.UUID",
+			"java.util.Date",
+			"java.util.Locale",
+			"java.util.Currency",
+			"java.net.URI"
+	);
+
+	/** Classes already resolved for a {@code [className, payload]} pair. */
+	Map<String, Class<?>> TYPED_VALUE_CLASSES = new ConcurrentHashMap<>();
 
 	/**
 	 * Deserialization strategies in order of preference and capability
@@ -391,6 +408,12 @@ public interface JacksonDeserializer<T> {
 				if ((className.startsWith("[") || className.endsWith("[]")) && !payload.isNull()) {
 					return instantiateScalarPayloadArray(className, payload, objectMapper);
 				}
+				// Enums and JDK value types such as UUID, Duration or Date are written as
+				// [className, scalar]
+				Object value = readTypedValue(typedValueClass(className), payload, objectMapper);
+				if (value != null) {
+					return value;
+				}
 			}
 
 			if (payload.isArray()) {
@@ -398,19 +421,103 @@ public interface JacksonDeserializer<T> {
 					return instantiateArray(className, payload, objectMapper, typeMapper);
 				}
 				if (className.startsWith("java.")) {
-					List<Object> list = new java.util.ArrayList<>(payload.size());
-					for (JsonNode element : payload) {
-						list.add(valueFromNode(element, objectMapper, typeMapper));
+					Class<?> type = typedValueClass(className);
+					// java.time values such as LocalDate are written as [className, [fields]]
+					if (type != null && !Collection.class.isAssignableFrom(type)) {
+						Object value = readTypedValue(type, payload, objectMapper);
+						if (value != null) {
+							return value;
+						}
+					}
+					List<Object> list = listFromNode(payload, objectMapper, typeMapper);
+					if (type != null && Set.class.isAssignableFrom(type)) {
+						return new LinkedHashSet<>(list);
 					}
 					return list;
 				}
 			}
 		}
-		List<Object> list = new java.util.ArrayList<>(valueNode.size());
-		for (JsonNode element : valueNode) {
+		return listFromNode(valueNode, objectMapper, typeMapper);
+	}
+
+	/**
+	 * Reads a JSON array as a list of its elements, without treating the array itself as
+	 * a {@code [className, payload]} pair.
+	 */
+	static List<Object> listFromNode(JsonNode arrayNode, ObjectMapper objectMapper, TypeMapper typeMapper)
+			throws IOException {
+		List<Object> list = new java.util.ArrayList<>(arrayNode.size());
+		for (JsonNode element : arrayNode) {
 			list.add(valueFromNode(element, objectMapper, typeMapper));
 		}
 		return list;
+	}
+
+	/**
+	 * The class named by a {@code [className, payload]} pair when it is an enum, a
+	 * {@code java.time} type, one of {@link #JDK_VALUE_TYPES} or a {@code java.util} set,
+	 * otherwise null.
+	 */
+	private static Class<?> typedValueClass(String className) {
+		Class<?> cached = TYPED_VALUE_CLASSES.get(className);
+		if (cached != null) {
+			return cached;
+		}
+		if (!looksLikeClassName(className)) {
+			return null;
+		}
+		try {
+			Class<?> type = Class.forName(className, false, JacksonDeserializer.class.getClassLoader());
+			if (Enum.class.isAssignableFrom(type)) {
+				// an enum constant with a body has its own subclass
+				type = type.isEnum() ? type : type.getSuperclass();
+			}
+			else if (!className.startsWith("java.time.") && !JDK_VALUE_TYPES.contains(className)
+					&& !(className.startsWith("java.util.") && Set.class.isAssignableFrom(type))) {
+				return null;
+			}
+			if (TYPED_VALUE_CLASSES.size() < MAX_CACHE_SIZE) {
+				TYPED_VALUE_CLASSES.put(className, type);
+			}
+			return type;
+		}
+		catch (ClassNotFoundException | LinkageError ex) {
+			return null;
+		}
+	}
+
+	private static boolean looksLikeClassName(String name) {
+		if (name.indexOf('.') < 0 || !Character.isJavaIdentifierStart(name.charAt(0))) {
+			return false;
+		}
+		for (int i = 1; i < name.length(); i++) {
+			char c = name.charAt(i);
+			if (c != '.' && !Character.isJavaIdentifierPart(c)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Bind the payload of a {@code [className, payload]} pair to its class, or return null
+	 * when it does not bind, so that the caller keeps the List it returned before.
+	 */
+	private static Object readTypedValue(Class<?> type, JsonNode payload, ObjectMapper objectMapper) {
+		if (type == null || payload.isNull() || Collection.class.isAssignableFrom(type)) {
+			return null;
+		}
+		ObjectMapper mapperNoTyping = objectMapper.copy();
+		mapperNoTyping.deactivateDefaultTyping();
+		try {
+			return mapperNoTyping.treeToValue(payload, type);
+		}
+		catch (IOException | IllegalArgumentException ex) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Cannot read {} from {}", type.getName(), payload, ex);
+			}
+			return null;
+		}
 	}
 
 	/**
