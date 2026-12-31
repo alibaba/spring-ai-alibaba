@@ -502,6 +502,13 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 		return null; // No active thread exists
 	}
 
+	private static void acquireReadLock(RLock lock, String threadName) throws InterruptedException {
+		// An empty read tells the graph it can start from scratch, even on a recovering worker.
+		if (!lock.tryLock(500, TimeUnit.MILLISECONDS)) {
+			throw new IllegalStateException("Timed out acquiring checkpoint read lock for thread '" + threadName + "'");
+		}
+	}
+
 	@Override
 	public Collection<Checkpoint> list(RunnableConfig config) {
 		if (managedStorage != null) {
@@ -515,13 +522,8 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 
 		String threadName = threadNameOpt.get();
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
-		boolean tryLock = false;
 		try {
-			// 500ms timeout for read operations (list)
-			tryLock = lock.tryLock(500, TimeUnit.MILLISECONDS);
-			if (!tryLock) {
-				return List.of();
-			}
+			acquireReadLock(lock, threadName);
 
 			// Get active thread_id for the thread_name
 			String threadId = getActiveThreadId(threadName);
@@ -559,13 +561,8 @@ public class RedisSaver implements ManagedCheckpointSaver, KeyValueCheckpointSto
 
 		String threadName = threadNameOpt.get();
 		RLock lock = redisson.getLock(LOCK_PREFIX + threadName);
-		boolean tryLock = false;
 		try {
-			// 500ms timeout for read operations (get)
-			tryLock = lock.tryLock(500, TimeUnit.MILLISECONDS);
-			if (!tryLock) {
-				return Optional.empty();
-			}
+			acquireReadLock(lock, threadName);
 
 			// Get active thread_id for the thread_name
 			String threadId = getActiveThreadId(threadName);
