@@ -678,15 +678,19 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			throw new UnsupportedOperationException("Use archive pruning and checkpoint blob GC in managed mode");
 		}
 		requireCurrentCompatibilityMode();
-		Path path = getPath(config);
+		lock.lock();
 		try {
+			Path path = getPath(config);
 			boolean deleted = Files.deleteIfExists(path);
 			removeCachedLatest(getThreadId(config));
 			return deleted;
 		}
 		catch (IOException e) {
-			log.warn("Failed to delete checkpoint file {}", path, e);
+			log.warn("Failed to delete checkpoint file for thread {}", getThreadId(config), e);
 			return false;
+		}
+		finally {
+			lock.unlock();
 		}
 	}
 
