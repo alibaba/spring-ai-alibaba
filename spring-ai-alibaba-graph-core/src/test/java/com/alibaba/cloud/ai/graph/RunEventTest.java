@@ -28,6 +28,9 @@ import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import com.alibaba.cloud.ai.graph.streaming.RunEventContext;
 import com.alibaba.cloud.ai.graph.streaming.StreamOptions;
 import com.alibaba.cloud.ai.graph.streaming.StreamWriter;
+import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -74,6 +77,63 @@ class RunEventTest {
 		assertThat(events).extracting(RunEvent.ToolArgument::id).containsExactly("a", "b", "b", "a");
 		assertThat(events).extracting(RunEvent.ToolArgument::index).containsExactly(0, 1, 1, 0);
 		assertThat(events).extracting(RunEvent.ToolArgument::arguments).containsExactly("{", "{", "}", "\"x\":1}");
+	}
+
+	@Test
+	void unindexedToolCallsPreservePrefixRepeatedAndWhitespaceFragments() throws Exception {
+		var nested = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(toolChunk("n", "{\"filter\":"), toolChunk("n", "{"), toolChunk("n", "\"x\":1}}"))
+					.concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument().arguments()).collectList().block(TIMEOUT);
+		assertThat(nested).containsExactly("{\"filter\":", "{", "\"x\":1}}");
+
+		var repeatedAndSpace = RunEventContext.capture(StreamOptions.all(), context -> {
+			var model = new ModelEvents(context);
+			return Flux.just(toolChunk("r", "{\"n\":1"), toolChunk("r", "0"), toolChunk("r", "0"),
+					toolChunk("r", ",\"s\":\"a"), toolChunk("r", " "), toolChunk("r", "b\"}"))
+					.concatMap(model::chunk);
+		}).map(event -> ((RunEvent.ModelDelta) event.data()).toolArgument().arguments()).collectList().block(TIMEOUT);
+		assertThat(repeatedAndSpace).containsExactly("{\"n\":1", "0", "0", ",\"s\":\"a", " ", "b\"}");
+
+		// Shared-stream consistency between ModelEvents deltas and ChatResponseStreamAggregator
+		ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+		List<Map.Entry<List<String>, String>> sharedCases = List.of(
+				Map.entry(List.of(" ", "{\"x\":", "{\"x\":1}"), " {\"x\":1}"),
+				Map.entry(List.of(" {\"x\":", "{\"x\":1}}"), " {\"x\":{\"x\":1}}"),
+				Map.entry(List.of("{\"x\":", "{\"x\":", "{\"x\":1}"), "{\"x\":1}"),
+				Map.entry(List.of("{", "{", "{\"x\":1}"), "{\"x\":1}"),
+				Map.entry(List.of("{\"ok\":", "{\"ok\":tru", "{\"ok\":true}"), "{\"ok\":true}"),
+				Map.entry(List.of("{\"x\":1", "{\"x\":1.", "{\"x\":1.2}"), "{\"x\":1.2}"),
+				Map.entry(List.of("{\"s\":\"a", "{\"s\":\"a ", "b\"}"), "{\"s\":\"a b\"}"),
+				Map.entry(List.of(" [\"", "[\",\"t", "rue\"]"), " [\"[\",\"true\"]"),
+				Map.entry(List.of("[\"", "[\",\"]t", "\"]"), "[\"[\",\"]t\"]"),
+				Map.entry(List.of("[\"", "[\",\",tx", "\"]"), "[\"[\",\",tx\"]"),
+				Map.entry(List.of("[\"", "\u3000[\"]"), "[\"\u3000[\"]"),
+				Map.entry(List.of(" [\"", "[\",\"ok\"]"), " [\"[\",\"ok\"]"),
+				Map.entry(List.of("{\"x\":1} ", "{\"x\":1}"), "{\"x\":1} "),
+				Map.entry(List.of("{\"filter\":", "{", "\"x\":1}}"), "{\"filter\":{\"x\":1}}"),
+				Map.entry(List.of("[", "[1]]"), "[[1]]"),
+				Map.entry(java.util.Arrays.asList("{\"x\":", null, "1}"), "{\"x\":1}"));
+		for (var testCase : sharedCases) {
+			List<ChatResponse> responses = testCase.getKey().stream()
+					.map(arg -> new ChatResponse(List.of(new Generation(toolChunk("shared", arg)))))
+					.toList();
+			Flux<ChatResponse> stream = Flux.fromIterable(responses);
+			var aggregated = ChatResponseStreamAggregator.aggregate(stream, false).block(TIMEOUT);
+			var deltas = RunEventContext.capture(StreamOptions.all(), context -> {
+				var model = new ModelEvents(context);
+				return stream.map(r -> r.getResult().getOutput()).concatMap(model::chunk);
+			}).map(event -> {
+				String args = ((RunEvent.ModelDelta) event.data()).toolArgument().arguments();
+				return args == null ? "" : args;
+			}).collectList().block(TIMEOUT);
+			String reconstructed = String.join("", deltas);
+			String finalArgs = aggregated.getResult().getOutput().getToolCalls().get(0).arguments();
+			assertThat(reconstructed).isEqualTo(testCase.getValue());
+			assertThat(finalArgs).isEqualTo(testCase.getValue());
+			assertThat(mapper.readTree(finalArgs)).isNotNull();
+		}
 	}
 
 	@Test

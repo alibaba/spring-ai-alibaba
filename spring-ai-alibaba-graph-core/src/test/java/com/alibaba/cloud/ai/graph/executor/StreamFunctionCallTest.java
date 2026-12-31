@@ -21,6 +21,9 @@ import com.alibaba.cloud.ai.graph.OverAllState;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.state.strategy.AppendStrategy;
 import com.alibaba.cloud.ai.graph.stream.LLmNodeAction;
+import com.alibaba.cloud.ai.graph.utils.ChatResponseStreamAggregator;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.part.MediaPart;
@@ -95,6 +98,225 @@ public class StreamFunctionCallTest {
         assertEquals("get_weather", toolCall.name());
         assertEquals("{\"city\":\"Beijing\"}", toolCall.arguments());
     }
+
+	@Test
+	void testStreamingToolCallPreservesRepeatedSubstringsPrefixAndWhitespaceFragments() throws Exception {
+		ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+		List<ChatResponse> repeatedDigits = List.of(
+				toolCallChunk("call_amount", "transfer", "{\"amount\":"),
+				toolCallChunk(null, null, "1"),
+				toolCallChunk(null, null, "0"),
+				toolCallChunk(null, null, "0"),
+				toolCallChunk(null, null, "0"),
+				toolCallChunk(null, null, "}"));
+		String amountArgs = aggregateSingleToolCall(repeatedDigits).arguments();
+		assertEquals("{\"amount\":1000}", amountArgs);
+		assertEquals(1000, mapper.readTree(amountArgs).get("amount").asInt());
+
+		List<ChatResponse> nestedObject = List.of(
+				toolCallChunk("call_filter", "search", "{\"filter\":"),
+				toolCallChunk(null, null, "{"),
+				toolCallChunk(null, null, "\"x\":1}}"));
+		String nestedArgs = aggregateSingleToolCall(nestedObject).arguments();
+		assertEquals("{\"filter\":{\"x\":1}}", nestedArgs);
+		assertEquals(1, mapper.readTree(nestedArgs).get("filter").get("x").asInt());
+
+		List<ChatResponse> longerPrefixNestedObject = List.of(
+				toolCallChunk("call_nested_same", "search", "{\"x\":"),
+				toolCallChunk(null, null, "{\"x\":1}}"));
+		String repeatedPrefixArgs = aggregateSingleToolCall(longerPrefixNestedObject).arguments();
+		assertEquals("{\"x\":{\"x\":1}}", repeatedPrefixArgs);
+		assertEquals(1, mapper.readTree(repeatedPrefixArgs).get("x").get("x").asInt());
+
+		List<ChatResponse> nestedArrays = List.of(
+				toolCallChunk("call_array", "batch", "["),
+				toolCallChunk(null, null, "["),
+				toolCallChunk(null, null, "1]]"));
+		String arrayArgs = aggregateSingleToolCall(nestedArrays).arguments();
+		assertEquals("[[1]]", arrayArgs);
+		assertEquals(1, mapper.readTree(arrayArgs).get(0).get(0).asInt());
+
+		List<ChatResponse> longerNestedArray = List.of(
+				toolCallChunk("call_array2", "batch", "["),
+				toolCallChunk(null, null, "[1]]"));
+		String longerArrayArgs = aggregateSingleToolCall(longerNestedArray).arguments();
+		assertEquals("[[1]]", longerArrayArgs);
+		assertEquals(1, mapper.readTree(longerArrayArgs).get(0).get(0).asInt());
+
+		List<ChatResponse> whitespaceTokens = List.of(
+				toolCallChunk("call_msg", "write", "{\"text\":\"hello"),
+				toolCallChunk(null, null, " "),
+				toolCallChunk(null, null, "world\","),
+				toolCallChunk(null, null, "\n"),
+				toolCallChunk(null, null, "\"lines\":\"a\\nb\"}"));
+		String whitespaceArgs = aggregateSingleToolCall(whitespaceTokens).arguments();
+		assertEquals("{\"text\":\"hello world\",\n\"lines\":\"a\\nb\"}", whitespaceArgs);
+		var parsedWhitespace = mapper.readTree(whitespaceArgs);
+		assertEquals("hello world", parsedWhitespace.get("text").asText());
+		assertEquals("a\nb", parsedWhitespace.get("lines").asText());
+
+		List<ChatResponse> repeatedPartialSnapshot = List.of(
+				toolCallChunk("call_partial_snap", "lookup", "{\"x\":"),
+				toolCallChunk("call_partial_snap", "lookup", "{\"x\":"),
+				toolCallChunk("call_partial_snap", "lookup", "{\"x\":1}"));
+		String partialSnapArgs = aggregateSingleToolCall(repeatedPartialSnapshot).arguments();
+		assertEquals("{\"x\":1}", partialSnapArgs);
+		assertEquals(1, mapper.readTree(partialSnapArgs).get("x").asInt());
+
+		List<ChatResponse> cumulativeSnapshots = List.of(
+				toolCallChunk("call_snap", "get_weather", "{\"city\":\"Bei"),
+				toolCallChunk("call_snap", "get_weather", "{\"city\":\"Beijing\"} "),
+				toolCallChunk("call_snap", "get_weather", "{\"city\":\"Beijing\"}"));
+		String snapshotArgs = aggregateSingleToolCall(cumulativeSnapshots).arguments();
+		assertEquals("{\"city\":\"Beijing\"} ", snapshotArgs);
+		assertEquals("Beijing", mapper.readTree(snapshotArgs).get("city").asText());
+
+		List<ChatResponse> leadingSpaceSnapshots = List.of(
+				toolCallChunk("call_lead", "lookup", " "),
+				toolCallChunk("call_lead", "lookup", "{\"x\":"),
+				toolCallChunk("call_lead", "lookup", "{\"x\":1}"));
+		String leadingArgs = aggregateSingleToolCall(leadingSpaceSnapshots).arguments();
+		assertEquals(" {\"x\":1}", leadingArgs);
+		assertEquals(1, mapper.readTree(leadingArgs).get("x").asInt());
+
+		List<ChatResponse> repeatedBraceSnapshot = List.of(
+				toolCallChunk("call_brace", "lookup", "{"),
+				toolCallChunk("call_brace", "lookup", "{"),
+				toolCallChunk("call_brace", "lookup", "{\"x\":1}"));
+		String braceArgs = aggregateSingleToolCall(repeatedBraceSnapshot).arguments();
+		assertEquals("{\"x\":1}", braceArgs);
+		assertEquals(1, mapper.readTree(braceArgs).get("x").asInt());
+
+		List<ChatResponse> invalidPrefixDelta = List.of(
+				toolCallChunk("call_invalid_prefix", "batch", " [\""),
+				toolCallChunk("call_invalid_prefix", "batch", "[\",\"ok\"]"));
+		String invalidPrefixArgs = aggregateSingleToolCall(invalidPrefixDelta).arguments();
+		assertEquals(" [\"[\",\"ok\"]", invalidPrefixArgs);
+		assertEquals("[", mapper.readTree(invalidPrefixArgs).get(0).asText());
+		assertEquals("ok", mapper.readTree(invalidPrefixArgs).get(1).asText());
+
+		List<ChatResponse> partialKeywordSnapshots = List.of(
+				toolCallChunk("call_kw", "flag", "{\"ok\":"),
+				toolCallChunk("call_kw", "flag", "{\"ok\":tru"),
+				toolCallChunk("call_kw", "flag", "{\"ok\":true}"));
+		String kwArgs = aggregateSingleToolCall(partialKeywordSnapshots).arguments();
+		assertEquals("{\"ok\":true}", kwArgs);
+		assertTrue(mapper.readTree(kwArgs).get("ok").asBoolean());
+
+		List<ChatResponse> partialDecimalSnapshots = List.of(
+				toolCallChunk("call_dec", "score", "{\"x\":1"),
+				toolCallChunk("call_dec", "score", "{\"x\":1."),
+				toolCallChunk("call_dec", "score", "{\"x\":1.2}"));
+		String decArgs = aggregateSingleToolCall(partialDecimalSnapshots).arguments();
+		assertEquals("{\"x\":1.2}", decArgs);
+		assertEquals(1.2, mapper.readTree(decArgs).get("x").asDouble());
+
+		List<ChatResponse> invalidKeywordPrefixDelta = List.of(
+				toolCallChunk("call_invalid_kw", "batch", " [\""),
+				toolCallChunk("call_invalid_kw", "batch", "[\",\"t"),
+				toolCallChunk("call_invalid_kw", "batch", "rue\"]"));
+		String invalidKwArgs = aggregateSingleToolCall(invalidKeywordPrefixDelta).arguments();
+		assertEquals(" [\"[\",\"true\"]", invalidKwArgs);
+		assertEquals("true", mapper.readTree(invalidKwArgs).get(1).asText());
+
+		List<ChatResponse> stringTrailingSpaceSnapshot = List.of(
+				toolCallChunk("call_str_space", "say", "{\"s\":\"a"),
+				toolCallChunk("call_str_space", "say", "{\"s\":\"a "),
+				toolCallChunk("call_str_space", "say", "b\"}"));
+		String strSpaceArgs = aggregateSingleToolCall(stringTrailingSpaceSnapshot).arguments();
+		assertEquals("{\"s\":\"a b\"}", strSpaceArgs);
+		assertEquals("a b", mapper.readTree(strSpaceArgs).get("s").asText());
+
+		List<ChatResponse> trailingCharAfterCompleteRoot = List.of(
+				toolCallChunk("call_trail_root", "batch", "[\""),
+				toolCallChunk("call_trail_root", "batch", "[\",\"]t"),
+				toolCallChunk("call_trail_root", "batch", "\"]"));
+		String trailingRootArgs = aggregateSingleToolCall(trailingCharAfterCompleteRoot).arguments();
+		assertEquals("[\"[\",\"]t\"]", trailingRootArgs);
+		assertEquals("]t", mapper.readTree(trailingRootArgs).get(1).asText());
+
+		List<ChatResponse> utf8TrailingChar = List.of(
+				toolCallChunk("call_utf8_trail", "echo", "{\"中\":\"😀\"} "),
+				toolCallChunk("call_utf8_trail", "echo", "{\"中\":\"😀\"}"));
+		String utf8SnapshotArgs = aggregateSingleToolCall(utf8TrailingChar).arguments();
+		assertEquals("{\"中\":\"😀\"} ", utf8SnapshotArgs);
+		assertEquals("😀", mapper.readTree(utf8SnapshotArgs).get("中").asText());
+
+		List<ChatResponse> malformedPendingKeyword = List.of(
+				toolCallChunk("call_bad_kw", "batch", "[\""),
+				toolCallChunk("call_bad_kw", "batch", "[\",\",tx"),
+				toolCallChunk("call_bad_kw", "batch", "\"]"));
+		String badKwArgs = aggregateSingleToolCall(malformedPendingKeyword).arguments();
+		assertEquals("[\"[\",\",tx\"]", badKwArgs);
+		assertEquals(",tx", mapper.readTree(badKwArgs).get(1).asText());
+
+		List<ChatResponse> unicodeIdeographicSpace = List.of(
+				toolCallChunk("call_unicode_ws", "batch", "[\""),
+				toolCallChunk("call_unicode_ws", "batch", "\u3000[\"]"));
+		String unicodeWsArgs = aggregateSingleToolCall(unicodeIdeographicSpace).arguments();
+		assertEquals("[\"\u3000[\"]", unicodeWsArgs);
+		assertEquals("\u3000[", mapper.readTree(unicodeWsArgs).get(0).asText());
+
+		List<ChatResponse> nestedDeltaAfterLeadingWhitespace = List.of(
+				toolCallChunk("call_nested_ws", "echo", " {\"x\":"),
+				toolCallChunk("call_nested_ws", "echo", "{\"x\":1"),
+				toolCallChunk("call_nested_ws", "echo", "}}"));
+		String nestedWsArgs = aggregateSingleToolCall(nestedDeltaAfterLeadingWhitespace).arguments();
+		assertEquals(" {\"x\":{\"x\":1}}", nestedWsArgs);
+		assertEquals(1, mapper.readTree(nestedWsArgs).get("x").get("x").asInt());
+
+		List<ChatResponse> cumulativeSnapshotsAfterWhitespaceFirstChunk = List.of(
+				toolCallChunk("call_ws_first_snap", "echo", " "),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":"),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":1"),
+				toolCallChunk("call_ws_first_snap", "echo", " {\"x\":1}"));
+		String wsFirstSnapArgs = aggregateSingleToolCall(cumulativeSnapshotsAfterWhitespaceFirstChunk).arguments();
+		assertEquals(" {\"x\":1}", wsFirstSnapArgs);
+		assertEquals(1, mapper.readTree(wsFirstSnapArgs).get("x").asInt());
+
+		List<ChatResponse> cumulativeStringSnapshots = List.of(
+				toolCallChunk("call_str_snap", "echo", "\"h"),
+				toolCallChunk("call_str_snap", "echo", "\"he"),
+				toolCallChunk("call_str_snap", "echo", "\"hello\""));
+		String strSnapArgs = aggregateSingleToolCall(cumulativeStringSnapshots).arguments();
+		assertEquals("\"hello\"", strSnapArgs);
+		assertEquals("hello", mapper.readTree(strSnapArgs).asText());
+
+		List<ChatResponse> emptyStringIncrementalQuotes = List.of(
+				toolCallChunk("call_empty_str", "echo", "\""),
+				toolCallChunk("call_empty_str", "echo", "\""));
+		String emptyStrArgs = aggregateSingleToolCall(emptyStringIncrementalQuotes).arguments();
+		assertEquals("\"\"", emptyStrArgs);
+		assertEquals("", mapper.readTree(emptyStrArgs).asText());
+
+		List<ChatResponse> growingWhitespaceSnapshots = List.of(
+				toolCallChunk("call_grow_ws_snap", "echo", " "),
+				toolCallChunk("call_grow_ws_snap", "echo", "  "),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":"),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":1"),
+				toolCallChunk("call_grow_ws_snap", "echo", "  {\"x\":1}"));
+		String growWsArgs = aggregateSingleToolCall(growingWhitespaceSnapshots).arguments();
+		assertEquals("  {\"x\":1}", growWsArgs);
+		assertEquals(1, mapper.readTree(growWsArgs).get("x").asInt());
+	}
+
+	private static AssistantMessage.ToolCall aggregateSingleToolCall(List<ChatResponse> chunks) {
+		ChatResponse aggregated = ChatResponseStreamAggregator
+				.aggregate(Flux.fromIterable(chunks), false)
+				.block();
+		assertNotNull(aggregated);
+		AssistantMessage output = aggregated.getResult().getOutput();
+		assertEquals(1, output.getToolCalls().size());
+		return output.getToolCalls().get(0);
+	}
+
+	private static ChatResponse toolCallChunk(String id, String name, String arguments) {
+		AssistantMessage.ToolCall call = new AssistantMessage.ToolCall(id, "function", name, arguments);
+		return new ChatResponse(List.of(new Generation(
+				AssistantMessage.builder().content("").toolCalls(List.of(call)).build(),
+				ChatGenerationMetadata.NULL)));
+	}
 
 
 	@Test

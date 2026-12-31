@@ -16,12 +16,20 @@
 
 package com.alibaba.cloud.ai.graph.utils;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParseException;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.async.ByteArrayFeeder;
+import com.fasterxml.jackson.core.json.async.NonBlockingJsonParser;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.AssistantMessage.ToolCall;
@@ -43,6 +51,8 @@ import reactor.core.publisher.Mono;
  * argument fragments and media chunks that have no part index.
  */
 public final class ChatResponseStreamAggregator {
+
+	private static final JsonFactory JSON_FACTORY = new JsonFactory();
 
 	private ChatResponseStreamAggregator() {
 	}
@@ -203,26 +213,183 @@ public final class ChatResponseStreamAggregator {
                 mergeToolArguments(previous.arguments(), current.arguments()));
     }
 
-    private static String mergeToolArguments(String previousArguments, String currentArguments) {
-        if (!StringUtils.hasText(previousArguments)) {
+    /**
+     * Merges a streamed tool-call argument fragment with the previously accumulated arguments.
+     * <p>
+     * Handles both incremental deltas and monotonically non-decreasing cumulative snapshots
+     * (including boundary whitespace around snapshots) while preserving whitespace-only tokens,
+     * repeated substrings, nested opening brackets, and fragments that cannot be a valid JSON
+     * prefix on their own (for example {@code {"x":} + {@code {"x":1}}}). Because legacy
+     * unindexed chunks carry no explicit incremental-versus-cumulative flag, a multi-character
+     * chunk equal (ignoring surrounding whitespace) to the accumulated valid JSON container
+     * prefix is treated as a duplicate snapshot.
+     * The returned value always extends {@code previousArguments} when non-empty so streaming
+     * delta emitters and final response aggregators reconstruct identical arguments.
+     */
+    public static String mergeToolArguments(String previousArguments, String currentArguments) {
+        if (currentArguments == null || currentArguments.isEmpty()) {
+            return previousArguments;
+        }
+        if (previousArguments == null || previousArguments.isEmpty()) {
             return currentArguments;
         }
-        if (!StringUtils.hasText(currentArguments)) {
+
+        String trimmedPrevious = stripJsonWhitespace(previousArguments);
+        if (trimmedPrevious.isEmpty()) {
+            String currentNoLeading = stripLeadingJsonWhitespace(currentArguments);
+            if (currentArguments.startsWith(previousArguments)
+                    && (currentNoLeading.isEmpty() || isValidJsonContainerPrefix(currentNoLeading))) {
+                return currentArguments;
+            }
+            return previousArguments + currentArguments;
+        }
+
+        int leadingWhitespaceLength = leadingJsonWhitespaceLength(previousArguments);
+        String previousNoLeading = previousArguments.substring(leadingWhitespaceLength);
+        String currentNoLeading = stripLeadingJsonWhitespace(currentArguments);
+        if (currentNoLeading.length() > previousNoLeading.length()
+                && currentNoLeading.startsWith(previousNoLeading)
+                && (currentArguments.startsWith(previousArguments)
+                        ? isValidJsonContainerPrefix(currentNoLeading)
+                        : isCompleteJsonContainer(currentNoLeading))) {
+            return previousArguments.substring(0, leadingWhitespaceLength) + currentNoLeading;
+        }
+
+        if (!"[".equals(trimmedPrevious) && !"\"".equals(trimmedPrevious)
+                && currentNoLeading.equals(previousNoLeading)
+                && isValidJsonContainerPrefix(previousNoLeading)) {
             return previousArguments;
         }
 
-        if (currentArguments.equals(previousArguments)) {
-            return currentArguments;
-        }
-        if (currentArguments.startsWith(previousArguments) || currentArguments.contains(previousArguments)) {
-            return currentArguments;
-        }
-        if (previousArguments.startsWith(currentArguments) || previousArguments.contains(currentArguments)) {
+        String trimmedCurrent = stripJsonWhitespace(currentArguments);
+        if (trimmedCurrent.equals(trimmedPrevious) && isCompleteJsonContainer(trimmedPrevious)) {
             return previousArguments;
         }
 
         // Typical streaming delta case: append incremental argument fragment.
         return previousArguments + currentArguments;
+    }
+
+    private static int leadingJsonWhitespaceLength(String value) {
+        int index = 0;
+        while (index < value.length() && isJsonWhitespace(value.charAt(index))) {
+            index++;
+        }
+        return index;
+    }
+
+    private static String stripLeadingJsonWhitespace(String value) {
+        return value.substring(leadingJsonWhitespaceLength(value));
+    }
+
+    private static String stripJsonWhitespace(String value) {
+        int start = leadingJsonWhitespaceLength(value);
+        int end = value.length();
+        while (end > start && isJsonWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isJsonWhitespace(char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    }
+
+    private static boolean isValidJsonContainerPrefix(String value) {
+        return classifyJsonContainerPrefix(value) != JsonPrefixState.INVALID;
+    }
+
+    private static boolean isCompleteJsonContainer(String value) {
+        return classifyJsonContainerPrefix(value) == JsonPrefixState.COMPLETE;
+    }
+
+    private enum JsonPrefixState {
+        INVALID, INCOMPLETE, COMPLETE
+    }
+
+    private static JsonPrefixState classifyJsonContainerPrefix(String value) {
+        if (value.isEmpty()) {
+            return JsonPrefixState.INVALID;
+        }
+        char first = value.charAt(0);
+        if (first != '{' && first != '[' && first != '"') {
+            return JsonPrefixState.INVALID;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        try (NonBlockingJsonParser parser = (NonBlockingJsonParser) JSON_FACTORY.createNonBlockingByteArrayParser()) {
+            ByteArrayFeeder feeder = parser.getNonBlockingInputFeeder();
+            feeder.feedInput(bytes, 0, bytes.length);
+            int depth = 0;
+            boolean rootClosed = false;
+            int lastTokenEnd = 0;
+            JsonToken token;
+            while ((token = parser.nextToken()) != JsonToken.NOT_AVAILABLE && token != null) {
+                if (rootClosed) {
+                    return JsonPrefixState.INVALID;
+                }
+                lastTokenEnd = (int) parser.currentLocation().getByteOffset();
+                if (first == '"' && depth == 0 && token == JsonToken.VALUE_STRING) {
+                    rootClosed = true;
+                    if (hasNonWhitespaceBytes(bytes, lastTokenEnd)) {
+                        return JsonPrefixState.INVALID;
+                    }
+                }
+                else if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+                    depth++;
+                }
+                else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
+                    depth--;
+                    if (depth == 0) {
+                        rootClosed = true;
+                        if (hasNonWhitespaceBytes(bytes, lastTokenEnd)) {
+                            return JsonPrefixState.INVALID;
+                        }
+                    }
+                }
+            }
+            if (rootClosed) {
+                return JsonPrefixState.COMPLETE;
+            }
+            return isValidPendingTail(bytes, lastTokenEnd) ? JsonPrefixState.INCOMPLETE : JsonPrefixState.INVALID;
+        }
+        catch (JsonParseException e) {
+            return JsonPrefixState.INVALID;
+        }
+        catch (IOException e) {
+            return JsonPrefixState.INVALID;
+        }
+    }
+
+    private static boolean isValidPendingTail(byte[] bytes, int startIndex) {
+        int i = skipWhitespaceBytes(bytes, Math.max(0, startIndex));
+        if (i < bytes.length && (bytes[i] == ':' || bytes[i] == ',')) {
+            i = skipWhitespaceBytes(bytes, i + 1);
+        }
+        if (i >= bytes.length) {
+            return true;
+        }
+        byte first = bytes[i];
+        if (first == '"' || first == '-' || (first >= '0' && first <= '9') || first == '{' || first == '[') {
+            return true;
+        }
+        String tail = new String(bytes, i, bytes.length - i, StandardCharsets.UTF_8);
+        return "true".startsWith(tail) || "false".startsWith(tail) || "null".startsWith(tail);
+    }
+
+    private static int skipWhitespaceBytes(byte[] bytes, int index) {
+        int i = index;
+        while (i < bytes.length && isJsonWhitespace(bytes[i])) {
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean hasNonWhitespaceBytes(byte[] bytes, int startIndex) {
+        return skipWhitespaceBytes(bytes, Math.max(0, startIndex)) < bytes.length;
+    }
+
+    private static boolean isJsonWhitespace(byte b) {
+        return b == ' ' || b == '\t' || b == '\r' || b == '\n';
     }
 
     private static String firstNonBlank(String primary, String fallback) {
