@@ -64,6 +64,19 @@ class GlobToolPatternMatchingTest {
 	}
 
 	/**
+	 * The documented {@code /src/**\/*.xml} finds files directly in {@code src} as well.
+	 */
+	@Test
+	void recursiveSegmentMatchesNoDirectories() throws Exception {
+		Path base = Files.createTempDirectory(Path.of("target"), "glob-zero");
+		Path xml = Files.writeString(Files.createDirectories(base.resolve("src")).resolve("direct-form.xml"),
+				"<root/>");
+
+		assertMatched(new GlobTool().apply("/src/**/*.xml", base), xml);
+		assertMatched(new GlobTool().apply("src/**/*.xml", base), xml);
+	}
+
+	/**
 	 * A pattern that already matched as an absolute path keeps that meaning: it may not
 	 * also pick up files that only its working-directory reading would reach.
 	 */

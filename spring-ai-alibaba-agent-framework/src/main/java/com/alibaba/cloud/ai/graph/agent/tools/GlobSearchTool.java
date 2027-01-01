@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.tools;
 
+import com.alibaba.cloud.ai.graph.agent.tools.internal.GlobMatchers;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import org.springframework.ai.chat.model.ToolContext;
@@ -22,7 +23,6 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 
 import java.io.IOException;
-import java.nio.file.FileSystems;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -101,7 +101,7 @@ public class GlobSearchTool implements BiFunction<GlobSearchTool.Request, ToolCo
 			}
 
 			// Use PathMatcher for glob pattern matching
-			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+			PathMatcher matcher = GlobMatchers.compile(pattern);
 			List<FileInfo> matchingFiles = new ArrayList<>(maxResults + 1);
 			final boolean[] truncated = { false };
 

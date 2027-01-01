@@ -15,6 +15,7 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.file;
 
+import com.alibaba.cloud.ai.graph.agent.tools.internal.GlobMatchers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -413,7 +414,7 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 			String globPattern = pattern;
 
 			// Use PathMatcher for glob pattern matching
-			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + globPattern);
+			PathMatcher matcher = GlobMatchers.compile(globPattern);
 			final String cwdStr = cwd.toString() + (cwd.toString().endsWith("/") ? "" : "/");
 
 			// Use recursive globbing to match files in subdirectories
