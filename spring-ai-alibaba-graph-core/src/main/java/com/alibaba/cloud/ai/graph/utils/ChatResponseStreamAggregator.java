@@ -54,7 +54,7 @@ public final class ChatResponseStreamAggregator {
 	private static Mono<ChatResponse> aggregateSubscription(Flux<ChatResponse> responses, boolean mergeReasoningContent) {
 		List<ToolCallPart> toolCalls = new ArrayList<>();
 		List<MediaPart> media = new ArrayList<>();
-		Map<String, Object> reasoningMetadata = new LinkedHashMap<>();
+		List<String> reasoningFragments = new ArrayList<>();
 		AtomicReference<ChatResponseMetadata> lastMetadata = new AtomicReference<>();
 		AtomicReference<ChatResponse> result = new AtomicReference<>();
 		AtomicReference<AssistantMessage> firstOutput = new AtomicReference<>();
@@ -85,7 +85,10 @@ public final class ChatResponseStreamAggregator {
 			}
 			mergeToolCalls(toolCalls, legacyCalls);
 			if (mergeReasoningContent) {
-				mergeReasoningMetadata(reasoningMetadata, output.getMetadata());
+				Object reasoning = output.getMetadata().get("reasoningContent");
+				if (reasoning != null) {
+					reasoningFragments.add(reasoning.toString());
+				}
 			}
 			AssistantMessage normalizedMessage = AssistantMessage.builder().parts(parts)
 					.properties(output.getMetadata()).build();
@@ -102,7 +105,10 @@ public final class ChatResponseStreamAggregator {
 			parts.addAll(toolCalls);
 			parts.addAll(media);
 			Map<String, Object> metadata = new LinkedHashMap<>(output.getMetadata());
-			metadata.putAll(reasoningMetadata);
+			if (!reasoningFragments.isEmpty()) {
+				// Join once instead of copying the entire prefix for every streamed fragment.
+				metadata.put("reasoningContent", String.join("", reasoningFragments));
+			}
 			AssistantMessage original = firstOutput.get();
 			// A provider or an output filter can supply one already assembled message.
 			// Keep its explicit part order when there are no streaming markers to merge.
@@ -122,13 +128,6 @@ public final class ChatResponseStreamAggregator {
 			result.set(new ChatResponse(List.of(new Generation(message, generation.getMetadata())),
 					responseMetadata.build()));
 		}).then(Mono.defer(() -> Mono.justOrEmpty(result.get())));
-	}
-
-	private static void mergeReasoningMetadata(Map<String, Object> aggregate, Map<String, Object> delta) {
-		Object reasoning = delta.get("reasoningContent");
-		if (reasoning != null) {
-			aggregate.merge("reasoningContent", reasoning.toString(), (before, after) -> before.toString() + after);
-		}
 	}
 
     /**
