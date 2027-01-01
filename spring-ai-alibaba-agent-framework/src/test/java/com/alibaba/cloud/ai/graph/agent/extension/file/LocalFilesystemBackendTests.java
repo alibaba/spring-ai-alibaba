@@ -163,6 +163,34 @@ class LocalFilesystemBackendTests {
 	}
 
 	@Test
+	@Timeout(5)
+	void grepRawRejectsEmptyPatternWithoutDumpingTree(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("a.txt"), "hello");
+		Files.writeString(root.resolve("b.txt"), "world");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), false, 10);
+
+		Object emptyResult = backend.grepRaw("", ".", null);
+		assertEquals("Error: pattern cannot be empty", emptyResult);
+
+		Object nullResult = backend.grepRaw(null, ".", null);
+		assertEquals("Error: pattern cannot be empty", nullResult);
+	}
+
+	@Test
+	@Timeout(5)
+	void grepRawAllowsWhitespaceOnlyPattern(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("spaced.txt"), "hello world");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), false, 10);
+
+		Object result = backend.grepRaw(" ", ".", null);
+		assertTrue(result instanceof List<?>, String.valueOf(result));
+		@SuppressWarnings("unchecked")
+		List<GrepMatch> matches = (List<GrepMatch>) result;
+		assertFalse(matches.isEmpty());
+		assertTrue(matches.stream().anyMatch(match -> match.getText().contains("hello world")));
+	}
+
+	@Test
 	@Timeout(15)
 	void ripgrepReadsMatchesWhileDrainingLargeStderr(@TempDir Path tempDir) throws Exception {
 		Path target = Files.writeString(tempDir.resolve("target.txt"), "needle");

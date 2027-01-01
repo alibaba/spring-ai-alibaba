@@ -60,6 +60,12 @@ public class GrepTool implements BiFunction<GrepTool.GrepRequest, ToolContext, S
 	@Override
 	public String apply(GrepRequest request, ToolContext toolContext) {
 		try {
+			// Empty pattern makes String.contains("") match every line and dumps the tree.
+			// Whitespace-only patterns (e.g. " ") are valid literal searches and must still work.
+			if (request.pattern == null || request.pattern.isEmpty()) {
+				return "Error: pattern cannot be empty";
+			}
+
 			// Reject traversal segments before the walk. validatePath() normalizes to a
 			// platform-specific string, so the caller's path is kept unchanged.
 			if (request.path != null) {

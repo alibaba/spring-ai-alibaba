@@ -486,6 +486,12 @@ public class LocalFilesystemBackend implements FilesystemBackend {
 
 	@Override
 	public Object grepRaw(String pattern, String path, String glob) {
+		// Empty pattern is valid regex but Matcher.find() matches every line and dumps the tree.
+		// Whitespace-only patterns (e.g. " ") remain valid literal / regex searches.
+		if (pattern == null || pattern.isEmpty()) {
+			return "Error: pattern cannot be empty";
+		}
+
 		// Validate regex
 		try {
 			Pattern.compile(pattern);
