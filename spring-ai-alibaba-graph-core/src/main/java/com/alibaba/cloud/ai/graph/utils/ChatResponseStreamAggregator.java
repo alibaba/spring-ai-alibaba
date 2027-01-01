@@ -204,25 +204,71 @@ public final class ChatResponseStreamAggregator {
     }
 
     private static String mergeToolArguments(String previousArguments, String currentArguments) {
-        if (!StringUtils.hasText(previousArguments)) {
+        if (previousArguments == null || previousArguments.isEmpty()) {
             return currentArguments;
         }
-        if (!StringUtils.hasText(currentArguments)) {
+        if (currentArguments == null || currentArguments.isEmpty()) {
             return previousArguments;
         }
-
-        if (currentArguments.equals(previousArguments)) {
+        if (isCumulativeArgumentsSnapshot(previousArguments, currentArguments)) {
             return currentArguments;
-        }
-        if (currentArguments.startsWith(previousArguments) || currentArguments.contains(previousArguments)) {
-            return currentArguments;
-        }
-        if (previousArguments.startsWith(currentArguments) || previousArguments.contains(currentArguments)) {
-            return previousArguments;
         }
 
         // Typical streaming delta case: append incremental argument fragment.
         return previousArguments + currentArguments;
+    }
+
+    private static boolean isCumulativeArgumentsSnapshot(String previousArguments, String currentArguments) {
+        if (!currentArguments.startsWith(previousArguments)) {
+            return false;
+        }
+        String trimmedPrevious = previousArguments.trim();
+        if (trimmedPrevious.isEmpty() || trimmedPrevious.charAt(0) != '{') {
+            return false;
+        }
+        return hasNonNegativeJsonNesting(currentArguments);
+    }
+
+    private static boolean hasNonNegativeJsonNesting(String json) {
+        int braceDepth = 0;
+        int bracketDepth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                }
+                else if (c == '\\') {
+                    escaped = true;
+                }
+                else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            switch (c) {
+                case '"' -> inString = true;
+                case '{' -> braceDepth++;
+                case '}' -> {
+                    braceDepth--;
+                    if (braceDepth < 0) {
+                        return false;
+                    }
+                }
+                case '[' -> bracketDepth++;
+                case ']' -> {
+                    bracketDepth--;
+                    if (bracketDepth < 0) {
+                        return false;
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return true;
     }
 
     private static String firstNonBlank(String primary, String fallback) {
