@@ -21,9 +21,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class GrepToolTest {
 
@@ -56,6 +58,54 @@ class GrepToolTest {
 		assertEquals(readable + ": matched", search("*.txt", "count"));
 		Files.writeString(readable, "no discount");
 		assertEquals("No matches found for pattern: Rabatt", search("*.txt", "count"));
+	}
+
+	@Test
+	@Timeout(5)
+	void emptyPatternReturnsErrorWithoutDumpingTree() throws IOException {
+		Files.writeString(directory.resolve("a.txt"), "hello");
+		Files.writeString(directory.resolve("b.txt"), "world");
+
+		String result = new GrepTool().apply(
+				new GrepTool.GrepRequest("", directory.toString(), null, "content"), null);
+
+		assertEquals("Error: pattern cannot be empty", result);
+		assertFalse(result.contains("hello"));
+		assertFalse(result.contains("world"));
+	}
+
+	@Test
+	@Timeout(5)
+	void nullPatternReturnsErrorWithoutDumpingTree() throws IOException {
+		Files.writeString(directory.resolve("a.txt"), "hello");
+
+		String result = new GrepTool().apply(
+				new GrepTool.GrepRequest(null, directory.toString(), null, "content"), null);
+
+		assertEquals("Error: pattern cannot be empty", result);
+		assertFalse(result.contains("hello"));
+	}
+
+	@Test
+	@Timeout(5)
+	void whitespaceOnlyPatternStillMatches() throws IOException {
+		Path file = Files.writeString(directory.resolve("spaced.txt"), "hello world");
+
+		String result = new GrepTool().apply(
+				new GrepTool.GrepRequest(" ", directory.toString(), null, "content"), null);
+
+		assertEquals(file + ":1: hello world", result);
+	}
+
+	@Test
+	@Timeout(5)
+	void tabOnlyPatternStillMatches() throws IOException {
+		Path file = Files.writeString(directory.resolve("tabbed.txt"), "hello\tworld");
+
+		String result = new GrepTool().apply(
+				new GrepTool.GrepRequest("\t", directory.toString(), null, "content"), null);
+
+		assertEquals(file + ":1: hello\tworld", result);
 	}
 
 	private String search(String glob, String outputMode) {
