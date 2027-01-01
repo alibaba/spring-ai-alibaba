@@ -22,10 +22,13 @@ import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
 import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
 
 import com.alibaba.cloud.ai.graph.agent.interceptor.modelretry.ModelRetryInterceptor;
+import com.alibaba.cloud.ai.graph.utils.FinishReasonMetadata;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.metadata.FinishReasonCategory;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import reactor.core.publisher.Flux;
@@ -638,6 +641,61 @@ class ModelRetryInterceptorTest {
 			interceptor.interceptModel(ModelRequest.builder().build(), handler);
 		});
 		assertEquals(1, attemptCount.get());
+	}
+
+	@Test
+	void preservesFinishReasonMetadataWhenStreamingRetryReturnsCompletedMessage() {
+		ModelRetryInterceptor interceptor = ModelRetryInterceptor.builder()
+				.maxAttempts(2)
+				.initialDelay(0)
+				.build();
+		AtomicInteger attempts = new AtomicInteger(0);
+		var toolCall = new AssistantMessage.ToolCall("blocked-1", "function", "lookup", "{}");
+		var revisedMessage = AssistantMessage.builder()
+				.content("Filtered retry response")
+				.toolCalls(List.of(toolCall))
+				.build();
+		var generationMetadata = ChatGenerationMetadata.builder()
+				.finishReason("provider_guardrail")
+				.finishReasonCategory(FinishReasonCategory.FILTERED)
+				.contentFilter("safety")
+				.metadata("raw-generation-note", "internal raw payload")
+				.build();
+		var providerResponse = new ChatResponse(
+				List.of(new Generation(new AssistantMessage("Raw provider response"), generationMetadata)),
+				ChatResponseMetadata.builder()
+						.id("retry-filtered-1")
+						.model("retry-model")
+						.usage(new DefaultUsage(10, 4, 14))
+						.keyValue("provider-note", "internal raw payload")
+						.build());
+
+		ModelResponse response = interceptor.interceptModel(ModelRequest.builder().build(), request -> {
+			if (attempts.incrementAndGet() == 1) {
+				return ModelResponse.of(Flux.error(new RuntimeException("I/O error on streaming response")));
+			}
+			return ModelResponse.of(revisedMessage, providerResponse);
+		});
+		@SuppressWarnings("unchecked")
+		Flux<ChatResponse> chunks = (Flux<ChatResponse>) response.getMessage();
+		List<ChatResponse> results = chunks.collectList().block(Duration.ofSeconds(2));
+
+		assertNotNull(results);
+		assertEquals(2, attempts.get());
+		assertEquals(1, results.size());
+		ChatResponse completed = results.get(0);
+		assertSame(revisedMessage, completed.getResult().getOutput());
+		assertEquals("provider_guardrail", completed.getResult().getMetadata().getFinishReason());
+		assertEquals(FinishReasonCategory.FILTERED, completed.getResult().getMetadata().getFinishReasonCategory());
+		assertTrue(completed.getResult().getMetadata().getContentFilters().contains("safety"));
+		assertFalse(completed.getResult().getMetadata().containsKey("raw-generation-note"));
+		assertFalse(completed.getMetadata().containsKey("provider-note"));
+
+		AssistantMessage finalized = FinishReasonMetadata.apply(completed.getResult().getOutput(),
+				completed.getResult().getMetadata());
+		assertFalse(finalized.hasToolCalls());
+		assertEquals("provider_guardrail", finalized.getMetadata().get(FinishReasonMetadata.FINISH_REASON));
+		assertEquals("FILTERED", finalized.getMetadata().get(FinishReasonMetadata.CATEGORY));
 	}
 
 	private ChatResponse chatResponse(String text) {
