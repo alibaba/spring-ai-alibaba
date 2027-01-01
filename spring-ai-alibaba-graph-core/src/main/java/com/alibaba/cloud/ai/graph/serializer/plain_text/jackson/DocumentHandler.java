@@ -15,10 +15,13 @@
  */
 package com.alibaba.cloud.ai.graph.serializer.plain_text.jackson;
 
+import com.alibaba.cloud.ai.graph.serializer.MessagePartsCodec;
+import org.springframework.ai.chat.messages.part.MediaPart;
 import org.springframework.ai.content.Media;
 import org.springframework.ai.document.Document;
 
 import java.io.IOException;
+import java.util.List;
 
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
@@ -32,6 +35,7 @@ import com.fasterxml.jackson.databind.jsontype.TypeSerializer;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ser.std.StdSerializer;
 
+import static com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SerializationHelper.PARTS_FIELD;
 import static com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SerializationHelper.deserializeMetadata;
 import static com.alibaba.cloud.ai.graph.serializer.plain_text.jackson.SerializationHelper.serializeMetadata;
 
@@ -73,9 +77,10 @@ public interface DocumentHandler {
 			gen.writeStringField(Field.ID.name, document.getId());
 			gen.writeStringField(Field.TEXT.name, document.getText());
 
-			// Serialize media field
+			// Use the same media encoding as message checkpoints for both bytes and URLs.
 			if (document.getMedia() != null) {
-				gen.writeObjectField(Field.MEDIA.name, document.getMedia());
+				gen.writeFieldName(PARTS_FIELD);
+				gen.writeRawValue(MessagePartsCodec.write(List.of(MediaPart.of(document.getMedia()))));
 			}
 
 			// Serialize score field
@@ -98,12 +103,19 @@ public interface DocumentHandler {
 			ObjectNode node = mapper.readTree(jsonParser);
 
 			var id = node.get(Field.ID.name).asText();
-			var text = node.get(Field.TEXT.name).asText();
+			var text = node.path(Field.TEXT.name).asText(null);
 			var metadata = deserializeMetadata(mapper, node);
 
-			// Deserialize media field
 			Media media = null;
-			if (node.has(Field.MEDIA.name) && !node.get(Field.MEDIA.name).isNull()) {
+			if (node.hasNonNull(PARTS_FIELD)) {
+				var parts = MessagePartsCodec.read(node.get(PARTS_FIELD).toString());
+				if (parts.size() != 1 || !(parts.get(0) instanceof MediaPart part)) {
+					throw new IOException("Expected a single media part for a document");
+				}
+				media = part.media();
+			}
+			else if (node.hasNonNull(Field.MEDIA.name)) {
+				// Keep the original read path for checkpoints using the media field.
 				media = mapper.treeToValue(node.get(Field.MEDIA.name), Media.class);
 			}
 
