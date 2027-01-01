@@ -60,6 +60,46 @@ class MultimodalToolCallResultConverterTest {
 				.isEqualTo("data:image/png;base64,AQID");
 	}
 
+	@Test
+	void preservesDataUrlInUrlOutput() {
+		String url = "data:image/png;base64,AQID";
+		var media = ToolMultimodalResult.mediaFromUrl(url, MimeTypeUtils.IMAGE_PNG);
+		var output = mediaOutput(OutputFormat.url, ToolMultimodalResult.of("Image", media));
+
+		assertThat(output.path("url").asString()).isEqualTo(url);
+		assertThat(output.has("error")).isFalse();
+	}
+
+	@Test
+	void passesThroughInlineDataWithoutEncodingItAgain() {
+		String url = "data:image/png;base64,AQID";
+		var media = ToolMultimodalResult.mediaFromUrl(url, MimeTypeUtils.IMAGE_PNG);
+		var output = mediaOutput(OutputFormat.base64, ToolMultimodalResult.of("Image", media));
+
+		assertThat(output.path("data").asString()).isEqualTo(url);
+		assertThat(output.has("error")).isFalse();
+	}
+
+	@Test
+	void recognizesBase64AfterParametersInUrlOnlyMedia() {
+		String url = "DATA:text/plain;charset=UTF-8;BASE64,SGk=";
+		var media = ToolMultimodalResult.mediaFromUrlAndBase64(url, null, MimeTypeUtils.TEXT_PLAIN);
+		var output = mediaOutput(OutputFormat.base64, ToolMultimodalResult.of("Text", media));
+
+		assertThat(output.path("data").asString()).isEqualTo(url);
+		assertThat(output.has("url")).isFalse();
+	}
+
+	@Test
+	void doesNotInterpretPayloadTextAsABase64Marker() {
+		String url = "data:text/plain,hello;base64,world";
+		var media = ToolMultimodalResult.mediaFromUrl(url, MimeTypeUtils.TEXT_PLAIN);
+		var output = mediaOutput(OutputFormat.base64, ToolMultimodalResult.of("Text", media));
+
+		assertThat(output.path("url").asString()).isEqualTo(url);
+		assertThat(output.has("data")).isFalse();
+	}
+
 	private JsonNode mediaOutput(OutputFormat format, ToolMultimodalResult result) {
 		String output = new MultimodalToolCallResultConverter(format).convert(result, ToolMultimodalResult.class);
 		return JsonMapper.shared().readTree(output).at("/media/0");
