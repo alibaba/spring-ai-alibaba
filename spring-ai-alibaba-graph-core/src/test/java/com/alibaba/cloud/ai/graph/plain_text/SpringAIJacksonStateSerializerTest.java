@@ -359,6 +359,37 @@ class SpringAIJacksonStateSerializerTest {
 	}
 
 	@Test
+	void roundTripsMediaDocumentsInGraphState() throws Exception {
+		var image = Media.builder().id("image-1").name("photo.png").mimeType(MimeTypeUtils.IMAGE_PNG)
+				.data(new byte[] { 1, 2, 3 }).build();
+		var document = Document.builder().id("doc-1").media(image).metadata(Map.of("page", 2)).score(0.75).build();
+
+		var state = serializer.cloneObject(Map.of("document", document));
+		var restored = state.<Document>value("document").orElseThrow();
+
+		assertNull(restored.getText());
+		assertEquals(document.getId(), restored.getId());
+		assertEquals(document.getMetadata(), restored.getMetadata());
+		assertEquals(document.getScore(), restored.getScore());
+		assertEquals(image.getName(), restored.getMedia().getName());
+		assertEquals(image.getId(), restored.getMedia().getId());
+		assertEquals(image.getMimeType(), restored.getMedia().getMimeType());
+		assertArrayEquals(image.getDataAsByteArray(), restored.getMedia().getDataAsByteArray());
+	}
+
+	@Test
+	void roundTripsDocumentWithUriMedia() throws Exception {
+		var image = new Media(MimeTypeUtils.IMAGE_PNG, java.net.URI.create("https://example.org/photo.png"));
+		var document = Document.builder().id("doc-url").media(image).build();
+
+		Document restored = serializeAndDeserialize(document);
+
+		assertNull(restored.getText());
+		assertEquals(image.getData(), restored.getMedia().getData());
+		assertEquals(image.getMimeType(), restored.getMedia().getMimeType());
+	}
+
+	@Test
 	void testDocumentWithoutOptionalFields() throws Exception {
 		// 测试没有可选字段的 Document
 		Document original = Document.builder()
