@@ -136,6 +136,9 @@ public class MultimodalToolCallResultConverter implements ToolCallResultConverte
 				putUriOrEncodeToDataUrl(URI.create(url.toExternalForm()), mimeTypeStr, itemMap);
 			}
 		}
+		else if (data instanceof String s && s.regionMatches(true, 0, "data:", 0, 5)) {
+			putDataUrl(s, itemMap);
+		}
 		else if (data instanceof String s && isUriLike(s)) {
 			putUriOrEncodeToDataUrl(URI.create(s), mimeTypeStr, itemMap);
 		}
@@ -232,7 +235,20 @@ public class MultimodalToolCallResultConverter implements ToolCallResultConverte
 		}
 	}
 
+	private void putDataUrl(String url, Map<String, Object> itemMap) {
+		// Only the header before the first comma can carry the base64 flag.
+		int comma = url.indexOf(',');
+		String flag = ";base64";
+		boolean inline = outputFormat == OutputFormat.base64
+				&& url.regionMatches(true, comma - flag.length(), flag, 0, flag.length());
+		itemMap.put(inline ? "data" : "url", url);
+	}
+
 	private void encodeUriToDataUrl(URI uri, String mimeTypeStr, Map<String, Object> itemMap) {
+		if ("data".equalsIgnoreCase(uri.getScheme())) {
+			putDataUrl(uri.toString(), itemMap);
+			return;
+		}
 		try {
 			byte[] bytes = fetchBytes(uri.toString());
 			if (bytes != null && bytes.length > 0) {
