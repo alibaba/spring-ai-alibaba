@@ -45,6 +45,10 @@ public final class StructuredOutputFormat {
 	private static final Pattern JSON_BLOCK = Pattern.compile("```(?:json)?\\s*(\\{.*?\\})\\s*```",
 			Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
+	private static final Pattern LEADING_THINKING = Pattern.compile(
+			"\\G(?:<(think|thinking|reasoning)>.*?</\\1>|```thinking.*?```|<!--\\s*thinking:.*?-->)\\s*",
+			Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
 	private static final JsonMapper MAPPER = JsonMapper.builder()
 			.addModules(JacksonUtils.instantiateAvailableModules())
 			.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -172,7 +176,7 @@ public final class StructuredOutputFormat {
 		}
 		JsonNode result;
 		try {
-			result = JSON.readTree(MARKDOWN.clean(THINKING.clean(content.strip())).strip());
+			result = readAnswer(content.strip());
 		}
 		catch (JacksonException ex) {
 			throw new StructuredOutputException("The model did not return a single valid JSON value", ex);
@@ -192,6 +196,22 @@ public final class StructuredOutputFormat {
 			decode(json, type);
 		}
 		return json;
+	}
+
+	private static JsonNode readAnswer(String content) {
+		// Strip only leading reasoning blocks before parsing. Tags in JSON strings are data.
+		String answer = LEADING_THINKING.matcher(content).replaceAll("");
+		try {
+			return JSON.readTree(MARKDOWN.clean(answer).strip());
+		}
+		catch (JacksonException ex) {
+			// Retain support for other wrappers (e.g. trailing reasoning) on non-JSON replies.
+			String cleaned = THINKING.clean(content);
+			if (cleaned.equals(answer)) {
+				throw ex;
+			}
+			return JSON.readTree(MARKDOWN.clean(cleaned).strip());
+		}
 	}
 
 	public static <T> T decode(String json, Class<T> type) {
