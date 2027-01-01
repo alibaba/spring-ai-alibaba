@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.state.strategy;
 
 import com.alibaba.cloud.ai.graph.KeyStrategy;
 
+import org.springframework.core.CollectionFactory;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -77,7 +79,7 @@ public class MergeStrategy implements KeyStrategy {
 				field.setAccessible(true);
 				Object oldFieldValue = field.get(oldValue);
 				Object newFieldValue = field.get(newValue);
-				field.set(mergedValue, mergeFieldValue(oldFieldValue, newFieldValue));
+				field.set(mergedValue, mergeFieldValue(field.getType(), oldFieldValue, newFieldValue));
 			}
 			return Optional.of(mergedValue);
 		}
@@ -86,7 +88,7 @@ public class MergeStrategy implements KeyStrategy {
 		}
 	}
 
-	private Object mergeFieldValue(Object oldValue, Object newValue) {
+	private Object mergeFieldValue(Class<?> fieldType, Object oldValue, Object newValue) {
 		if (newValue == null) {
 			return oldValue;
 		}
@@ -95,10 +97,13 @@ public class MergeStrategy implements KeyStrategy {
 			return newValue;
 		}
 
-		if (oldValue instanceof Map && newValue instanceof Map) {
-			// The merged value must also be assignable to fields declared as LinkedHashMap.
-			Map<Object, Object> mergedMap = new LinkedHashMap<>((Map<?, ?>) oldValue);
-			mergedMap.putAll((Map<?, ?>) newValue);
+		if (oldValue instanceof Map<?, ?> oldMap && newValue instanceof Map<?, ?> newMap) {
+			// Keep insertion order for ordinary fields. More specific types may need
+			// the original comparator or enum key type to accept the merged entries.
+			Map<Object, Object> mergedMap = fieldType.isAssignableFrom(LinkedHashMap.class)
+					? new LinkedHashMap<>() : CollectionFactory.createApproximateMap(oldMap, oldMap.size());
+			mergedMap.putAll(oldMap);
+			mergedMap.putAll(newMap);
 			return mergedMap;
 		}
 

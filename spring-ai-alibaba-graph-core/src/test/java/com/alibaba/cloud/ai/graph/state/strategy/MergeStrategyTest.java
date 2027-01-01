@@ -15,13 +15,20 @@
  */
 package com.alibaba.cloud.ai.graph.state.strategy;
 
+import com.alibaba.cloud.ai.graph.KeyStrategy;
+import com.alibaba.cloud.ai.graph.OverAllState;
+
 import org.junit.jupiter.api.Test;
 
+import java.time.DayOfWeek;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -151,6 +158,55 @@ class MergeStrategyTest {
     }
 
     @Test
+    void plainMapFieldKeepsDistinctKeysWhenOldValueIsSorted() {
+        PlanState oldPlan = new PlanState();
+        oldPlan.metadata = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        oldPlan.metadata.put("A", "first");
+        PlanState update = new PlanState();
+        update.metadata.put("a", "second");
+
+        PlanState result = (PlanState) strategy.apply(oldPlan, update);
+
+        assertEquals(Map.of("A", "first", "a", "second"), result.metadata);
+    }
+
+    @Test
+    void preservesSortedMapComparatorWhenUpdatingGraphState() {
+        SortedPlan oldPlan = new SortedPlan();
+        oldPlan.title = "Review";
+        oldPlan.steps.put("B", "pending");
+        SortedPlan update = new SortedPlan();
+        update.steps.put("a", "done");
+
+        var state = OverAllState.updateState(Map.of("plan", oldPlan), Map.of("plan", update),
+                Map.of("plan", KeyStrategy.MERGE));
+        SortedPlan result = (SortedPlan) state.get("plan");
+
+        assertEquals("Review", result.title);
+        assertEquals(List.of("a", "B"), List.copyOf(result.steps.keySet()));
+        assertEquals("done", result.steps.get("A"));
+        assertEquals(Map.of("B", "pending"), oldPlan.steps);
+        assertEquals(Map.of("a", "done"), update.steps);
+    }
+
+    @Test
+    void mergesEnumMapFieldsWithoutReplacingTheEnclosingObject() {
+        WeeklyPlan oldPlan = new WeeklyPlan();
+        oldPlan.title = "Review";
+        oldPlan.steps.put(DayOfWeek.MONDAY, "pending");
+        oldPlan.steps.put(DayOfWeek.TUESDAY, "pending");
+        WeeklyPlan update = new WeeklyPlan();
+        update.steps.put(DayOfWeek.MONDAY, "done");
+
+        WeeklyPlan result = (WeeklyPlan) strategy.apply(oldPlan, update);
+
+        assertEquals("Review", result.title);
+        assertEquals(Map.of(DayOfWeek.MONDAY, "done", DayOfWeek.TUESDAY, "pending"), result.steps);
+        assertEquals("pending", oldPlan.steps.get(DayOfWeek.MONDAY));
+        assertEquals(Map.of(DayOfWeek.MONDAY, "done"), update.steps);
+    }
+
+    @Test
     void testKeepReplacementForObjectsWithoutNoArgsConstructor() {
         ImmutablePlanState oldPlan = new ImmutablePlanState("Original title");
         ImmutablePlanState newPlan = new ImmutablePlanState("Updated title");
@@ -206,6 +262,22 @@ class MergeStrategyTest {
         private String title;
 
         private LinkedHashMap<String, String> metadata = new LinkedHashMap<>();
+
+    }
+
+    private static class SortedPlan {
+
+        private String title;
+
+        private SortedMap<String, String> steps = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+
+    }
+
+    private static class WeeklyPlan {
+
+        private String title;
+
+        private EnumMap<DayOfWeek, String> steps = new EnumMap<>(DayOfWeek.class);
 
     }
 
