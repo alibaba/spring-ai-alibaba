@@ -330,11 +330,10 @@ export function Thread() {
 
     if (!messageContent) return;
 
-    // Send message using Spring AI API
-    await stream.sendMessage(messageContent);
-
+    // The composer stays editable while the reply streams. Clear only the submitted draft.
     setInput("");
     setContentBlocks([]);
+    await stream.sendMessage(messageContent);
   };
 
   const chatStarted = !!threadId || !!messages.length;
