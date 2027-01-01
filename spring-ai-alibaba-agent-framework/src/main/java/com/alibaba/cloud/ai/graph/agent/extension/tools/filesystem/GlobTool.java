@@ -15,13 +15,13 @@
  */
 package com.alibaba.cloud.ai.graph.agent.extension.tools.filesystem;
 
+import com.alibaba.cloud.ai.graph.agent.tools.internal.GlobMatchers;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 
 import java.io.IOException;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -66,12 +66,12 @@ public class GlobTool implements BiFunction<String, ToolContext, String> {
 	 */
 	String apply(String pattern, Path basePathObj) {
 		try {
-			PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+			PathMatcher matcher = GlobMatchers.compile(pattern);
 			// The documented form '/src/**/*.xml' means "under src of the working
 			// directory". Compile the pattern without the leading separator so it can also
 			// be matched against paths relative to the working directory.
 			PathMatcher rootedMatcher = pattern.length() > 1 && pattern.startsWith("/")
-					? FileSystems.getDefault().getPathMatcher("glob:" + pattern.substring(1)) : null;
+					? GlobMatchers.compile(pattern.substring(1)) : null;
 
 			List<String> absoluteMatches = new ArrayList<>();
 			List<String> relativeMatches = new ArrayList<>();

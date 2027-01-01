@@ -149,6 +149,19 @@ class GlobSearchToolTest {
 	}
 
 	@Test
+	void recursivePatternAlsoMatchesFilesInTheSearchDirectory() throws IOException {
+		Files.createFile(tempDir.resolve("pom.xml"));
+		Files.createFile(Files.createDirectories(tempDir.resolve("core/sub")).resolve("pom.xml"));
+		Files.createFile(tempDir.resolve("core/other-pom.xml"));
+
+		String result = globSearchTool.apply(new GlobSearchTool.Request("**/pom.xml", "/"), toolContext);
+		assertEquals(Set.of("/pom.xml", "/core/sub/pom.xml"), Set.of(result.split("\n")));
+
+		result = globSearchTool.apply(new GlobSearchTool.Request("core/**/*.xml", "/"), toolContext);
+		assertEquals(Set.of("/core/other-pom.xml", "/core/sub/pom.xml"), Set.of(result.split("\n")));
+	}
+
+	@Test
 	void testExceptionTypesExist() {
 		assertNotNull(java.util.regex.PatternSyntaxException.class);
 		assertNotNull(InvalidPathException.class);

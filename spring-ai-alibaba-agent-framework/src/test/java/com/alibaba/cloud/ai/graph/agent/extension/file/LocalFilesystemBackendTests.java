@@ -39,6 +39,16 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class LocalFilesystemBackendTests {
 
 	@Test
+	void recursiveGlobAlsoMatchesFilesInTheSearchDirectory(@TempDir Path root) throws IOException {
+		Files.writeString(root.resolve("app.py"), "");
+		Files.writeString(Files.createDirectory(root.resolve("pkg")).resolve("util.py"), "");
+		LocalFilesystemBackend backend = new LocalFilesystemBackend(root.toString(), true, 10);
+
+		assertEquals(List.of("/app.py", "/pkg/util.py"),
+				backend.globInfo("**/*.py", "/").stream().map(FileInfo::getPath).toList());
+	}
+
+	@Test
 	void virtualModeRejectsSymlinkedDirectoryEscapingRoot(@TempDir Path tempDir) throws IOException {
 		Path root = Files.createDirectory(tempDir.resolve("root"));
 		Path outside = Files.createDirectory(tempDir.resolve("outside"));
