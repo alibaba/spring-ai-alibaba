@@ -21,6 +21,7 @@ import com.alibaba.cloud.ai.graph.store.StoreSearchRequest;
 import com.alibaba.cloud.ai.graph.store.StoreSearchResult;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -182,6 +183,24 @@ class MemoryStoreTest {
 		// Then
 		assertThat(result.getItems()).hasSize(1);
 		assertThat(result.getItems().get(0).getValue().get("name")).isEqualTo("Administrator");
+	}
+
+	@Test
+	void testSearchByQueryUnderTurkishLocale() {
+		Locale original = Locale.getDefault();
+		try {
+			Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+			memoryStore.putItem(StoreItem.of(List.of("documents"), "TITLE", Map.of("text", "other")));
+			memoryStore.putItem(StoreItem.of(List.of("documents"), "note", Map.of("text", "TITLE")));
+
+			StoreSearchRequest request = StoreSearchRequest.builder().query("title").build();
+			StoreSearchResult result = memoryStore.searchItems(request);
+
+			assertThat(result.getItems()).extracting(StoreItem::getKey).containsExactlyInAnyOrder("TITLE", "note");
+		}
+		finally {
+			Locale.setDefault(original);
+		}
 	}
 
 	@Test
