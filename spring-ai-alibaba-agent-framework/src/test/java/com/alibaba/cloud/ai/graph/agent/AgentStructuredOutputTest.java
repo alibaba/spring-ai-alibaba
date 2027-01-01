@@ -39,6 +39,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -667,6 +668,35 @@ class AgentStructuredOutputTest {
 		var agent = ReactAgent.builder().name("array_output").model(model).outputType(int[].class).build();
 
 		assertThat(agent.callStructured("Return two numbers", int[].class)).containsExactly(1, 2);
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = StructuredOutputStrategy.class, names = { "NATIVE", "TOOL", "PROMPT" })
+	void preservesLiteralTagsInStructuredFields(StructuredOutputStrategy strategy) throws Exception {
+		String json = """
+				{"title":"Using <think>example</think> in XML"}
+				""";
+		var model = new StubModel(OpenAiChatOptions.builder().build(), prompt -> switch (strategy) {
+			case TOOL -> toolReply(call("result", RESULT_TOOL_NAME, json));
+			case PROMPT -> textReply("<think>draft</think>\n```json\n" + json + "```");
+			default -> textReply(json);
+		});
+		var agent = ReactAgent.builder().name("literal_tags").model(model).outputType(SaveReview.class)
+				.structuredOutputStrategy(strategy).structuredOutputMaxRetries(0).build();
+
+		assertThat(agent.callStructured("Copy the title", SaveReview.class))
+				.isEqualTo(new SaveReview("Using <think>example</think> in XML"));
+	}
+
+	@Test
+	void doesNotUseFencedThinkingAsTheAnswer() {
+		var model = new StubModel(OpenAiChatOptions.builder().build(),
+				prompt -> textReply("```thinking\n" + ANSWER + "\n```"));
+		var agent = ReactAgent.builder().name("thinking_only").model(model).outputType(Result.class)
+				.structuredOutputStrategy(StructuredOutputStrategy.PROMPT).structuredOutputMaxRetries(0).build();
+
+		assertThatThrownBy(() -> agent.callStructured("Score this review", Result.class))
+				.isInstanceOf(StructuredOutputException.class);
 	}
 
 	@Test
