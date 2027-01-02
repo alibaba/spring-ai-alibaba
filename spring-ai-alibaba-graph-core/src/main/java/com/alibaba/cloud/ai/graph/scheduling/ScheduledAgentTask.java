@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
@@ -42,6 +43,10 @@ public class ScheduledAgentTask {
 
 	private final TaskScheduler taskScheduler;
 
+	private final ScheduledAgentManager manager;
+
+	private final AtomicBoolean unregistered = new AtomicBoolean();
+
 	private final CompiledGraph graph;
 
 	private final ScheduleConfig config;
@@ -57,10 +62,9 @@ public class ScheduledAgentTask {
 	public ScheduledAgentTask(CompiledGraph graph, ScheduleConfig config) {
 		this.graph = graph;
 		this.config = config;
-		ScheduledAgentManager scheduledAgentManager = ScheduledAgentManagerFactory.getInstance().getManager();
-		this.taskScheduler = scheduledAgentManager.getTaskScheduler();
-		// Register with the active manager
-		this.taskId = scheduledAgentManager.registerTask(this);
+		this.manager = ScheduledAgentManagerFactory.getInstance().getManager();
+		this.taskScheduler = manager.getTaskScheduler();
+		this.taskId = manager.registerTask(this);
 		log.debug("Created ScheduledAgentTask with ID: {}", taskId);
 	}
 
@@ -86,7 +90,7 @@ public class ScheduledAgentTask {
 						Instant.now().plusMillis(config.getInitialDelay()), Duration.ofMillis(config.getFixedRate()));
 				break;
 			case ONE_TIME:
-				scheduledFuture = taskScheduler.schedule(this::executeGraph,
+				scheduledFuture = taskScheduler.schedule(this::executeOnce,
 						Instant.now().plusMillis(config.getInitialDelay()));
 				break;
 			case TRIGGER:
@@ -110,11 +114,26 @@ public class ScheduledAgentTask {
 		}
 		stopped = true;
 
-		// Unregister from active manager
-		ScheduledAgentManagerFactory.getInstance().getManager().unregisterTask(taskId);
+		unregister();
 		log.debug("Stopped and unregistered ScheduledAgentTask with ID: {}", taskId);
 
 		notifyListeners(ScheduleLifecycleListener.ScheduleEvent.STOPPED);
+	}
+
+	private void executeOnce() {
+		try {
+			executeGraph();
+		}
+		finally {
+			unregister();
+		}
+	}
+
+	private void unregister() {
+		// An explicit stop can race with completion of a one-time task.
+		if (unregistered.compareAndSet(false, true)) {
+			manager.unregisterTask(taskId);
+		}
 	}
 
 	/**
