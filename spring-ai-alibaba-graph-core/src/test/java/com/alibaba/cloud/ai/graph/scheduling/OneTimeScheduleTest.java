@@ -17,6 +17,8 @@ package com.alibaba.cloud.ai.graph.scheduling;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
@@ -29,9 +31,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
+import org.springframework.beans.BeanUtils;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -82,6 +88,33 @@ class OneTimeScheduleTest {
 		verify(manager).unregisterTask("task");
 		task.stop();
 		verify(manager).unregisterTask("task");
+	}
+
+	@Test
+	void shutdownAllowsCompletionToUnregisterBeforeTheSchedulerTerminates() throws Exception {
+		var owner = BeanUtils.instantiateClass(DefaultScheduledAgentManager.class);
+		var pool = (ThreadPoolTaskScheduler) owner.getTaskScheduler();
+		var stopping = new CountDownLatch(1);
+		var task = mock(ScheduledAgentTask.class);
+		var id = owner.registerTask(task);
+		doAnswer(invocation -> {
+			stopping.countDown();
+			return null;
+		}).when(task).stop();
+
+		// Complete only once shutdown holds the manager's write lock.
+		var completion = pool.getScheduledThreadPoolExecutor().submit(() -> {
+			stopping.await();
+			return owner.unregisterTask(id);
+		});
+		try {
+			assertTimeoutPreemptively(Duration.ofSeconds(5), owner::shutdown);
+			completion.get(5, TimeUnit.SECONDS);
+		}
+		finally {
+			stopping.countDown();
+			owner.shutdown();
+		}
 	}
 
 	@Test
