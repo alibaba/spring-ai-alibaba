@@ -182,18 +182,17 @@ public class DefaultScheduledAgentManager implements ScheduledAgentManager {
 			});
 
 			activeTasks.clear();
-
-			// Shutdown the task scheduler
-			if (taskScheduler instanceof ThreadPoolTaskScheduler) {
-				((ThreadPoolTaskScheduler) taskScheduler).shutdown();
-			}
-
 			shutdown = true;
-			log.info("Default Scheduled Agent Manager shut down successfully");
 		}
 		finally {
 			lock.writeLock().unlock();
 		}
+
+		// A finishing task may need the write lock to unregister before it can exit.
+		if (taskScheduler instanceof ThreadPoolTaskScheduler) {
+			((ThreadPoolTaskScheduler) taskScheduler).shutdown();
+		}
+		log.info("Default Scheduled Agent Manager shut down successfully");
 	}
 
 	/**
