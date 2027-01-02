@@ -65,6 +65,8 @@ jobs:
           printf '%s  %s\n' '281da987a36274592f26af9927b933fd264bb0cff6bce6966e5439abc9dae389' "$jar" | sha256sum --check
           printf 'CHECKPOINT_BRIDGE_PUBLISHED_JAR=%s\n' "$jar" >> "$GITHUB_ENV"
       - run: make test
+      - name: Run admin MQ charset regression under GBK
+        run: ./mvnw -f spring-ai-alibaba-admin/pom.xml -pl spring-ai-alibaba-admin-server-core -am test -Dtest=MqProducerManagerCharsetTest -Dsurefire.failIfNoSpecifiedTests=false
   build:
     if: (github.repository == 'alibaba/spring-ai-alibaba')
     runs-on: ubuntu-22.04
